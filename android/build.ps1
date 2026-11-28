@@ -1,5 +1,7 @@
 param(
-    [string]$BuildTools = "34.0.0"
+    [string]$BuildTools = "34.0.0",
+    [ValidateSet("phone", "tv")]
+    [string]$Target = "phone"
 )
 
 $ErrorActionPreference = "Continue"
@@ -39,9 +41,13 @@ if (-not $storePass -or -not $keyPass) {
     throw "Keystore password missing. Copy build.local.example.ps1 to build.local.ps1, or set SB_STORE_PASS / SB_KEY_PASS."
 }
 
-$manifest = Get-Content (Join-Path $root "AndroidManifest.xml") -Raw
+$manifestName = if ($Target -eq "tv") { "AndroidManifest.tv.xml" } else { "AndroidManifest.xml" }
+$manifest = Get-Content (Join-Path $root $manifestName) -Raw
 $versionName = "1.0.0"
+$versionCode = 0
 if ($manifest -match 'android:versionName="([^"]+)"') { $versionName = $Matches[1] }
+if ($manifest -match 'android:versionCode="(\d+)"') { $versionCode = [int]$Matches[1] }
+if ($versionCode -le 0) { throw "AndroidManifest is missing android:versionCode" }
 
 $build = Join-Path $root "build"
 $gen = Join-Path $build "gen"
@@ -71,7 +77,7 @@ if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 
 Write-Host "== aapt2 link =="
 & $aapt2 link -o (Join-Path $build "base.apk") -I $androidJar `
-    --manifest (Join-Path $root "AndroidManifest.xml") `
+    --manifest (Join-Path $root $manifestName) `
     -A $stagingAssets `
     --java $gen `
     (Join-Path $build "res.zip")
@@ -108,7 +114,7 @@ if (-not (Test-Path $ffAar)) { throw "FFmpeg decoder pack missing: $ffAar" }
 if ($LASTEXITCODE -ne 0) { throw "bundling FFmpeg native libraries failed" }
 
 Write-Host "== zipalign =="
-& $zipalign -f -p 4 (Join-Path $build "base.apk") (Join-Path $build "aligned.apk")
+& $zipalign -f -p -v 4 (Join-Path $build "base.apk") (Join-Path $build "aligned.apk")
 if ($LASTEXITCODE -ne 0) { throw "zipalign failed" }
 
 if (-not (Test-Path $keystore)) {
@@ -120,7 +126,8 @@ if (-not (Test-Path $keystore)) {
     if ($LASTEXITCODE -ne 0) { throw "keytool failed" }
 }
 
-$outApk = Join-Path $dist "SuperBox-$versionName.apk"
+$outName = if ($Target -eq "tv") { "SuperBox-TV-$versionName.apk" } else { "SuperBox-$versionName.apk" }
+$outApk = Join-Path $dist $outName
 if (Test-Path $outApk) { Remove-Item $outApk -Force }
 
 Write-Host "== apksigner =="
@@ -129,11 +136,26 @@ Write-Host "== apksigner =="
 if ($LASTEXITCODE -ne 0) { throw "apksigner sign failed" }
 
 Write-Host "== verify =="
-& $apksigner verify --print-certs $outApk
+& $apksigner verify --verbose --print-certs $outApk
 if ($LASTEXITCODE -ne 0) { throw "apksigner verify failed" }
 
 & $aapt dump badging $outApk
 if ($LASTEXITCODE -ne 0) { throw "aapt dump failed" }
+
+Write-Host "== deep verify (manifest classes vs DEX) =="
+$verifyArgs = @(
+    "-NoProfile", "-ExecutionPolicy", "Bypass",
+    "-File", (Join-Path $workspace "scripts\verify-apk.ps1"),
+    "-Apk", $outApk,
+    "-Aapt2", $aapt2,
+    "-BuildTools", $bt,
+    "-ExpectVersion", $versionName,
+    "-ExpectCode", $versionCode,
+    "-SourceManifest", (Join-Path $root $manifestName)
+)
+if ($Target -eq "tv") { $verifyArgs += "-ExpectTv" }
+& powershell @verifyArgs
+if ($LASTEXITCODE -ne 0) { throw "APK verification failed" }
 
 $item = Get-Item $outApk
 Write-Host ""

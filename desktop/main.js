@@ -186,9 +186,11 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
    load is isolated and reported instead of escaping to the top level.
    --------------------------------------------------------------------------- */
 let proxyError = null;
+let downloads = null;
 try {
   global.__superboxLog = logLine;
   require(path.join(__dirname, 'srv2.js'));
+  downloads = require(path.join(__dirname, 'downloads.js'));
   logLine('INFO', 'srv2.js loaded; backend listeners requested on 46901-46903');
   /* A listener that failed to bind must not look like a healthy backend. */
   setTimeout(function () {
@@ -484,6 +486,30 @@ app.whenReady().then(function () {
           if (lk === 'cf-mitigated') mit = String(v || '');
         });
         if (/challenge/i.test(mit)) cfSniff(d, 'hdr' + st);
+      }
+    } catch (e) {}
+    /* Soul-style sniffer: every media response that crosses the session is a
+       downloadable row, including streams started inside provider iframes. */
+    try {
+      const u = String(d.url || '');
+      if (/^https?:/i.test(u) && !/^https?:\/\/(?:127\.0\.0\.1|127\.0\.0\.2|localhost)(?::|\/|$)/i.test(u)) {
+        const hh = d.responseHeaders || {};
+        let ct = '', cl = 0;
+        Object.keys(hh).forEach(function (k) {
+          const lk = k.toLowerCase();
+          const v = Array.isArray(hh[k]) ? hh[k][0] : hh[k];
+          if (lk === 'content-type') ct = String(v || '');
+          if (lk === 'content-length') cl = Number(v || 0) || 0;
+        });
+        const kind = downloads ? downloads.guessKind(u, ct) : '';
+        const media = /^(video|audio)\//i.test(ct) || /mpegurl|dash\+xml/i.test(ct) ||
+          /\.(?:mp4|m4v|webm|mov|mkv|m3u8|mpd|mp3|m4a|aac|flac|ogg)(?:[?#]|$)/i.test(u);
+        if (media && kind && kind !== 'file') {
+          const hit = downloads.sniff(u, { type: ct, size: cl });
+          if (hit && win && !win.isDestroyed()) {
+            try { win.webContents.send('sniff-hit', downloads.publicItem ? downloads.sniffList()[0] : hit); } catch (e) {}
+          }
+        }
       }
     } catch (e) {}
     const out = {};

@@ -1,12 +1,18 @@
 package com.superbox.mobile;
 
 import android.app.Activity;
+import android.app.PictureInPictureParams;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
+import android.util.Base64;
+import android.util.Rational;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -33,8 +39,15 @@ import androidx.webkit.WebViewFeature;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -45,6 +58,9 @@ public class MainActivity extends Activity {
     private LocalServer server;
     private VpnManager vpn;
     private volatile int localPort = 0;
+    private volatile boolean updateDownloading = false;
+    private volatile File pendingInstall = null;
+    private volatile boolean backgroundAudio = false;
     private View customView;
     private WebChromeClient.CustomViewCallback customViewCallback;
     private TextView splash;
@@ -691,6 +707,204 @@ public class MainActivity extends Activity {
         }
     }
 
+    /* ---------------- in-app update download + install ---------------- */
+
+    private File updatesDir() throws java.io.IOException {
+        File dir = new File(getCacheDir(), "updates");
+        if (!dir.isDirectory() && !dir.mkdirs()) throw new java.io.IOException("no update directory");
+        return dir;
+    }
+
+    private static String safeFileName(String version) {
+        String v = version == null ? "" : version.replaceAll("[^0-9A-Za-z._-]", "");
+        if (v.isEmpty()) v = "latest";
+        return "SuperBox-" + v + ".apk";
+    }
+
+    private void emitUpdateProgress(long received, long total, boolean done, String error) {
+        String payload;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("received", received);
+            o.put("total", total);
+            o.put("done", done);
+            if (error != null) o.put("error", error);
+            payload = o.toString();
+        } catch (Exception e) {
+            return;
+        }
+        final String js = "window.__SB_UPDATE_PROGRESS&&window.__SB_UPDATE_PROGRESS(" + payload + ");";
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    if (web != null) web.evaluateJavascript(js, null);
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    /* GitHub-hosted only: the bridge is reachable from any page the WebView
+       loads, so an arbitrary URL must never turn into an APK install. */
+    private static String checkedUpdateUrl(String raw) throws Exception {
+        URL u = new URL(raw == null ? "" : raw);
+        if (!"https".equalsIgnoreCase(u.getProtocol())) throw new Exception("update must use https");
+        String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.US);
+        if (!(host.equals("github.com") || host.endsWith(".github.com")
+                || host.endsWith(".githubusercontent.com"))) {
+            throw new Exception("untrusted update host");
+        }
+        return u.toString();
+    }
+
+    private void downloadUpdate(final String rawUrl, final String version) {
+        if (updateDownloading) {
+            Toast.makeText(this, "Update already downloading", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String url;
+        try {
+            url = checkedUpdateUrl(rawUrl);
+        } catch (Exception e) {
+            Toast.makeText(this, "Update link rejected", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        updateDownloading = true;
+        CrashLog.note(this, "update download started: " + version);
+        new Thread(new Runnable() {
+            @Override public void run() {
+                File out = null;
+                HttpURLConnection conn = null;
+                try {
+                    File dir = updatesDir();
+                    File[] old = dir.listFiles();
+                    if (old != null) {
+                        for (File f : old) {
+                            if (f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".apk")) f.delete();
+                        }
+                    }
+                    out = new File(dir, safeFileName(version));
+                    File part = new File(dir, out.getName() + ".part");
+                    if (part.exists()) part.delete();
+
+                    conn = (HttpURLConnection) new URL(url).openConnection();
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setConnectTimeout(20000);
+                    conn.setReadTimeout(30000);
+                    conn.setRequestProperty("User-Agent", "SuperBox-Updater");
+                    conn.setRequestProperty("Accept", "application/octet-stream");
+                    int code = conn.getResponseCode();
+                    if (code != 200) throw new java.io.IOException("HTTP " + code);
+                    long total = conn.getContentLengthLong();
+                    InputStream in = new BufferedInputStream(conn.getInputStream(), 64 * 1024);
+                    FileOutputStream fos = new FileOutputStream(part);
+                    long got = 0L;
+                    long lastTick = 0L;
+                    byte[] buf = new byte[64 * 1024];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        fos.write(buf, 0, n);
+                        got += n;
+                        long now = System.currentTimeMillis();
+                        if (now - lastTick > 400L) {
+                            lastTick = now;
+                            emitUpdateProgress(got, total, false, null);
+                        }
+                    }
+                    fos.flush();
+                    try { fos.getFD().sync(); } catch (Exception ignored) { }
+                    fos.close();
+                    in.close();
+                    if (part.length() < 1024 * 1024) throw new java.io.IOException("download too small");
+                    if (out.exists()) out.delete();
+                    if (!part.renameTo(out)) throw new java.io.IOException("could not finalise download");
+                    CrashLog.note(MainActivity.this, "update downloaded: " + out.getName()
+                            + " (" + out.length() + " bytes)");
+                    emitUpdateProgress(out.length(), out.length(), true, null);
+                    updateDownloading = false;
+                    installApk(out);
+                } catch (final Exception e) {
+                    updateDownloading = false;
+                    CrashLog.note(MainActivity.this, "update download failed: " + e);
+                    if (out != null) {
+                        try { new File(out.getParentFile(), out.getName() + ".part").delete(); } catch (Exception ignored) { }
+                    }
+                    emitUpdateProgress(0, 0, true, e.getMessage() == null ? "download failed" : e.getMessage());
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+        }, "superbox-update-download").start();
+    }
+
+    private void installDownloadedUpdate(String path) {
+        try {
+            File dir = updatesDir();
+            File file;
+            if (path == null || path.trim().isEmpty()) {
+                File newest = null;
+                File[] list = dir.listFiles();
+                if (list != null) {
+                    for (File f : list) {
+                        if (f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".apk")
+                                && (newest == null || f.lastModified() > newest.lastModified())) {
+                            newest = f;
+                        }
+                    }
+                }
+                file = newest;
+            } else {
+                file = new File(path);
+            }
+            if (file == null || !file.isFile()) throw new Exception("no downloaded update");
+            installApk(file);
+        } catch (Exception e) {
+            Toast.makeText(this, "No update ready to install", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void installApk(final File file) {
+        try {
+            File dir = updatesDir();
+            String root = dir.getCanonicalPath();
+            String target = file.getCanonicalPath();
+            if (!target.startsWith(root + File.separator)) throw new Exception("outside updates");
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    && !getPackageManager().canRequestPackageInstalls()) {
+                pendingInstall = file;
+                emitUpdateProgress(0, 0, true, "permission");
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        Toast.makeText(MainActivity.this,
+                                "Allow SuperBox to install unknown apps, then tap Install again",
+                                Toast.LENGTH_LONG).show();
+                        try {
+                            Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName()));
+                            startActivity(i);
+                        } catch (Exception ignored) {
+                        }
+                    }
+                });
+                return;
+            }
+            Uri uri = UpdateFileProvider.uriFor(this, file);
+            Intent i = new Intent(Intent.ACTION_VIEW);
+            i.setDataAndType(uri, "application/vnd.android.package-archive");
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(i);
+            pendingInstall = null;
+            CrashLog.note(this, "package installer opened for " + file.getName());
+        } catch (final Exception e) {
+            CrashLog.note(this, "install failed: " + e);
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    Toast.makeText(MainActivity.this, "Could not open the installer", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+    }
+
     private void keepScreenOn(boolean on) {
         if (on) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -724,7 +938,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
-        if (web != null) {
+        if (web != null && !backgroundAudio) {
             web.evaluateJavascript("window.sbPause&&window.sbPause()", null);
             web.onPause();
         }
@@ -735,6 +949,12 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (web != null) web.onResume();
+        File retry = pendingInstall;
+        if (retry != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && getPackageManager().canRequestPackageInstalls()) {
+            pendingInstall = null;
+            installApk(retry);
+        }
     }
 
     @Override
@@ -801,7 +1021,37 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String version() {
-            return "1.1.0";
+            try {
+                return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (Exception e) {
+                return "1.4.2";
+            }
+        }
+
+        /* In-app updater: download the release APK into cache/updates, then
+           hand it to the system installer through UpdateFileProvider. */
+        @JavascriptInterface
+        public void installUpdate(final String url, final String version) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { downloadUpdate(url, version); }
+            });
+        }
+
+        @JavascriptInterface
+        public void installDownloadedUpdate(final String path) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() { installDownloadedUpdate(path); }
+            });
+        }
+
+        @JavascriptInterface
+        public String crashLog() {
+            return CrashLog.read(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public String crashLogPath() {
+            return CrashLog.path(MainActivity.this);
         }
 
         @JavascriptInterface
@@ -841,6 +1091,69 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override public void run() { stopHtvProbe(); }
             });
+        }
+
+        /* Save the player canvas as a PNG inside the app's Pictures folder. */
+        @JavascriptInterface
+        public void saveScreenshot(final String dataUrl, final String name) {
+            try {
+                String b64 = dataUrl == null ? "" : dataUrl.substring(dataUrl.indexOf(',') + 1);
+                byte[] raw = Base64.decode(b64, Base64.DEFAULT);
+                File dir = new File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "SuperBox");
+                if (!dir.exists()) dir.mkdirs();
+                String safe = (name == null || name.isEmpty()) ? "SuperBox.png"
+                        : name.replaceAll("[^A-Za-z0-9._-]", "_");
+                final File out = new File(dir, safe);
+                FileOutputStream fo = new FileOutputStream(out);
+                try { fo.write(raw); } finally { fo.close(); }
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        Toast.makeText(MainActivity.this, "Screenshot saved: " + out.getAbsolutePath(),
+                                Toast.LENGTH_LONG).show();
+                    }
+                });
+            } catch (Exception e) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        Toast.makeText(MainActivity.this, "Screenshot failed", Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        }
+
+        @JavascriptInterface
+        public void pip() {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    if (Build.VERSION.SDK_INT < 26) {
+                        Toast.makeText(MainActivity.this, "Picture-in-Picture needs Android 8+", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    try {
+                        enterPictureInPictureMode(new PictureInPictureParams.Builder()
+                                .setAspectRatio(new Rational(16, 9)).build());
+                    } catch (Exception e) {
+                        Toast.makeText(MainActivity.this, "Picture-in-Picture is unavailable", Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void keepAudio(final boolean on) {
+            backgroundAudio = on;
+        }
+
+        @JavascriptInterface
+        public boolean isTv() {
+            try {
+                if (getPackageName().endsWith(".tv")) return true;
+                return (getResources().getConfiguration().uiMode
+                        & android.content.res.Configuration.UI_MODE_TYPE_MASK)
+                        == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+            } catch (Exception e) {
+                return false;
+            }
         }
 
         @JavascriptInterface

@@ -1,5 +1,10 @@
 # SuperBox R8 rules (SDK-only build, no Gradle)
 -keep class com.superbox.mobile.MainActivity { *; }
+# Manifest-only classes: R8's -repackageclasses would otherwise rename them
+# and Android would throw ClassNotFoundException before onCreate().
+-keep class com.superbox.mobile.SuperBoxApp { *; }
+-keep class com.superbox.mobile.UpdateFileProvider { *; }
+-keep class com.superbox.mobile.CrashLog { *; }
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }

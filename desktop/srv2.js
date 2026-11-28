@@ -2742,6 +2742,13 @@ function shield() {
   try { return require('./vpn'); } catch (e) { return null; }
 }
 
+/* Offline downloads + Soul-style media sniffer (shared engine for the UI). */
+let downloads = null;
+try { downloads = require('./downloads'); } catch (e) {
+  try { if (global.__superboxLog) global.__superboxLog('ERROR', 'downloads module: ' + e.message); } catch (e2) {}
+}
+function dl() { return downloads; }
+
 async function handle(req, res){
   hdr(res);
   const u = new URL(req.url, 'http://127.0.0.1');
@@ -2750,6 +2757,72 @@ async function handle(req, res){
   const pRef = u.searchParams.get('ref') || '';
   const pUA = u.searchParams.get('ua') || '';
   if (req.method === 'OPTIONS'){ res.writeHead(204); return res.end(); }
+
+  /* Offline library: /offline/<id>/<file> with real 206 support. */
+  if (path.startsWith('/offline/')) {
+    if (dl() && await dl().serve(req, res, path)) return;
+    res.writeHead(404, { 'Content-Type': 'text/plain' });
+    return res.end('offline item not found');
+  }
+
+  /* Downloads + sniffer API. */
+  if (path.startsWith('/api/dl') || path.startsWith('/api/sniff')) {
+    if (!dl()) return sendJSON(res, 503, { ok: false, error: 'download engine unavailable' });
+    try {
+      if (path === '/api/dl/events') { dl().events(req, res); return; }
+      if (path === '/api/dl' && req.method === 'GET') {
+        return sendJSON(res, 200, { ok: true, items: dl().list(), root: dl().ROOT });
+      }
+      if (path === '/api/dl/start' && req.method === 'POST') {
+        const raw = await reqBody(req, 256 * 1024, 8000);
+        let p = {};
+        try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) { return sendJSON(res, 400, { ok: false, error: 'bad json' }); }
+        const item = await dl().start(p);
+        return sendJSON(res, 200, { ok: true, item });
+      }
+      if (path === '/api/dl/pause' && req.method === 'POST') {
+        const raw = await reqBody(req, 64 * 1024, 5000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        return sendJSON(res, 200, { ok: true, item: dl().pause(p.id) });
+      }
+      if (path === '/api/dl/resume' && req.method === 'POST') {
+        const raw = await reqBody(req, 64 * 1024, 5000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        return sendJSON(res, 200, { ok: true, item: dl().resume(p.id) });
+      }
+      if (path === '/api/dl/cancel' && req.method === 'POST') {
+        const raw = await reqBody(req, 64 * 1024, 5000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        return sendJSON(res, 200, { ok: true, item: dl().cancel(p.id) });
+      }
+      if (path === '/api/dl/delete' && req.method === 'POST') {
+        const raw = await reqBody(req, 64 * 1024, 5000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        return sendJSON(res, 200, { ok: !!dl().remove(p.id) });
+      }
+      if (path === '/api/sniff' && req.method === 'GET') {
+        return sendJSON(res, 200, { ok: true, items: dl().sniffList() });
+      }
+      if (path === '/api/sniff/add' && req.method === 'POST') {
+        const raw = await reqBody(req, 128 * 1024, 5000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        return sendJSON(res, 200, { ok: true, item: dl().sniff(p.url, p) });
+      }
+      if (path === '/api/sniff/clear' && req.method === 'POST') {
+        dl().sniffClear();
+        return sendJSON(res, 200, { ok: true });
+      }
+      return sendJSON(res, 404, { ok: false, error: 'unknown download route' });
+    } catch (e) {
+      return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+
+  /* Any media URL that enters the proxy is a sniffer hit. */
+  if (t && (/^\/(?:stream|raw|hls|hlsseg|dash|dashseg)$/.test(path))) {
+    try { dl().sniff(t, { ref: pRef, type: path.indexOf('hls') >= 0 ? 'application/vnd.apple.mpegurl' : (path.indexOf('dash') >= 0 ? 'application/dash+xml' : '') }); } catch (e) {}
+  }
+
   if (path === '/ping'){ res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'}); return res.end(JSON.stringify({ ok: true, alt: ALT_OK ? ('127.0.0.2:' + LIVE_PORT) : '' })); }
   /* Session cookie sync: the real browser pushes clearance cookies here so
      Node-side grabs of challenge-protected hosts look like the same client. */

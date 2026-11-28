@@ -1960,6 +1960,7 @@
 
   function showControls() {
     if (!pUi) return;
+    if (typeof PL !== "undefined" && PL.locked) return;
     pUi.classList.remove("hide");
     clearTimeout(S.controlsTimer);
     if (video && !video.paused) {
@@ -1976,6 +1977,7 @@
 
   function toggleControls() {
     if (!pUi) return;
+    if (typeof PL !== "undefined" && PL.locked) return;
     if (pUi.classList.contains("hide")) showControls();
     else if (video && !video.paused) hideControls();
     else showControls();
@@ -2014,7 +2016,11 @@
        HttpURLConnection gets 403 even with a signed token, while the WebView
        (Chromium) plays it directly. Keep 1hanime MP4s on the native URL. */
     var directCdn = format === "mp4" && /^https?:\/\/[^\/]*1hanime\.com\//i.test(q.url);
-    var src = directCdn ? q.url : engineUrl(format, q, ref);
+    /* Offline items are served by this same LocalServer; wrapping them in
+       /hls or /stream would ask the proxy to fetch its own loopback URL. */
+    var src = (directCdn || pb.local) ? q.url : engineUrl(format, q, ref);
+    S.lastStream = { url: q.url, title: pb.title || "SuperBox" };
+    if (!pb.local) sniffStream(q.url, pb.title);
     autoVpnForUrl(src);
     pb.streamSrc = src;
     pb.format = format;
@@ -2454,6 +2460,7 @@
       embed: opts.embed || "",
       page: opts.page || "",
       htv: opts.htv || "",
+      local: !!opts.local,
       restart: function () { closePlayer(); setTimeout(function () { playDirect(url, title, opts); }, 60); }
     };
     openPlayer(pb);
@@ -2758,6 +2765,7 @@
       optRow("AUD", "Audio", audioShort(pb.audio), false, 'data-act="audio"') +
       (pb.isSeries ? optRow("EP", "Episodes", "S" + pb.se + " · E" + pb.ep, false, 'data-act="episodes"') : "") +
       optRow("1x", "Playback speed", S.speed + "x", false, 'data-act="speed"') +
+      optRow("PRO", "Player pro", "Gestures · A–B · sleep · PiP · subtitles", false, 'data-act="pro"') +
       (pb.isSeries ? optRow("▶", "Next episode", "Continue the series", false, 'data-act="next"') : "") +
       optRow("↻", "Rotate screen", "Landscape or portrait", false, 'data-act="rotate"') +
       optRow("i", "Title details", "Open the full detail page", false, 'data-act="details"') +
@@ -2770,6 +2778,7 @@
           else if (act === "audio") { closeSheet(); setTimeout(openAudioSheet, 120); }
           else if (act === "episodes") { closeSheet(); setTimeout(openEpisodesSheet, 120); }
           else if (act === "speed") { closeSheet(); setTimeout(openSpeedSheet, 120); }
+          else if (act === "pro") { closeSheet(); setTimeout(openPlayProSheet, 120); }
           else if (act === "next") { closeSheet(); if (!nextEpisode()) toast("This is the last episode"); }
           else if (act === "rotate") { closeSheet(); try { if (window.SBAndroid && window.SBAndroid.toggleOrientation) window.SBAndroid.toggleOrientation(); } catch (e) {} }
           else if (act === "details") {
@@ -3091,6 +3100,8 @@
 
   function onPlayerTap(e) {
     if (pError && !pError.classList.contains("hidden")) return;
+    if (PL.locked) return;
+    if (GEST.moved) { GEST.moved = false; return; }
     var now = Date.now();
     var x = e.clientX;
     var w = window.innerWidth;
@@ -3133,6 +3144,369 @@
     video.currentTime = Math.max(0, Math.min(d - 0.2, video.currentTime + sec));
     updateSeekUI();
     showControls();
+  }
+
+  /* ==========================================================================
+     PLAYER PRO: gestures, 200% volume boost, aspect, lock, night filter,
+     A-B loop, sleep timer, screenshot, PiP, background audio, subtitles,
+     keyboard + TV D-pad. Every control is reachable from the Options sheet.
+     ========================================================================== */
+  var PL = {
+    boost: 1, aspect: 0, locked: false, night: false, bright: 1,
+    a: null, b: null, sleepAt: 0, sleepT: null, bg: false,
+    ctx: null, gain: null, subUrl: ""
+  };
+  var ASPECTS = ["Fit", "Fill", "Zoom", "Stretch"];
+
+  function applyVideoLook() {
+    if (!video) return;
+    var f = [];
+    if (PL.night) f.push("sepia(0.32)", "saturate(0.8)", "brightness(0.84)");
+    if (PL.bright !== 1) f.push("brightness(" + PL.bright.toFixed(2) + ")");
+    video.style.filter = f.join(" ");
+    var a = PL.aspect;
+    video.style.objectFit = a === 0 ? "contain" : (a === 3 ? "fill" : "cover");
+    video.style.transform = a === 2 ? "scale(1.18)" : "none";
+    var lbl = document.getElementById("pAspectLabel");
+    if (lbl) lbl.textContent = ASPECTS[a] || "Fit";
+  }
+  function cycleAspect() {
+    PL.aspect = (PL.aspect + 1) % ASPECTS.length;
+    applyVideoLook();
+    toast("Aspect: " + ASPECTS[PL.aspect]);
+  }
+  function audioGain() {
+    if (PL.gain) return PL.gain;
+    try {
+      var AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      PL.ctx = PL.ctx || new AC();
+      var src = PL.ctx.createMediaElementSource(video);
+      PL.gain = PL.ctx.createGain();
+      PL.gain.gain.value = PL.boost;
+      src.connect(PL.gain);
+      PL.gain.connect(PL.ctx.destination);
+    } catch (e) { PL.gain = null; }
+    return PL.gain;
+  }
+  function setBoost(v) {
+    PL.boost = Math.max(1, Math.min(2, v));
+    var g = audioGain();
+    try { if (PL.ctx && PL.ctx.state === "suspended") PL.ctx.resume(); } catch (e) {}
+    if (g) { try { g.gain.value = PL.boost; } catch (e) {} }
+    try { video.volume = 1; } catch (e) {}
+    showGesture("Volume " + Math.round(PL.boost * 100) + "%");
+  }
+  function toggleLock() {
+    PL.locked = !PL.locked;
+    if (player) player.classList.toggle("p-locked", PL.locked);
+    var un = document.getElementById("pUnlock");
+    if (un) un.classList.toggle("hidden", !PL.locked);
+    if (PL.locked) {
+      pUi.classList.add("hide");
+      clearTimeout(S.controlsTimer);
+      toast("Controls locked");
+    } else {
+      showControls();
+    }
+  }
+  function markAB(which) {
+    if (!video) return;
+    if (which === "a") {
+      PL.a = num(video.currentTime, 0);
+      PL.b = null;
+      toast("A marked at " + fmtTime(PL.a));
+      return;
+    }
+    if (PL.a == null) { toast("Mark A first"); return; }
+    var t = num(video.currentTime, 0);
+    if (t <= PL.a) { PL.b = PL.a; PL.a = t; } else PL.b = t;
+    toast("A–B loop " + fmtTime(PL.a) + " – " + fmtTime(PL.b));
+  }
+  function clearAB() {
+    PL.a = null; PL.b = null;
+    toast("A–B loop cleared");
+  }
+  function setSleep(min) {
+    clearTimeout(PL.sleepT);
+    PL.sleepT = null;
+    PL.sleepAt = 0;
+    if (!min) { toast("Sleep timer off"); return; }
+    PL.sleepAt = Date.now() + min * 60000;
+    PL.sleepT = setTimeout(function () {
+      PL.sleepAt = 0;
+      try { video.pause(); } catch (e) {}
+      toast("Sleep timer ended");
+    }, min * 60000);
+    toast("Sleep in " + min + " min");
+  }
+  function screenshot() {
+    try {
+      var c = document.createElement("canvas");
+      c.width = video.videoWidth || 1280;
+      c.height = video.videoHeight || 720;
+      c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
+      var url = c.toDataURL("image/png");
+      if (window.SBAndroid && window.SBAndroid.saveScreenshot) {
+        window.SBAndroid.saveScreenshot(url, "SuperBox-" + Date.now() + ".png");
+        toast("Screenshot saved");
+      } else {
+        var a = document.createElement("a");
+        a.href = url;
+        a.download = "superbox.png";
+        a.click();
+        toast("Screenshot saved");
+      }
+    } catch (e) {
+      toast("Screenshot blocked by this stream");
+    }
+  }
+  function enterPip() {
+    try {
+      if (window.SBAndroid && window.SBAndroid.pip) { window.SBAndroid.pip(); return; }
+    } catch (e) {}
+    try {
+      if (document.pictureInPictureEnabled && video.requestPictureInPicture) {
+        video.requestPictureInPicture();
+        return;
+      }
+    } catch (e) {}
+    toast("Picture-in-Picture is not available here");
+  }
+  function setBgAudio(on) {
+    PL.bg = !!on;
+    try { if (window.SBAndroid && window.SBAndroid.keepAudio) window.SBAndroid.keepAudio(on); } catch (e) {}
+    toast(on ? "Background audio on" : "Background audio off");
+  }
+  function openSubsSheet() {
+    var tracks = [];
+    try {
+      for (var i = 0; i < video.textTracks.length; i++) {
+        var t = video.textTracks[i];
+        tracks.push({ label: t.label || t.language || ("Track " + (i + 1)), i: i });
+      }
+    } catch (e) {}
+    var html = '<div class="sheet-title">Subtitles</div><div class="sheet-sub">Pick a track or load a .vtt / .srt file from this device.</div><div class="opt-list">' +
+      optRow("OFF", "Off", "", !tracks.some(function (x) { return video.textTracks[x.i].mode === "showing"; }), 'data-sub="-1"') +
+      tracks.map(function (t) {
+        return optRow("CC", t.label, "Embedded track", video.textTracks[t.i].mode === "showing", 'data-sub="' + t.i + '"');
+      }).join("") +
+      '</div><div style="padding:10px 18px 22px"><button id="subFile" class="btn-ghost" style="width:100%">Load subtitle file</button></div>';
+    openSheet(html, function (root) {
+      $$("[data-sub]", root).forEach(function (b) {
+        b.onclick = function () {
+          var idx = num(b.getAttribute("data-sub"), -1);
+          for (var i = 0; i < video.textTracks.length; i++) {
+            video.textTracks[i].mode = i === idx ? "showing" : "hidden";
+          }
+          closeSheet();
+          toast(idx < 0 ? "Subtitles off" : "Subtitles on");
+        };
+      });
+      var f = document.getElementById("subFile");
+      if (f) f.onclick = function () {
+        var input = document.createElement("input");
+        input.type = "file";
+        input.accept = ".vtt,.srt,text/vtt,text/plain";
+        input.onchange = function () {
+          var file = input.files && input.files[0];
+          if (!file) return;
+          var reader = new FileReader();
+          reader.onload = function () {
+            var text = String(reader.result || "");
+            if (!/^WEBVTT/i.test(text)) {
+              text = "WEBVTT\n\n" + text
+                .replace(/\r/g, "")
+                .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2")
+                .replace(/(\d{2}:\d{2}),(\d{3})/g, "00:$1.$2");
+            }
+            try {
+              if (PL.subUrl) URL.revokeObjectURL(PL.subUrl);
+              PL.subUrl = URL.createObjectURL(new Blob([text], { type: "text/vtt" }));
+              var old = video.querySelector("track[data-sb-sub]");
+              if (old) old.remove();
+              var tr = document.createElement("track");
+              tr.kind = "subtitles";
+              tr.label = file.name;
+              tr.srclang = "und";
+              tr.src = PL.subUrl;
+              tr.setAttribute("data-sb-sub", "1");
+              tr.default = true;
+              video.appendChild(tr);
+              setTimeout(function () {
+                try { video.textTracks[video.textTracks.length - 1].mode = "showing"; } catch (e) {}
+              }, 120);
+              closeSheet();
+              toast("Subtitle loaded");
+            } catch (e) { toast("Could not load that subtitle"); }
+          };
+          reader.readAsText(file);
+        };
+        input.click();
+      };
+    });
+  }
+  function openPlayProSheet() {
+    var pb = S.playback || {};
+    var html = '<div class="sheet-title">Player pro</div><div class="sheet-sub">' + esc(pb.title || "") + '</div><div class="opt-list">' +
+      optRow("ASP", "Aspect ratio", ASPECTS[PL.aspect], false, 'data-pro="aspect"') +
+      optRow("NIT", "Night filter", PL.night ? "Warm, low glare" : "Off", PL.night, 'data-pro="night"') +
+      optRow("A-B", "A–B loop", PL.a != null ? fmtTime(PL.a) + " – " + (PL.b != null ? fmtTime(PL.b) : "…") : "Off", PL.a != null, 'data-pro="ab"') +
+      optRow("SLP", "Sleep timer", PL.sleepAt ? Math.max(1, Math.round((PL.sleepAt - Date.now()) / 60000)) + " min left" : "Off", !!PL.sleepAt, 'data-pro="sleep"') +
+      optRow("VOL", "Volume boost", Math.round(PL.boost * 100) + "%", PL.boost > 1, 'data-pro="boost"') +
+      optRow("CC", "Subtitles", "Tracks or local file", false, 'data-pro="subs"') +
+      optRow("PIP", "Picture-in-Picture", "Float over other apps", false, 'data-pro="pip"') +
+      optRow("BG", "Background audio", PL.bg ? "Keeps playing" : "Off", PL.bg, 'data-pro="bg"') +
+      optRow("CAM", "Screenshot", "Save the current frame", false, 'data-pro="shot"') +
+      optRow("LCK", "Lock controls", PL.locked ? "Unlock to use" : "Hide touch controls", PL.locked, 'data-pro="lock"') +
+      "</div>";
+    openSheet(html, function (root) {
+      $$("[data-pro]", root).forEach(function (b) {
+        b.onclick = function () {
+          var act = b.getAttribute("data-pro");
+          if (act === "aspect") { cycleAspect(); closeSheet(); }
+          else if (act === "night") { PL.night = !PL.night; applyVideoLook(); closeSheet(); toast(PL.night ? "Night filter on" : "Night filter off"); }
+          else if (act === "ab") {
+            if (PL.a == null) { markAB("a"); closeSheet(); }
+            else if (PL.b == null) { markAB("b"); closeSheet(); }
+            else { clearAB(); closeSheet(); }
+          }
+          else if (act === "sleep") { closeSheet(); setTimeout(openSleepSheet, 120); }
+          else if (act === "boost") { closeSheet(); setTimeout(openBoostSheet, 120); }
+          else if (act === "subs") { closeSheet(); setTimeout(openSubsSheet, 120); }
+          else if (act === "pip") { closeSheet(); enterPip(); }
+          else if (act === "bg") { setBgAudio(!PL.bg); closeSheet(); }
+          else if (act === "shot") { screenshot(); closeSheet(); }
+          else if (act === "lock") { closeSheet(); toggleLock(); }
+        };
+      });
+    });
+  }
+  function openSleepSheet() {
+    var opts = [0, 15, 30, 45, 60, 90];
+    var html = '<div class="sheet-title">Sleep timer</div><div class="opt-list">' +
+      opts.map(function (m) {
+        return optRow(m ? m + " min" : "Off", m ? "Pause playback after " + m + " minutes" : "No timer", "", false, 'data-sleep="' + m + '"');
+      }).join("") + "</div>";
+    openSheet(html, function (root) {
+      $$("[data-sleep]", root).forEach(function (b) {
+        b.onclick = function () { setSleep(num(b.getAttribute("data-sleep"), 0)); closeSheet(); };
+      });
+    });
+  }
+  function openBoostSheet() {
+    var opts = [1, 1.25, 1.5, 1.75, 2];
+    var html = '<div class="sheet-title">Volume boost</div><div class="sheet-sub">Amplifies quiet streams up to 200%. Keep the device volume sane.</div><div class="opt-list">' +
+      opts.map(function (v) {
+        return optRow(Math.round(v * 100) + "%", v === 1 ? "Normal" : "Boosted", "", PL.boost === v, 'data-boost="' + v + '"');
+      }).join("") + "</div>";
+    openSheet(html, function (root) {
+      $$("[data-boost]", root).forEach(function (b) {
+        b.onclick = function () { setBoost(num(b.getAttribute("data-boost"), 1)); closeSheet(); };
+      });
+    });
+  }
+
+  /* Swipe gestures: horizontal = seek, vertical right = volume, vertical
+     left = brightness. A short tap still toggles controls (double-tap seeks). */
+  var GEST = { x: 0, y: 0, t: 0, mode: "", startT: 0, moved: false, startBoost: 1, startBright: 1 };
+  function wirePlayerGestures() {
+    var tap = document.getElementById("pTap");
+    if (!tap || tap.dataset.gestWired) return;
+    tap.dataset.gestWired = "1";
+    tap.addEventListener("pointerdown", function (e) {
+      GEST.x = e.clientX; GEST.y = e.clientY; GEST.t = Date.now();
+      GEST.mode = ""; GEST.moved = false;
+      GEST.startT = num(video.currentTime, 0);
+      GEST.startBoost = PL.boost;
+      GEST.startBright = PL.bright;
+    });
+    tap.addEventListener("pointermove", function (e) {
+      if (!GEST.t) return;
+      var dx = e.clientX - GEST.x;
+      var dy = e.clientY - GEST.y;
+      if (!GEST.mode && (Math.abs(dx) > 26 || Math.abs(dy) > 26)) {
+        GEST.moved = true;
+        GEST.mode = Math.abs(dx) > Math.abs(dy) ? "seek" : (GEST.x > window.innerWidth / 2 ? "vol" : "bright");
+      }
+      if (GEST.mode === "seek") {
+        var d = num(video.duration, 0);
+        var target = Math.max(0, Math.min(d > 0 ? d - 0.2 : 0, GEST.startT + dx / 6));
+        showGesture((dx > 0 ? "+" : "−") + fmtTime(Math.abs(target - GEST.startT)) + " · " + fmtTime(target));
+        GEST.seekTo = target;
+      } else if (GEST.mode === "vol") {
+        setBoost(GEST.startBoost + dy / 220);
+      } else if (GEST.mode === "bright") {
+        PL.bright = Math.max(0.35, Math.min(1.6, GEST.startBright - dy / 260));
+        applyVideoLook();
+        showGesture("Brightness " + Math.round(PL.bright * 100) + "%");
+      }
+    });
+    var end = function () {
+      if (GEST.mode === "seek" && GEST.seekTo != null) {
+        try { video.currentTime = GEST.seekTo; } catch (e) {}
+        updateSeekUI();
+      }
+      GEST.t = 0;
+      GEST.mode = "";
+      GEST.seekTo = null;
+      setTimeout(function () { GEST.moved = false; }, 60);
+    };
+    tap.addEventListener("pointerup", end);
+    tap.addEventListener("pointercancel", end);
+    var un = document.getElementById("pUnlock");
+    if (un) un.onclick = function (e) { e.stopPropagation(); toggleLock(); };
+    document.addEventListener("timeupdate", function () {});
+    video.addEventListener("timeupdate", function () {
+      if (PL.a == null || PL.b == null) return;
+      if (video.currentTime > PL.b + 0.05) {
+        try { video.currentTime = PL.a; } catch (e) {}
+      }
+    });
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden || !PL.bg || !S.playerOpen) return;
+      setTimeout(function () {
+        if (S.playerOpen && video.paused) { try { video.play(); } catch (e) {} }
+      }, 120);
+    });
+  }
+
+  /* Keyboard + TV D-pad. Arrow keys seek/volume, Enter plays, Escape backs
+     out, and media keys work from remotes and headsets. */
+  function wirePlayerKeys() {
+    document.addEventListener("keydown", function (e) {
+      if (!S.playerOpen) return;
+      if (S.sheetOpen) return;
+      if (PL.locked) {
+        if (e.key === "Escape" || e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleLock(); }
+        return;
+      }
+      var k = e.key;
+      var tag = (e.target && e.target.tagName) || "";
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
+      if (k === "ArrowLeft" || k === "ArrowRight") {
+        e.preventDefault();
+        seekBy((k === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 60 : 10));
+        showGesture((k === "ArrowLeft" ? "−" : "+") + (e.shiftKey ? 60 : 10) + "s");
+      } else if (k === "ArrowUp" || k === "ArrowDown") {
+        e.preventDefault();
+        setBoost(PL.boost + (k === "ArrowUp" ? 0.1 : -0.1));
+      } else if (k === " " || k === "Enter" || k === "MediaPlayPause") {
+        e.preventDefault();
+        togglePlay();
+      } else if (k === "Escape" || k === "Backspace" || k === "GoBack") {
+        e.preventDefault();
+        closePlayer();
+      } else if (k === "m" || k === "M") {
+        try { video.muted = !video.muted; } catch (err) {}
+        toast(video.muted ? "Muted" : "Sound on");
+      } else if (k === "f" || k === "F") {
+        try {
+          if (document.fullscreenElement) document.exitFullscreen();
+          else document.getElementById("player").requestFullscreen();
+        } catch (err) {}
+      }
+    });
   }
 
   function updateSeekUI() {
@@ -3301,6 +3675,11 @@
     var ageConfirm = document.getElementById("ageGateConfirm");
     var ageModal = document.getElementById("ageGateModal");
     if (ageCancel) ageCancel.onclick = closeAgeGate;
+    var ageX = document.getElementById("ageGateX");
+    if (ageX) ageX.onclick = closeAgeGate;
+    if (ageModal) ageModal.addEventListener("click", function (e) {
+      if (e.target === ageModal) closeAgeGate();
+    });
     if (ageConfirm) ageConfirm.onclick = function () {
       try { sessionStorage.setItem("sb.age18.ok", "1"); } catch (e) {}
       var cb = agePendingCb;
@@ -3352,6 +3731,13 @@
     };
 
     document.getElementById("sheetBackdrop").onclick = closeSheet;
+    var sheetX = document.getElementById("sheetCloseX");
+    if (sheetX) sheetX.onclick = closeSheet;
+    wireDownloads();
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && DL.open) { e.preventDefault(); closeDlSheet(); return; }
+      if (e.key === "Escape" && S.sheetOpen) { e.preventDefault(); closeSheet(); }
+    });
 
     pPlay.onclick = togglePlay;
     document.getElementById("pBack").onclick = closePlayer;
@@ -3365,6 +3751,14 @@
     document.getElementById("pRotate").onclick = function () {
       try { if (window.SBAndroid && window.SBAndroid.toggleOrientation) window.SBAndroid.toggleOrientation(); } catch (e) {}
     };
+    var pAspectBtn = document.getElementById("pAspect");
+    if (pAspectBtn) pAspectBtn.onclick = cycleAspect;
+    var pLockBtn = document.getElementById("pLock");
+    if (pLockBtn) pLockBtn.onclick = toggleLock;
+    var pSubsBtn = document.getElementById("pSubs");
+    if (pSubsBtn) pSubsBtn.onclick = openSubsSheet;
+    wirePlayerGestures();
+    wirePlayerKeys();
     document.getElementById("pRetry").onclick = function () {
       var pb = S.playback;
       hidePlayerError();
@@ -3481,9 +3875,288 @@
     }).catch(function () { toast("Could not open this title"); });
   }
 
+  /* ==========================================================================
+     OFFLINE DOWNLOADS + SOUL-STYLE SNIFFER
+     Talks to /api/dl and /api/sniff on LocalServer; the same surface the
+     desktop build exposes, so both apps behave identically.
+     ========================================================================== */
+  var DL = { open: false, tab: "files", items: [], sniff: [], poll: null, latest: null, busy: {} };
+
+  function dlFetch(path, body) {
+    var init = body == null ? { cache: "no-store" } : {
+      method: "POST", cache: "no-store",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    };
+    return fetch(path, init).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok || j.ok === false) throw new Error(j.error || ("HTTP " + r.status));
+        return j;
+      });
+    });
+  }
+  function dlNode(tag, cls, text) {
+    var d = document.createElement(tag);
+    if (cls) d.className = cls;
+    if (text != null) d.textContent = text;
+    return d;
+  }
+  function fmtSpeed(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + " B";
+    if (n < 1048576) return Math.round(n / 1024) + " KB";
+    return (n / 1048576).toFixed(1) + " MB";
+  }
+  function dlBadge() {
+    var active = DL.items.filter(function (x) {
+      return x.status === "downloading" || x.status === "queued";
+    }).length;
+    var b = document.getElementById("dlBadge");
+    if (b) { b.textContent = String(active); b.classList.toggle("hidden", active === 0); }
+    var c = document.getElementById("dlCount"); if (c) c.textContent = String(DL.items.length);
+    var s = document.getElementById("sniffCount"); if (s) s.textContent = String(DL.sniff.length);
+  }
+  function dlRow(item) {
+    var row = dlNode("div", "dl-row " + (item.status || ""));
+    row.appendChild(dlNode("div", "dl-ico", String(item.kind || "mp4").toUpperCase().slice(0, 4)));
+    var meta = dlNode("div", "dl-meta");
+    meta.appendChild(dlNode("div", "dl-name", item.title || "Download"));
+    var sub = dlNode("div", "dl-sub");
+    var status = item.status === "done" ? "Ready offline"
+      : item.status === "downloading" ? Math.round(item.percent || 0) + "%" + (item.speed ? " · " + fmtSpeed(item.speed) + "/s" : "")
+      : item.status === "paused" ? "Paused · " + Math.round(item.percent || 0) + "%"
+      : item.status === "error" ? (item.error || "Failed")
+      : item.status;
+    sub.appendChild(dlNode("b", "", status));
+    if (item.kind === "hls" && item.segments) {
+      sub.appendChild(dlNode("span", "", item.segmentsDone + "/" + item.segments + " segments"));
+    } else if (item.totalHuman && item.status !== "done") {
+      sub.appendChild(dlNode("span", "", item.receivedHuman + " / " + item.totalHuman));
+    }
+    meta.appendChild(sub);
+    var bar = dlNode("div", "dl-bar");
+    var fill = dlNode("i");
+    fill.style.width = Math.max(0, Math.min(100, item.percent || 0)) + "%";
+    bar.appendChild(fill);
+    meta.appendChild(bar);
+    var acts = dlNode("div", "dl-actions");
+    function act(label, cls, fn) {
+      var b = dlNode("button", "dl-act " + (cls || ""), label);
+      b.type = "button";
+      b.onclick = fn;
+      acts.appendChild(b);
+    }
+    if (item.status === "done") {
+      act("Play", "go", function () { playOffline(item); });
+      act("Delete", "danger", function () { dlDelete(item); });
+    } else if (item.status === "downloading" || item.status === "queued") {
+      act("Pause", "", function () { dlAct("pause", item); });
+      act("Cancel", "danger", function () { dlAct("cancel", item); });
+    } else if (item.status === "paused" || item.status === "error") {
+      act("Resume", "go", function () { dlAct("resume", item); });
+      act("Delete", "danger", function () { dlDelete(item); });
+    } else {
+      act("Delete", "danger", function () { dlDelete(item); });
+    }
+    row.appendChild(meta);
+    row.appendChild(acts);
+    return row;
+  }
+  function sniffRow(item) {
+    var row = dlNode("div", "dl-row dl-sniff-row");
+    row.appendChild(dlNode("div", "dl-ico", String(item.kind || "mp4").toUpperCase().slice(0, 4)));
+    var meta = dlNode("div", "dl-meta");
+    meta.appendChild(dlNode("div", "dl-name", item.title || "Detected stream"));
+    meta.appendChild(dlNode("div", "dl-url", item.url || ""));
+    var sub = dlNode("div", "dl-sub");
+    sub.appendChild(dlNode("b", "", item.kind === "hls" ? "HLS stream" : (item.kind === "dash" ? "DASH stream" : "Direct file")));
+    meta.appendChild(sub);
+    var acts = dlNode("div", "dl-actions");
+    if (item.kind !== "dash") {
+      var go = dlNode("button", "dl-act go", "Download");
+      go.type = "button";
+      go.onclick = function () { dlStart(item); };
+      acts.appendChild(go);
+    }
+    var pl = dlNode("button", "dl-act", "Play");
+    pl.type = "button";
+    pl.onclick = function () { playSniff(item); };
+    acts.appendChild(pl);
+    row.appendChild(meta);
+    row.appendChild(acts);
+    return row;
+  }
+  function renderDl() {
+    var files = document.getElementById("dlFiles");
+    var sniff = document.getElementById("dlSniff");
+    if (!files || !sniff) return;
+    files.innerHTML = "";
+    sniff.innerHTML = "";
+    if (!DL.items.length) {
+      files.appendChild(dlNode("div", "dl-empty", "Nothing saved yet. Play something, or open Detected to grab the stream already flowing."));
+    } else {
+      DL.items.forEach(function (it) { files.appendChild(dlRow(it)); });
+    }
+    if (!DL.sniff.length) {
+      sniff.appendChild(dlNode("div", "dl-empty", "No streams detected yet. Open any title and SuperBox captures its MP4 or HLS source here."));
+    } else {
+      DL.sniff.forEach(function (it) { sniff.appendChild(sniffRow(it)); });
+    }
+    dlBadge();
+  }
+  function dlRefresh() {
+    return Promise.all([
+      dlFetch("/api/dl").catch(function () { return { items: [] }; }),
+      dlFetch("/api/sniff").catch(function () { return { items: [] }; })
+    ]).then(function (r) {
+      DL.items = r[0].items || [];
+      DL.sniff = r[1].items || [];
+      renderDl();
+    });
+  }
+  function dlAct(kind, item) {
+    if (DL.busy[item.id]) return;
+    DL.busy[item.id] = true;
+    dlFetch("/api/dl/" + kind, { id: item.id })
+      .catch(function (e) { toast(String((e && e.message) || e)); })
+      .then(function () { DL.busy[item.id] = false; dlRefresh(); });
+  }
+  function dlDelete(item) {
+    dlFetch("/api/dl/delete", { id: item.id }).catch(function () {}).then(dlRefresh);
+  }
+  function dlStart(item) {
+    var name = item.title && item.title !== "Detected stream" ? item.title : "SuperBox download";
+    dlFetch("/api/dl/start", {
+      url: item.url, title: name, kind: item.kind,
+      ref: item.ref || "", page: item.page || "", size: item.size || 0
+    }).then(function () {
+      toast("Download started · parallel ranges");
+      DL.tab = "files";
+      paintDlTabs();
+      dlRefresh();
+    }).catch(function (e) { toast("Download failed: " + String((e && e.message) || e)); });
+  }
+  function playSniff(item) {
+    closeDlSheet();
+    playDirect(item.url, item.title || "Detected stream", {
+      format: item.kind === "hls" ? "hls" : (item.kind === "dash" ? "dash" : "mp4"),
+      ref: item.ref || ""
+    });
+  }
+  function playOffline(item) {
+    if (!item || !item.playUrl) return;
+    closeDlSheet();
+    playDirect(item.playUrl, item.title || "Offline", {
+      format: item.kind === "hls" ? "hls" : "mp4",
+      local: true
+    });
+  }
+  function paintDlTabs() {
+    var f = document.getElementById("dlTabFiles");
+    var s = document.getElementById("dlTabSniff");
+    var ff = document.getElementById("dlFiles");
+    var ss = document.getElementById("dlSniff");
+    if (!f || !s) return;
+    var files = DL.tab === "files";
+    f.classList.toggle("active", files);
+    s.classList.toggle("active", !files);
+    f.setAttribute("aria-selected", files ? "true" : "false");
+    s.setAttribute("aria-selected", files ? "false" : "true");
+    if (ff) ff.classList.toggle("hidden", !files);
+    if (ss) ss.classList.toggle("hidden", files);
+  }
+  function openDlSheet(tab) {
+    if (tab) DL.tab = tab;
+    var p = document.getElementById("dlSheet");
+    if (!p) return;
+    p.classList.remove("hidden");
+    p.setAttribute("aria-hidden", "false");
+    document.getElementById("dlBtn").setAttribute("aria-expanded", "true");
+    DL.open = true;
+    paintDlTabs();
+    dlRefresh();
+    clearInterval(DL.poll);
+    DL.poll = setInterval(function () { if (DL.open) dlRefresh(); }, 1500);
+  }
+  function closeDlSheet() {
+    var p = document.getElementById("dlSheet");
+    if (!p || !DL.open) return;
+    DL.open = false;
+    p.classList.add("hidden");
+    p.setAttribute("aria-hidden", "true");
+    var b = document.getElementById("dlBtn");
+    if (b) b.setAttribute("aria-expanded", "false");
+    clearInterval(DL.poll);
+    DL.poll = null;
+  }
+  function showSniffPill(item) {
+    DL.latest = item;
+    var p = document.getElementById("sniffPill");
+    if (!p) return;
+    var label = document.getElementById("sniffLabel");
+    if (label) {
+      label.textContent = (item.title && item.title !== "Detected stream" ? item.title + " · " : "") +
+        (item.kind === "hls" ? "HLS stream ready" : "Media file ready");
+    }
+    p.classList.remove("hidden");
+    clearTimeout(showSniffPill._t);
+    showSniffPill._t = setTimeout(function () { p.classList.add("hidden"); }, 12000);
+  }
+  function sniffStream(url, title) {
+    if (!url || !/^https?:/i.test(url)) return;
+    if (/\/offline\//.test(url) || /^https?:\/\/(?:127\.|localhost)/i.test(url)) return;
+    var kind = /\.m3u8(?:[?#]|$)/i.test(url) ? "hls" : (/\.mpd(?:[?#]|$)/i.test(url) ? "dash" : "mp4");
+    fetch("/api/sniff/add", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: url, title: title || "Detected stream", kind: kind })
+    }).catch(function () {});
+    showSniffPill({ url: url, title: title || "Detected stream", kind: kind });
+    if (DL.open) dlRefresh();
+  }
+  function wireDownloads() {
+    var btn = document.getElementById("dlBtn");
+    if (btn) btn.onclick = function () { if (DL.open) closeDlSheet(); else openDlSheet(); };
+    var x = document.getElementById("dlClose");
+    if (x) x.onclick = closeDlSheet;
+    var bg = document.getElementById("dlBackdrop");
+    if (bg) bg.onclick = closeDlSheet;
+    var f = document.getElementById("dlTabFiles");
+    var s = document.getElementById("dlTabSniff");
+    if (f) f.onclick = function () { DL.tab = "files"; paintDlTabs(); };
+    if (s) s.onclick = function () { DL.tab = "sniff"; paintDlTabs(); };
+    var clear = document.getElementById("dlClearSniff");
+    if (clear) clear.onclick = function () {
+      dlFetch("/api/sniff/clear", {}).catch(function () {}).then(dlRefresh);
+    };
+    var sd = document.getElementById("sniffDownload");
+    if (sd) sd.onclick = function () {
+      if (DL.latest) {
+        dlStart(DL.latest);
+        var p = document.getElementById("sniffPill");
+        if (p) p.classList.add("hidden");
+      }
+    };
+    var sx = document.getElementById("sniffDismiss");
+    if (sx) sx.onclick = function () {
+      var p = document.getElementById("sniffPill");
+      if (p) p.classList.add("hidden");
+    };
+    var pd = document.getElementById("pDownload");
+    if (pd) pd.onclick = function () {
+      var cur = S.lastStream;
+      if (!cur || !cur.url) { toast("Start playback first, then download it."); return; }
+      dlStart({ url: cur.url, title: cur.title || "SuperBox", kind: /\.m3u8(?:[?#]|$)/i.test(cur.url) ? "hls" : "mp4" });
+    };
+    dlRefresh();
+    setInterval(function () { if (!DL.open) dlRefresh(); }, 9000);
+  }
+  window.SB_DL = { open: openDlSheet, close: closeDlSheet, refresh: dlRefresh, sniff: sniffStream };
+
   window.sbBack = function () {
     var ageModal = document.getElementById("ageGateModal");
     if (ageModal && !ageModal.classList.contains("hidden")) { closeAgeGate(); return true; }
+    if (DL.open) { closeDlSheet(); return true; }
     if (S.drawerOpen) { closeNavDrawer(); return true; }
     if (S.similarOpen) { closeSimilarTray(); return true; }
     if (window.READER && window.READER.back()) return true;

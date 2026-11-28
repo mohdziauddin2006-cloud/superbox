@@ -80,6 +80,7 @@ public class LocalServer {
 
     private final Context context;
     private final VpnManager vpn;
+    private final DownloadManager downloads;
     private final ExecutorService clients = Executors.newCachedThreadPool();
     /* Access-ordered maps are LRU: the oldest entry is evicted first and the
        byte budget below keeps page/image bodies from growing without bound.
@@ -111,6 +112,13 @@ public class LocalServer {
         this.token = newToken();
         this.diskDir = new File(this.context.getCacheDir(), "sb-cache");
         if (!diskDir.exists()) diskDir.mkdirs();
+        this.downloads = new DownloadManager(this.context, new DownloadManager.Net() {
+            @Override
+            public HttpURLConnection open(String url, String referer, String range, boolean direct)
+                    throws IOException {
+                return openLane(url, referer, range, direct);
+            }
+        });
     }
 
     /** Session token injected into index.html; every privileged route needs it. */
@@ -270,6 +278,28 @@ public class LocalServer {
                 return;
             }
 
+            /* Offline library. Deliberately un-tokened: <video> and the HLS
+               loader cannot attach a session token to every segment request. */
+            if (path.startsWith("/offline/")) {
+                boolean served = false;
+                try {
+                    served = downloads.serve(out, path, headers.get("range"));
+                } catch (Exception e) {
+                    Log.w(TAG, "offline serve: " + e.getMessage());
+                }
+                if (!served) {
+                    send(out, 404, "application/json", bytes("{\"error\":\"offline item not found\"}"),
+                            "Cache-Control: no-store\r\n");
+                }
+                return;
+            }
+
+            /* Downloads + Soul-style sniffer control plane. */
+            if (path.startsWith("/api/dl") || path.startsWith("/api/sniff")) {
+                handleDownloads(out, in, headers, path);
+                return;
+            }
+
             /* Shield control plane. Must stay reachable while the tunnel is
                offline - this is what the gate UI polls. */
             if (path.startsWith("/api/vpn/")) {
@@ -320,6 +350,13 @@ public class LocalServer {
             if (path.startsWith("/tmdb/3/")) {
                 handleTmdb(out, path, stripToken(query));
                 return;
+            }
+            /* Soul-style sniffer: anything the player mounts through the media
+               routes becomes a downloadable row in the Downloads sheet. */
+            if ("/stream".equals(path) || "/raw".equals(path)
+                    || "/hls".equals(path) || "/dash".equals(path)) {
+                String su = qs.get("url");
+                if (su != null && !su.isEmpty()) downloads.sniff(su, qs.get("title"), null);
             }
             if ("/stream".equals(path) || "/raw".equals(path)) {
                 handleStream(out, headers, qs.get("url"), qs.get("ref"));
@@ -479,6 +516,69 @@ public class LocalServer {
     }
 
     // ---------------------------------------------------------------- VPN
+
+    private void handleDownloads(OutputStream out, InputStream in,
+                                 Map<String, String> headers, String path)
+            throws IOException {
+        try {
+            if ("/api/dl".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("items", downloads.list()).toString());
+                return;
+            }
+            if ("/api/sniff".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("items", downloads.sniffList()).toString());
+                return;
+            }
+            byte[] body = readRequestBody(in, headers);
+            String raw = new String(body, "UTF-8");
+            JSONObject p = new JSONObject();
+            if (raw.trim().startsWith("{")) {
+                try { p = new JSONObject(raw); } catch (Exception ignored) {}
+            }
+            String id = p.optString("id", "");
+            if ("/api/dl/start".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("item", downloads.start(p)).toString());
+                return;
+            }
+            if ("/api/dl/pause".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("item", downloads.pause(id)).toString());
+                return;
+            }
+            if ("/api/dl/resume".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("item", downloads.resume(id)).toString());
+                return;
+            }
+            if ("/api/dl/cancel".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("item", downloads.cancel(id)).toString());
+                return;
+            }
+            if ("/api/dl/delete".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", downloads.delete(id)).toString());
+                return;
+            }
+            if ("/api/sniff/add".equals(path)) {
+                downloads.sniff(p.optString("url", ""), p.optString("title", ""),
+                        p.optString("kind", ""));
+                sendJson(out, 200, new JSONObject().put("ok", true).toString());
+                return;
+            }
+            if ("/api/sniff/clear".equals(path)) {
+                downloads.clearSniff();
+                sendJson(out, 200, new JSONObject().put("ok", true).toString());
+                return;
+            }
+            sendJson(out, 404, "{\"ok\":false,\"error\":\"unknown download route\"}");
+        } catch (Exception e) {
+            sendJson(out, 500, "{\"ok\":false,\"error\":"
+                    + JSONObject.quote(String.valueOf(e.getMessage())) + "}");
+        }
+    }
 
     private void handleVpn(OutputStream out, String path, Map<String, String> qs)
             throws IOException {
@@ -1685,6 +1785,27 @@ public class LocalServer {
     }
 
     // -------------------------------------------------------------- network
+
+    /* Download lanes: the Shield tunnel and the host connection. `direct`
+       deliberately bypasses the WARP proxy so a stalled tunnel never caps a
+       large offline download; when the Shield is off both lanes are direct. */
+    private HttpURLConnection openLane(String url, String ref, String range, boolean direct)
+            throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url)
+                .openConnection(direct ? Proxy.NO_PROXY : routeFor(url));
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(45000);
+        c.setInstanceFollowRedirects(true);
+        c.setUseCaches(false);
+        c.setRequestProperty("User-Agent", UA);
+        c.setRequestProperty("Accept", "*/*");
+        c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+        c.setRequestProperty("Accept-Encoding", "identity");
+        c.setRequestProperty("Connection", "close");
+        if (ref != null && !ref.isEmpty()) c.setRequestProperty("Referer", ref);
+        if (range != null) c.setRequestProperty("Range", range);
+        return c;
+    }
 
     private HttpURLConnection open(String url, String ref, String range,
                                    int connectMs, int readMs) throws IOException {

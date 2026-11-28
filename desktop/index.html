@@ -88,6 +88,10 @@
           <svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 14.8A8.5 8.5 0 1 1 9.2 3.8a7 7 0 0 0 11 11Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
         <button id="updateBadge" class="icon-pill update-badge hidden" type="button" aria-label="Update available" title="Update available">Update</button>
+        <button id="dlBtn" class="icon-pill dl-btn" type="button" aria-label="Downloads and detected streams" aria-haspopup="dialog" aria-expanded="false" aria-controls="dlPanel" title="Downloads &amp; Detected Streams">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4.2-4.2M12 14 7.8 9.8M4.5 17.5v1.6A1.9 1.9 0 0 0 6.4 21h11.2a1.9 1.9 0 0 0 1.9-1.9v-1.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="dlBadge" class="dl-badge hidden">0</span>
+        </button>
         <button id="settingsBtn" class="icon-pill" type="button" aria-label="Settings" title="Settings">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5A3.5 3.5 0 1 0 12 8.5a3.5 3.5 0 0 0 0 7Zm8.4-3.5c0-.5 0-1-.1-1.4l2-1.6-2-3.5-2.4 1a8 8 0 0 0-2.4-1.4L15.1 2h-4l-.4 2.6a8 8 0 0 0-2.4 1.4l-2.4-1-2 3.5 2 1.6a8 8 0 0 0 0 2.8l-2 1.6 2 3.5 2.4-1a8 8 0 0 0 2.4 1.4l.4 2.6h4l.4-2.6a8 8 0 0 0 2.4-1.4l2.4 1 2-3.5-2-1.6c.1-.4.1-.9.1-1.4Z"/></svg>
         </button>
@@ -117,6 +121,7 @@
     <select id="pEp" class="psel hidden" aria-label="Episode" title="Episode"></select>
     <span id="pChip" class="pchip hidden"></span>
     <button id="pSimilarBtn" class="ghost p-below-btn" type="button" title="Toggle Episodes &amp; Similar Results">Up Next &amp; Similar</button>
+    <button id="pDownload" class="ghost" type="button" title="Download this stream for offline playback">Download</button>
     <button id="pFull" class="ghost" type="button">Fullscreen</button>
   </div>
   <div class="player-scroll" id="playerScroll">
@@ -125,6 +130,8 @@
         <video id="pVideo" class="hidden" autoplay playsinline></video>
         <iframe id="pFrame" class="hidden" allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *; clipboard-write *" allowfullscreen></iframe>
         <div id="pMsg" class="pmsg hidden"></div>
+        <div id="pGauge" class="p-gauge" aria-live="polite"></div>
+        <button id="pUnlock" class="p-unlock hidden" type="button">Locked &middot; click to unlock</button>
       </div>
       <!-- Control bar is a SIBLING of #pStage so video/iframe never swallows clicks -->
       <div id="pControls" class="pcontrols hidden">
@@ -139,6 +146,10 @@
         <input id="pVol" class="pvol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" />
         <button id="pCC" class="pctl hidden" type="button" aria-label="Subtitles">CC</button>
         <button id="pAudio" class="pctl hidden" type="button" aria-label="Audio track">1</button>
+        <button id="pAspect" class="pctl" type="button" aria-label="Aspect ratio" title="Aspect ratio">Fit</button>
+        <button id="pLock" class="pctl" type="button" aria-label="Lock controls" title="Lock controls">Lock</button>
+        <button id="pShot" class="pctl" type="button" aria-label="Screenshot" title="Save screenshot">Shot</button>
+        <button id="pPip" class="pctl" type="button" aria-label="Picture-in-Picture" title="Picture-in-Picture">PiP</button>
         <button id="pSet" class="pctl" type="button" aria-label="Quality and speed">&#9881;</button>
         <button id="pFs" class="pctl" type="button" aria-label="Fullscreen">&#9974;</button>
         <div id="pMenu" class="pmenu hidden"></div>
@@ -166,6 +177,7 @@
 <!-- SETTINGS MODAL -->
 <div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
   <div class="box">
+    <div class="modal-xbar"><button id="setCloseX" class="modal-x" type="button" aria-label="Close settings" title="Close (Esc)">&#215;</button></div>
     <div class="box-head">
       <span class="box-kicker">SuperBox</span>
       <h3 id="settingsTitle">Settings</h3>
@@ -229,6 +241,7 @@
 <!-- UPDATE MODAL -->
 <div id="updateModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
   <div class="box update-box">
+    <div class="modal-xbar"><button id="updateCloseX" class="modal-x" type="button" aria-label="Close update dialog" title="Close (Esc)">&#215;</button></div>
     <div class="box-head">
       <span class="box-kicker">SuperBox</span>
       <h3 id="updateTitle">Update Available</h3>
@@ -254,6 +267,7 @@
 <!-- 18+ DARK-GLASS AGE-GATE MODAL -->
 <div id="ageGateModal" class="modal age-modal hidden" role="dialog" aria-modal="true" aria-labelledby="ageGateTitle">
   <div class="box age-box">
+    <div class="modal-xbar"><button id="ageGateCloseX" class="modal-x" type="button" aria-label="Close age confirmation" title="Close (Esc)">&#215;</button></div>
     <div class="age-badge">18+</div>
     <span class="box-kicker">ADULT CONTENT VERIFICATION</span>
     <h3 id="ageGateTitle">Confirm you are 18 or older</h3>
@@ -325,6 +339,39 @@
 </aside>
 
 <!-- INTERNAL SOURCE DIRECTORY (not a public tab) -->
+<!-- DOWNLOADS + SOUL-STYLE DETECTED STREAMS (frosted drawer) -->
+<aside id="dlPanel" class="dl-panel hidden" role="dialog" aria-modal="true" aria-labelledby="dlTitle">
+  <div class="dl-card">
+    <div class="dl-head">
+      <div>
+        <span class="dl-kicker">SUPERBOX OFFLINE</span>
+        <h3 id="dlTitle">Downloads</h3>
+      </div>
+      <button id="dlClose" class="modal-x dl-x" type="button" aria-label="Close downloads" title="Close (Esc)">&#215;</button>
+    </div>
+    <div class="dl-tabs" role="tablist" aria-label="Downloads and detected streams">
+      <button id="dlTabFiles" class="dl-tab active" type="button" role="tab" aria-selected="true">Downloads <span id="dlCount">0</span></button>
+      <button id="dlTabSniff" class="dl-tab" type="button" role="tab" aria-selected="false">Detected <span id="sniffCount">0</span></button>
+    </div>
+    <div class="dl-body">
+      <div id="dlFiles" class="dl-list" aria-live="polite"></div>
+      <div id="dlSniff" class="dl-list hidden" aria-live="polite"></div>
+    </div>
+    <div class="dl-foot">
+      <span id="dlFootNote">Parallel ranges over the Shield + direct route. HLS segments and keys stay on device.</span>
+      <button id="dlClearSniff" class="ghost dl-clear" type="button">Clear detected</button>
+    </div>
+  </div>
+</aside>
+
+<!-- Sniffer toast: appears the instant a provider page starts a stream. -->
+<div id="sniffPill" class="sniff-pill hidden" role="status" aria-live="polite">
+  <span class="sniff-dot" aria-hidden="true"></span>
+  <div class="sniff-copy"><b>Stream detected</b><i id="sniffLabel">Media ready to download</i></div>
+  <button id="sniffDownload" class="sniff-go" type="button">Download</button>
+  <button id="sniffDismiss" class="sniff-x" type="button" aria-label="Dismiss detected stream">&#215;</button>
+</div>
+
 <div id="sourcesOverlay" class="src-overlay hidden" role="dialog" aria-modal="true" aria-label="Source directory">
   <div class="src-overlay-bar">
     <b>Source Directory</b>

@@ -24,6 +24,9 @@ if (window.top === window) {
     onUpdateProgress: function (fn) {
       try { ipcRenderer.on('update-progress', function (_e, p) { try { fn(p); } catch (e) {} }); } catch (e) {}
     },
+    onSniff: function (fn) {
+      try { ipcRenderer.on('sniff-hit', function (_e, p) { try { fn(p); } catch (e) {} }); } catch (e) {}
+    },
     version: '3.1.0'
   });
 } else {
