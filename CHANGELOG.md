@@ -1,11 +1,12 @@
 <div align="center">
-  <img src="docs/hero-1.4.svg" alt="SuperBox 1.4.1" width="640">
+  <img src="assets/hero-banner.svg" alt="SuperBox 1.4.2" width="640">
   <h1>CHANGELOG</h1>
-  <p><b>One box. Infinite library.</b></p>
+  <p><b>One box. Every screen.</b></p>
   <p>
-    <img alt="Version 1.4.1" src="https://img.shields.io/badge/release-v1.4.1-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Version 1.4.2" src="https://img.shields.io/badge/release-v1.4.2-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Windows and Linux" src="https://img.shields.io/badge/desktop-Windows%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Android and Android TV" src="https://img.shields.io/badge/mobile-Android%20%7C%20TV-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Offline ONNX AI" src="https://img.shields.io/badge/AI-offline%20ONNX-FFC105?style=flat-square&labelColor=0B0B0F">
-    <img alt="Verified relay VPN" src="https://img.shields.io/badge/VPN-verified%20relay-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Zero ads" src="https://img.shields.io/badge/ads-zero-FFC105?style=flat-square&labelColor=0B0B0F">
   </p>
 </div>
@@ -13,6 +14,109 @@
 All notable changes to SuperBox are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
+
+## [1.4.2] - 2026-11-29
+
+**The every-screen release.** The APK starts again, the player behaves like a
+native app, downloads run in parallel across two network lanes, and the same
+library now ships to Windows, Linux, Android and Android TV.
+
+### Added
+
+- **Android TV build.** `com.superbox.tv`, Leanback and launcher entries,
+  landscape, 320×180 banner, `versionCode=7`, a spatial D-pad focus engine,
+  media-key bridge and `tv-mode.css` / `tv-mode.js` for a 10-foot layout.
+- **Stream sniffer.** Captures media URL, kind, page, `Referer`, `Origin`,
+  `Cookie` and `User-Agent` from the app's own web shells and offers the stream
+  in a frosted Downloads drawer.
+- **Parallel downloader.** MP4 byte ranges with tail racing; HLS master and
+  variant parsing, segments and keys, init-segment reuse; pause/resume with a
+  persisted manifest; byte-exact output; two network lanes.
+- **Offline HTTP server.** `/offline/<id>/<file>` with `206` and
+  `Content-Range`, so downloaded media seeks without a network.
+- **Player Pro.** Gesture seek/volume/brightness, 200% WebAudio boost, aspect
+  fit/fill/zoom/stretch, rotate, lock, night filter, speed, A–B loop, sleep
+  timer, screenshot, PiP, background audio, embedded and local subtitles,
+  audio/quality selection, next/previous episode, keyboard and TV D-pad.
+- **Linux builds.** AppImage and deb targets, 512×512 icon, bundled ONNX
+  weights, `--disable-dev-shm-usage`, updater asset matching and a verified
+  relay fallback when WARP is unavailable.
+- **Crash log.** `CrashLog` writes `crash.log` with boot breadcrumbs and mirrors
+  it internally, so a startup failure leaves evidence instead of a silent exit.
+
+### Changed
+
+- Every modal and drawer now has a sticky `×`, backdrop dismissal and
+  `Escape` / Android Back handling. Settings resets its scroll position.
+- Light mode uses bright porcelain surfaces and dark text tokens. Text over
+  artwork remains white. Contrast is audited on Home, Spotlight, Detail,
+  Settings, VPN, Downloads and Reading.
+- Fullscreen is a true edge-to-edge stage. The top and bottom HUD fade out and
+  wake on pointer movement, a tap or a remote key.
+- The Android update provider is a zero-dependency class scoped to
+  `cacheDir/updates`, with an authority derived from the package name.
+- The updater selects the release asset for the running platform and re-checks
+  the digest before launch.
+
+### Fixed
+
+- **APK startup crash.** The 1.4.1 manifest declared
+  `androidx.core.content.FileProvider`, but the class was absent from
+  `classes.dex`. Android threw `ClassNotFoundException` before
+  `MainActivity.onCreate()`. Replaced with `UpdateFileProvider`.
+- Manifest components are now audited against the DEX before release.
+- Startup no longer performs disk I/O on the UI thread, and cleartext is scoped
+  to `127.0.0.1`.
+- Pause/resume cannot be overwritten by an aborted run: a generation counter
+  protects newer progress.
+- HLS resume reuses init segments instead of re-downloading them.
+- Light-theme gold buttons, reading badges and active search pills now use dark
+  text at AA contrast.
+- Android Back closes the topmost surface before leaving the app.
+
+### Security
+
+- Adult catalogue identifiers, endpoints and vectors remain outside the public
+  shell, public search and safe index.
+- The age gate is the only route into adult reading. Deep search and the 18+
+  video lane reuse the same verification.
+- Android privileged routes require the per-session token, and every first-party
+  `.js` asset remains AES-256-GCM ciphertext at rest.
+- Relay verification compares two independent HTTPS endpoints before a proxy is
+  handed to Chromium or the Android tunnel.
+- The APK verifier checks signature schemes v2 and v3, `zipalign -p 4`, all four
+  ABIs, the manifest classes and the encrypted asset set.
+
+### Verified
+
+- **Desktop downloads:** sniff add/list/clear, pause freeze, resume, byte-exact
+  MP4, offline `206` and range bytes, full-file SHA, parallel range requests.
+- **Desktop resume:** chunk snapshot at pause, exact received bytes after resume,
+  exact file size and SHA.
+- **Desktop player:** aspect modes, lock/unlock, night filter, 200% boost,
+  A–B loop, sleep timer, PiP row, background audio, subtitle track, Escape close
+  and state reset.
+- **Desktop contrast:** 0 failures across seven surfaces in both themes.
+- **Android downloads (JVM harness):** token guard, sniff add/list/clear, MP4
+  parallel byte-exact, offline `206` and range bytes, HLS segments and offline
+  playlist, pause/resume and delete cleanup.
+- **Android TV:** 11/11 headless D-pad and focus tests; APK verifier 47/47.
+- **Phone APK:** verifier 42/42 (the rebuild is re-checked before release).
+- **Linux:** AppImage payload (`superbox`, `app.asar`, ONNX weights), deb
+  metadata and payload, and a headless smoke boot that reached
+  `Boot start` and `UI finished loading` on Ubuntu.
+- **JavaScript:** `node --check` passes for the desktop, Android asset and tool
+  scripts that run in Node.
+
+### Artifacts
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| `SuperBox-Setup-1.4.2.exe` | 248682979 | `9ec972b56755c76c06849d5b2fa79f878a1cbbf3c756f7e241e22dfad5d9598c` |
+| `SuperBox-1.4.2-x86_64.AppImage` | 449006196 | `bf28ed537ff3e9f5bb8fed386c39212d7292f3b47992c9f40f22bb6fa749fca7` |
+| `SuperBox-1.4.2-amd64.deb` | 366418856 | `5a28c34c1f52e1b8fda3e72623208119416a821d11d544751d8d7c3b10f06786` |
+| `SuperBox-1.4.2.apk` | 302463567 | `e2381b886204536401d79283edb9c1e06384b38b1659c6efd38f13a17069d297` |
+| `SuperBox-TV-1.4.2.apk` | 302463567 | `4d25839ec24995189d95a93a66677340003330e3b45bb8703d765ea9c54ee1b5` |
 
 ## [1.4.1] - 2026-11-26
 
@@ -331,12 +435,10 @@ working HLS/DASH/MP4 playback and a hardened Android build.
 - Detail, catalogue sheet and native playback tested on the reference emulator.
 - APK signature and SHA-256 recorded in the release notes.
 
+[1.4.2]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.2
 [1.4.1]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.1
 [1.4.0]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.0
 [1.3.0]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.3.0
-[1.2.0]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.2.0
-[1.1.0]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.1.0
-[1.0.0]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.0.0
 [1.2.0]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.2.0
 [1.1.0]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.1.0
 [1.0.0]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.0.0

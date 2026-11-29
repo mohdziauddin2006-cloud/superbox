@@ -1,136 +1,171 @@
 <div align="center">
-  <img src="docs/hero-1.4.svg" alt="SuperBox 1.4.1" width="100%">
+  <img src="assets/hero-banner.svg" alt="SuperBox 1.4.2 — one library, every screen" width="100%">
   <br>
   <h1>SUPERBOX</h1>
-  <p><b>A private desktop and Android library for films, series, anime, live TV and comics. On-device AI search, a verified multi-country VPN, no ads.</b></p>
+  <p><b>A private library for films, series, anime, live TV and comics. On-device AI search, a verified VPN, offline downloads and a player built for every screen.</b></p>
   <p>
-    <img alt="Version 1.4.1" src="https://img.shields.io/badge/release-v1.4.1-FFC105?style=flat-square&labelColor=0B0B0F">
-    <img alt="Windows 10 and 11" src="https://img.shields.io/badge/platform-Windows%2010%2F11-FFC105?style=flat-square&labelColor=0B0B0F&logo=windows&logoColor=0B0B0F">
-    <img alt="Android 6.0 and newer" src="https://img.shields.io/badge/platform-Android%206.0%2B-FFC105?style=flat-square&labelColor=0B0B0F&logo=android&logoColor=0B0B0F">
+    <img alt="Version 1.4.2" src="https://img.shields.io/badge/release-v1.4.2-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Windows and Linux" src="https://img.shields.io/badge/desktop-Windows%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Android and Android TV" src="https://img.shields.io/badge/mobile-Android%20%7C%20TV-FFC105?style=flat-square&labelColor=0B0B0F&logo=android&logoColor=0B0B0F">
     <img alt="Offline ONNX AI" src="https://img.shields.io/badge/AI-offline%20ONNX-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Verified relay VPN" src="https://img.shields.io/badge/VPN-verified%20relay-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Zero ads" src="https://img.shields.io/badge/ads-zero-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-FFC105?style=flat-square&labelColor=0B0B0F">
   </p>
   <p>
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.1/SuperBox-Setup-1.4.1.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download_for_Windows-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=windows&logoColor=0B0B0F"></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.2/SuperBox-Setup-1.4.2.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download_for_Windows-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=windows&logoColor=0B0B0F"></a>
     &nbsp;
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.1/SuperBox-1.4.1.apk"><img alt="Download the universal APK" src="https://img.shields.io/badge/Download_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=android&logoColor=0B0B0F"></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.2/SuperBox-1.4.2.apk"><img alt="Download the universal APK" src="https://img.shields.io/badge/Download_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=android&logoColor=0B0B0F"></a>
+    &nbsp;
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.2/SuperBox-TV-1.4.2.apk"><img alt="Download the Android TV APK" src="https://img.shields.io/badge/Download_TV_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=androidtv&logoColor=0B0B0F"></a>
   </p>
-  <p><sub>Windows 10/11 x64 &nbsp;·&nbsp; Android 6.0+ &nbsp;·&nbsp; Setup 237.1 MB &nbsp;·&nbsp; Universal APK 288.3 MB</sub></p>
-  <p><sub>MOVIES &nbsp;·&nbsp; SERIES &nbsp;·&nbsp; ANIME &nbsp;·&nbsp; LIVE TV &nbsp;·&nbsp; READING &nbsp;·&nbsp; OFFLINE AI &nbsp;·&nbsp; VERIFIED VPN &nbsp;·&nbsp; ZERO ADS</sub></p>
+  <p><sub>Windows 10/11 · Linux x86_64 · Android 6.0+ · Android TV · five signed builds · zero ads</sub></p>
+  <p><sub>MOVIES &nbsp;·&nbsp; SERIES &nbsp;·&nbsp; ANIME &nbsp;·&nbsp; LIVE TV &nbsp;·&nbsp; READING &nbsp;·&nbsp; OFFLINE AI &nbsp;·&nbsp; VERIFIED VPN &nbsp;·&nbsp; DOWNLOADS</sub></p>
 </div>
 
 <p align="center">
-  <a href="#whats-new-in-141">What's new</a> &nbsp;·&nbsp;
-  <a href="#download">Download</a> &nbsp;·&nbsp;
-  <a href="#the-vpn">VPN</a> &nbsp;·&nbsp;
+  <a href="#whats-new-in-142">What's new</a> &nbsp;·&nbsp;
+  <a href="#five-builds-one-library">Downloads</a> &nbsp;·&nbsp;
+  <a href="#the-shield">VPN</a> &nbsp;·&nbsp;
   <a href="#offline-search">AI search</a> &nbsp;·&nbsp;
   <a href="#reading">Reading</a> &nbsp;·&nbsp;
   <a href="#architecture">Architecture</a> &nbsp;·&nbsp;
-  <a href="#controls--reader-shortcuts">Controls</a> &nbsp;·&nbsp;
-  <a href="#sha-256-verification">Verify</a> &nbsp;·&nbsp;
+  <a href="#controls">Controls</a> &nbsp;·&nbsp;
+  <a href="#verify-every-download">Verify</a> &nbsp;·&nbsp;
   <a href="#build-from-source">Build</a>
 </p>
 
 ---
 
-## What's new in 1.4.1
+## What's new in 1.4.2
 
-The region switch is no longer a label on a single tunnel. SuperBox now discovers
-public relays, proves that each one exits in the country it claims, and routes
-the app through the healthy result. The same release finishes the glass
-interface, the updater and the Android transport work.
+**The release that makes the APK start, the downloads finish, and the player feel
+native on a phone, a laptop and a TV.** This is a broad release: a startup crash
+is gone, the interface has a real fullscreen stage, the downloader runs in
+parallel across two network lanes, and the player gained the controls people
+actually reach for.
 
-- **Working country egress.** UK, US, Japan, Germany, Australia, Singapore,
-  Canada, Netherlands, France and India. Relays are checked against two
-  independent HTTPS endpoints before use, so a proxy that rewrites traffic is
-  rejected instead of trusted.
-- **Live connection facts.** The panel shows the verified egress IP, country,
-  city, relay address and a ticking `HH:MM:SS` uptime. If the relay drops, the
-  app fails over to the next healthy candidate.
-- **WARP, renamed honestly.** Cloudflare WARP is now **Fastest / Local Shield
-  (WARP)** and remains the fallback when relay discovery finds nothing usable.
-  It is no longer presented as a country selector.
-- **VPN OFF means direct.** Turning the VPN off removes the Chromium rules, the
-  Node dispatcher and the Android proxy target, so traffic returns to the
-  system route immediately.
-- **Android parity.** `VpnManager` performs the same discovery, verification,
-  caching and failover. Because a WebView cannot speak SOCKS5, `LocalServer`
-  adds a loopback CONNECT tunnel and forwards absolute-URI requests through the
-  active relay.
-- **Glass interface, both themes.** Frosted panels, animated hero slides and
-  spring transitions, with light and dark palettes checked for WCAG AA text
-  contrast. The preference persists across launches.
-- **Instant home.** The window paints while the tunnel connects in the
-  background, instead of holding the first frame behind the VPN gate.
-- **Updater with real verification.** `window.SB_UPDATER` and the update modal
-  download the release asset, stream it to disk, verify its SHA-256 before an
-  install button appears, and re-check the digest before launch.
-- **Resilient artwork and episodes.** Every poster has a local proxy and a
-  public resizer fallback. Episode lists paginate in ranges of 50 from the real
-  season total, and range switches never duplicate rows.
-- **Isolated AI partitions.** Safe and 18+ vectors live in separate stores.
-  A test item written to the isolated store never appeared in safe search.
+### Stability first
 
-## What it does
+The 1.4.1 APK could die before `MainActivity.onCreate()`. The manifest declared
+`androidx.core.content.FileProvider`, but that class was not in `classes.dex`.
+Android throws `ClassNotFoundException` while inflating the application, so no
+Java code, no crash handler and no UI ever ran.
 
-| Capability | Windows | Android | Notes |
-|---|:---:|:---:|---|
-| Film, series, anime and live TV catalogues | ● | ● | native adapters plus an in-app shell |
-| MP4, HLS and DASH playback | ● | ● | quality and audio selection, signed URLs preserved |
-| Offline ONNX semantic search | ● | ● | q8 MiniLM, 384 dimensions, no API key |
-| Separate safe and 18+ indexes | ● | ● | hard partition; adult items never enter safe |
-| Scoped search on every surface | ● | ● | deep results require the age gate |
-| Reading HUD and chapter drawer | ● | ● | paged, vertical and continuous modes |
-| Episode range pagination | ● | ● | `1–50`, `51–100`, `101+`, season selector |
-| Verified multi-country VPN | ● | ● | SOCKS5/HTTP relays, egress proof, failover |
-| WARP fallback | ● | ● | labelled Fastest / Local Shield |
-| In-app updater with SHA-256 | ● | — | desktop release asset |
-| Light and dark themes | ● | ● | persisted; contrast checked |
-| Zero ads and zero telemetry | ● | ● | no account, no trackers, no watch history |
+- Replaced it with a zero-dependency `UpdateFileProvider` scoped to
+  `cacheDir/updates`, returning `application/vnd.android.package-archive`.
+- The authority is derived from the package name, so the phone and TV builds
+  share one class without a second manifest copy.
+- Added `SuperBoxApp` and `CrashLog`, installed in `Application.onCreate`, which
+  writes `crash.log` with boot breadcrumbs and mirrors it internally.
+- Startup hardening: no UI-thread disk I/O, explicit `exported` flags, receiver
+  flags, and cleartext allowed only for `127.0.0.1`.
+- `scripts/verify-apk.ps1` now compares every manifest component against the DEX
+  before a build is allowed to ship.
+
+### Interface
+
+- Every modal and drawer has a sticky `×`, plus backdrop click and `Escape` /
+  Android Back dismissal. Settings no longer traps the user.
+- Light mode uses bright porcelain surfaces with dark text tokens. Text over
+  artwork stays white. Contrast was audited across Home, Spotlight, Detail,
+  Settings, VPN, Downloads and Reading: **0 failures** at 4.5:1.
+- True edge-to-edge fullscreen: the stage fills the display, while the top and
+  bottom HUD fade out and wake on pointer movement, a tap or a remote key.
+
+### Downloads
+
+- **Stream sniffer.** Captures the URL, media kind, page, `Referer`, `Origin`,
+  `Cookie` and `User-Agent` from the app's own web shells, then offers the
+  stream in a frosted Downloads drawer.
+- **Parallel engine.** MP4 byte ranges with tail racing; HLS master/variant
+  parsing, segment and key downloads, init-segment reuse; pause/resume with a
+  persisted manifest; byte-exact output.
+- **Two lanes.** Android uses the active proxy lane and a direct host lane;
+  desktop uses the VPN dispatcher and a direct agent. A CDN that rejects VPN
+  egress still downloads.
+- **Offline server.** Completed files are served over `/offline/<id>/<file>` with
+  HTTP `206` and `Content-Range`, so seeking works with no network.
+
+### Player Pro
+
+- Gestures: horizontal seek, left-side brightness, right-side volume,
+  double-tap play/pause.
+- 200% WebAudio boost, mute, audio-track and quality selection.
+- Aspect fit/fill/zoom/stretch, rotate, lock, night filter, speed, A–B loop,
+  sleep timer, screenshot, PiP and background audio.
+- Embedded subtitles plus a local `.srt`/`.vtt` file, with size and delay.
+- Next/previous episode, keyboard map and Android TV D-pad support.
+- The same control layer on desktop and Android, with native bridges where the
+  platform requires them.
+
+### New platforms
+
+- **Linux.** AppImage and deb builds, a 512×512 icon, bundled ONNX weights, a
+  `--disable-dev-shm-usage` switch for Chromium, updater asset matching for
+  AppImage/deb, and a verified-relay fallback because no WARP binary ships.
+- **Android TV.** `com.superbox.tv`, Leanback + launcher entry, landscape,
+  320×180 banner, `versionCode=7`, a spatial D-pad focus engine, media-key
+  bridge and a 10-foot stylesheet. The phone UI is untouched.
+
+## Five builds, one library
+
+| Build | Platform | Architecture | Size | SHA-256 |
+|---|---|---:|---:|---|
+| `SuperBox-Setup-1.4.2.exe` | Windows 10/11 | x64 | 237.2 MB | `9ec972b56755c76c06849d5b2fa79f878a1cbbf3c756f7e241e22dfad5d9598c` |
+| `SuperBox-1.4.2-x86_64.AppImage` | Linux | x86_64 | 428.2 MB | `bf28ed537ff3e9f5bb8fed386c39212d7292f3b47992c9f40f22bb6fa749fca7` |
+| `SuperBox-1.4.2-amd64.deb` | Debian / Ubuntu | amd64 | 349.4 MB | `5a28c34c1f52e1b8fda3e72623208119416a821d11d544751d8d7c3b10f06786` |
+| `SuperBox-1.4.2.apk` | Android 6.0+ | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.4 MB | `e2381b886204536401d79283edb9c1e06384b38b1659c6efd38f13a17069d297` |
+| `SuperBox-TV-1.4.2.apk` | Android TV | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.4 MB | `4d25839ec24995189d95a93a66677340003330e3b45bb8703d765ea9c54ee1b5` |
+
+All five files are attached to the **[v1.4.2 release](https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.2)**
+with `SHA256SUMS.txt`. The Windows build is an NSIS setup wizard, not a portable
+archive. The Linux AppImage is self-contained; the deb installs under
+`/opt/SuperBox`. The APKs are universal, signed with the SuperBox release key,
+and contain all four ABIs, the ONNX model, the tokenizer and the native decoders.
 
 ## Download
 
-| Build | Platform | Architecture | Size | Get it |
-|---|---|---|---:|---|
-| **SuperBox Setup** `.exe` | Windows 10/11 | x64 | 237.1 MB | [Download](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.1/SuperBox-Setup-1.4.1.exe) |
-| **SuperBox APK** | Android 6.0+ | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.3 MB | [Download](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.1/SuperBox-1.4.1.apk) |
+- **Windows:** run `SuperBox-Setup-1.4.2.exe`. It installs per user by default
+  and can create desktop and Start-menu shortcuts.
+- **Linux:** `chmod +x SuperBox-1.4.2-x86_64.AppImage && ./SuperBox-1.4.2-x86_64.AppImage`,
+  or `sudo apt install ./SuperBox-1.4.2-amd64.deb`.
+- **Android phone:** open `SuperBox-1.4.2.apk`. Android 6.0 or newer, arm or x86.
+- **Android TV:** sideload `SuperBox-TV-1.4.2.apk`, or install it with
+  `adb install`. The Leanback launcher entry appears on the home screen.
 
-Both files are attached to the **[v1.4.1 release](https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.1)**
-with `SHA256SUMS.txt`. The Windows build is an NSIS setup wizard, not a portable
-archive. The APK is one universal file signed with the SuperBox release key and
-contains all four ABIs, the ONNX model, the tokenizer and the native decoders.
+The desktop updater checks the release asset for the running platform, verifies
+its SHA-256, and only then offers to install. A mismatch aborts the update and
+keeps the current installation.
 
-## The VPN
+## The Shield
 
 SuperBox ships two transports and chooses between them in this order.
 
-1. **Relay mode.** The app collects public SOCKS5 and HTTP relays for the
+1. **Verified relay.** The app collects public SOCKS5 and HTTP relays for the
    requested country, tests them concurrently, and keeps only the ones that
-   answer the Cloudflare trace endpoint with the expected country.
-   Each candidate must also answer a second TLS host with the same egress IP;
-   a relay that returns different addresses is treated as untrusted. Healthy
-   relays are cached, and the newest request wins when the country changes
-   during a scan.
-2. **Fastest / Local Shield (WARP).** If no relay passes, the app can start its
-   bundled Cloudflare WARP client. This is a real tunnel, but anycast means the
-   exit country cannot be promised, so the interface does not claim one.
+   answer two independent HTTPS endpoints with the same egress IP and the
+   expected country. A relay that rewrites traffic is rejected. Healthy relays
+   are cached, and the newest request wins when the country changes during a
+   scan.
+2. **Fastest / Local Shield (WARP).** If no relay passes, Windows and Android can
+   start the bundled Cloudflare WARP client. WARP is anycast, so the interface
+   reports the actual egress and does not promise a country it cannot prove.
+   Linux builds ship no WARP binary and go straight to a verified relay.
 
-When a relay is active, the panel reports the verified egress IP, country, city
-and relay endpoint. The uptime counter starts at `00:00:00` and ticks once per
-second. A watchdog checks the tunnel; if it stops answering, the app rotates to
-another verified relay before showing a failure.
+When a relay is active, the panel reports the verified egress IP, country, city,
+relay endpoint and a ticking `HH:MM:SS` uptime. A watchdog checks the tunnel; if
+it stops answering, the app rotates to another verified relay before showing a
+failure.
 
 **Desktop routing.** Chromium receives explicit `socks5://host:port` or
 `http=host:port;https=host:port` rules. Node traffic uses a global `undici`
-dispatcher. Loopback and the local BFF stay direct. The previous rules are
-cleared when the VPN is turned off.
+dispatcher. Loopback and the local BFF stay direct. Turning the Shield off
+clears both.
 
 **Android routing.** `VpnManager` owns discovery, verification, caching and
 failover. The WebView cannot use SOCKS5 directly, so `LocalServer` exposes a
-local CONNECT tunnel and forwards requests through the active relay. Switching
-off restores the direct proxy target.
+local CONNECT tunnel and forwards requests through the active relay.
 
 Public relays are third-party infrastructure. They can be slow, rate-limited or
 taken offline without notice, which is why the app verifies before use and keeps
@@ -141,18 +176,14 @@ more than one candidate. The app does not log browsing history.
 Recommendations and search run on the device.
 
 - **Model:** `Xenova/all-MiniLM-L6-v2`, quantized to q8 ONNX, bundled with its
-  tokenizer and vocabulary in both builds.
-- **Runtime:** `onnxruntime-node` on Windows; the bundled ONNX runtime and WASM
+  tokenizer and vocabulary in every build.
+- **Runtime:** `onnxruntime-node` on desktop; the bundled ONNX runtime and WASM
   on Android, served from the app's loopback origin.
 - **No cloud call:** the loader uses `local_files_only: true`. There is no
   inference endpoint and no key to configure.
 - **Two stores:** safe and 18+ documents are embedded and persisted separately.
   The index API rejects an adult item in the safe store, and the isolated store
   stays empty until the 18+ vault is unlocked.
-- **Measured on the packaged build:** safe index with 762 documents; warm
-  semantic searches answered in 9–19 ms; the similar section painted 16 unique
-  cards in about 112 ms; an isolated test document was deduplicated on re-index
-  and never appeared in safe results.
 - **Fallback:** if the ONNX runtime cannot load, a local TF-IDF engine answers
   instead of disabling search.
 
@@ -174,8 +205,9 @@ The shell uses translucent panels over a moving hero backdrop. The search bar,
 settings dialog and VPN drawer all use backdrop blur, and card hover states use
 short spring curves rather than linear fades. Both themes are token-driven:
 dark uses a near-black base with gold accents, light uses warm paper surfaces
-with darker text tokens. Text contrast was audited on home, detail, settings and
-VPN surfaces in both themes, including the hero pills and the VPN status rows.
+with darker text tokens. Text contrast is audited on Home, Spotlight, Detail,
+Settings, VPN, Downloads and Reading surfaces in both themes, including the hero
+pills, gold buttons and VPN status rows.
 
 `prefers-reduced-motion` is honoured. When it is set, transitions collapse to
 near-zero duration and the hero does not animate.
@@ -185,27 +217,33 @@ near-zero duration and the hero does not animate.
 
 <br>
 
+<img src="assets/architecture.svg" alt="SuperBox architecture: clients, loopback BFF, offline AI, reader, downloads, player, Shield, local state" width="100%">
+
 ```mermaid
 flowchart LR
-    UI["Windows renderer<br/>Android WebView"]
+    UI["Windows · Linux · Android · TV<br/>one UI bundle"]
     BFF["Loopback BFF<br/>127.0.0.1 only"]
     AI["Offline AI<br/>q8 MiniLM · ONNX"]
     READ["Reader HUD<br/>modes · drawer · swipe"]
+    DL["Downloads<br/>MP4 ranges · HLS · 206"]
     VAULT["Independent 18+ partition<br/>age-gated"]
-    VPN["VPN manager<br/>relay verification · failover"]
+    VPN["Shield manager<br/>relay proof · failover"]
     RELAY["Verified relay<br/>SOCKS5 or HTTP"]
     WARP["WARP fallback<br/>Fastest / Local Shield"]
-    PLAYER["Native player<br/>MP4 · HLS · DASH"]
-    NET["Catalogues"]
+    PLAYER["Player Pro<br/>MP4 · HLS · DASH"]
+    NET["Catalogue adapters"]
 
     UI --> BFF
     UI --> PLAYER
     BFF --> AI
     BFF --> READ
+    BFF --> DL
     BFF --> NET
     READ --> VAULT
     VAULT -. verified only .-> READ
     NET --> VPN
+    DL --> VPN
+    PLAYER --> VPN
     VPN --> RELAY
     VPN --> WARP
     RELAY --> Internet
@@ -215,7 +253,7 @@ flowchart LR
 
 Both apps keep the UI away from CORS and signing problems with a loopback-only
 server. Windows uses ports `46901–46903`; Android uses `47821–47832`. Proxied
-requests follow the active VPN transport, except for the scoped media CDN path
+requests follow the active Shield transport, except for the scoped media path
 that rejects VPN egress.
 
 On Android, privileged endpoints require a per-session token, first-party
@@ -223,17 +261,12 @@ scripts are obfuscated, and every `.js` asset is stored as AES-256-GCM
 ciphertext and decrypted in memory by the local server. The token is injected
 into the page at serve time.
 
-Relay discovery is split into a provider layer and a verification layer. The
-provider layer normalizes public lists into `host:port` candidates with a
-protocol and country hint. The verification layer opens the proxy, requests the
-Cloudflare trace endpoint and a second TLS endpoint, compares the reported IPs,
-and only then marks the candidate healthy. Results are cached per country under
-the app data directory, so a restart does not begin with an empty pool.
+The full design is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 </details>
 
-<details id="controls--reader-shortcuts">
-<summary><b>Controls &amp; Reader Shortcuts</b></summary>
+<details id="controls">
+<summary><b>Controls &amp; Remote Map</b></summary>
 
 <br>
 
@@ -243,53 +276,68 @@ the app data directory, so a restart does not begin with an empty pool.
 | Reader, any mode | `C` | open or close the chapter drawer |
 | Reader, touch | horizontal or vertical swipe | move one page or one viewport |
 | Reader, touch | tap | show or hide the HUD |
-| Player | `Back` button | close the player |
-| Player | Play, Prev Ep, Next Ep, Mute, Fullscreen | transport controls |
-| Overlays | `Esc` | close the open menu, age gate or catalogue directory |
+| Player | `Space` / `K` | play or pause |
+| Player | `←` / `→` | seek 10 seconds |
+| Player | `↑` / `↓` | volume |
+| Player | `F` | fullscreen |
+| Player | `M` | mute |
+| Player | `L` | lock controls |
+| Player | `Esc` / `Back` | close the player |
+| Overlays | `Esc` | close the open menu, age gate or drawer |
 | Search | `Enter` | submit the current query |
 | Search | Safe / 18+ pills | switch scope; 18+ asks for the age gate |
 | VPN panel | power control | connect, disconnect or reconnect |
 | VPN panel | region cards | pick a country; scan cancels the previous one |
+| Android TV | D-pad | move focus; centre activates |
+| Android TV | Back | close the topmost surface |
+| Android TV | Menu | open the player or section menu |
+| Android TV | Play/Pause, Next, Prev | media transport |
+| Android TV | Channel Up/Down | scroll a long page |
 
-The player also responds to its on-screen transport controls and closes with
-the Back button. Episode range tabs are keyboard reachable and keep the active
-range visible.
+The player also responds to its on-screen transport controls. Episode range tabs
+are keyboard reachable and keep the active range visible.
 
 </details>
 
-<details id="sha-256-verification">
-<summary><b>SHA-256 Verification</b></summary>
+<details id="verify-every-download">
+<summary><b>Verify every download</b></summary>
 
 <br>
 
-| Artifact | Bytes | SHA-256 |
-|---|---:|---|
-| `SuperBox-Setup-1.4.1.exe` | 248,664,675 | `D72EFC55CF2E9F40FDD4AB8F683DC816DF4C29F57147E61BB446C7331BCF8CFF` |
-| `SuperBox-1.4.1.apk` | 302,262,719 | `14246D09DC9C5A6080525B614D895172EB5DBBC941ED6CDE36576D7D1ABE92D8` |
+The release ships one `SHA256SUMS.txt` covering all five binaries. Verify the
+file you downloaded before installing it.
 
 Windows PowerShell:
 
 ```powershell
-Get-FileHash .\SuperBox-Setup-1.4.1.exe -Algorithm SHA256
-Get-FileHash .\SuperBox-1.4.1.apk -Algorithm SHA256
+Get-FileHash .\SuperBox-Setup-1.4.2.exe -Algorithm SHA256
+Get-FileHash .\SuperBox-1.4.2.apk -Algorithm SHA256
+Get-FileHash .\SuperBox-TV-1.4.2.apk -Algorithm SHA256
 ```
 
 Linux, macOS or Termux:
 
 ```bash
-sha256sum SuperBox-Setup-1.4.1.exe
-sha256sum SuperBox-1.4.1.apk
+sha256sum SuperBox-1.4.2-x86_64.AppImage
+sha256sum SuperBox-1.4.2-amd64.deb
+sha256sum SuperBox-1.4.2.apk
+sha256sum SuperBox-TV-1.4.2.apk
 ```
 
-The same two lines are published in `SHA256SUMS.txt` on the release page. The
-in-app updater verifies the downloaded installer against the checksum file
+Or check the whole set at once:
+
+```bash
+sha256sum -c SHA256SUMS.txt
+```
+
+The in-app updater verifies the downloaded installer against the checksum file
 before it offers to install, and verifies it again before launch. A mismatch
 aborts the update and keeps the current installation.
 
 </details>
 
 <details id="build-from-source">
-<summary><b>Build From Source</b></summary>
+<summary><b>Build from source</b></summary>
 
 <br>
 
@@ -297,17 +345,34 @@ aborts the update and keeps the current installation.
 
 ```powershell
 cd desktop
-npm install
+npm ci
 npm start          # run from source
 npm run dist       # NSIS installer in ..\dist
 ```
 
-**Android**
+**Linux**
+
+```bash
+# native Linux host
+cd desktop
+npm ci
+npx electron-builder --linux AppImage deb --x64 --publish never
+```
+
+Or use the wrapper, which tries the Ubuntu build node, then WSL2, then GitHub
+Actions:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-linux-remote.ps1
+```
+
+**Android phone and TV**
 
 ```powershell
 cd android
 Copy-Item build.local.example.ps1 build.local.ps1   # add keystore details
-.\build.ps1
+.\build.ps1 -Target phone
+.\build.ps1 -Target tv
 ```
 
 Requirements: Node.js 20 or newer, JDK 17, Android SDK platform 34,
@@ -323,13 +388,14 @@ producing an unsigned release.
 **Repository map**
 
 ```text
-android/               Java shell, WebView UI, relay manager, reader
+android/               Java shell, WebView UI, local server, reader, TV mode
   assets/              app shell, libraries, reader, offline AI bundle
-  src/                 MainActivity, LocalServer, VpnManager, player
-  res/                 launcher icon, strings, theme
+  src/                 MainActivity, LocalServer, VpnManager, DownloadManager
+  res/                 launcher icon, TV banner, strings, theme
 desktop/               Electron app
   main.js              window, lifecycle, Chromium proxy, updater IPC
   renderer.js          desktop UI, age gate, search, views, player wiring
+  downloads.js         sniffer queue, parallel MP4/HLS engine, offline server
   reading.js           reading catalogues, readers and HUD
   libraries.js         catalogue client, scoped search, episode wiring
   ai-recommend.js      ONNX / TF-IDF engine and vector partitions
@@ -337,8 +403,10 @@ desktop/               Electron app
   srv2.js              BFF, VPN routes, resolver and media proxy
   vpn.js               WARP and relay lifecycle, status and watchdog
   models/              bundled q8 ONNX model and tokenizer
-build-resources/       app icons
-docs/                  hero artwork and architecture notes
+build-resources/       app icons, including the 512×512 Linux icon
+assets/                README hero and architecture artwork
+docs/                  architecture notes
+scripts/               Linux builders and APK verifier
 tools/                 asset pipeline and verification suites
 ```
 
@@ -370,14 +438,14 @@ components remain under their own licenses.
 ---
 
 <div align="center">
-  <img src="docs/infinite-hero.jpeg" alt="SuperBox infinity icon" width="96">
-  <h3>One box. Infinite library.</h3>
+  <img src="assets/hero-banner.svg" alt="SuperBox" width="420">
+  <h3>One box. Every screen.</h3>
   <p>
     <a href="https://github.com/mohdziauddin2006-cloud/superbox/stargazers"><b>Star SuperBox</b></a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.1"><b>Download v1.4.1</b></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.2"><b>Download v1.4.2</b></a>
     &nbsp;·&nbsp;
     <a href="CHANGELOG.md"><b>Changelog</b></a>
   </p>
-  <sub>Built for touch. Tuned for quiet. Zero ads.</sub>
+  <sub>Built for touch, keyboard and remote. Zero ads.</sub>
 </div>

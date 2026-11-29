@@ -1,205 +1,170 @@
 # How SuperBox works
 
-SuperBox ships as two shells around the same idea: a small local server keeps
-the UI free of CORS and signing problems, a native player handles real media,
-and an embedded VPN carries every proxied request. Provider shells that cannot
-be extracted fall back to an in-app web view instead of leaving the app.
+SuperBox is one product with three shells: an Electron app for Windows and
+Linux, a phone APK, and an Android TV APK. They share the same interface bundle,
+the same local-server contract, and the same download and player behaviour. The
+shells differ only where the operating system demands it.
 
 ```mermaid
 flowchart LR
-    UI["UI<br/>Android WebView / Electron renderer"]
-    LS["Loopback BFF<br/>127.0.0.1 only"]
-    VPN["Shield<br/>embedded usque / WARP"]
-    SPOT["Moviebox<br/>home · detail · play"]
-    LIB["47-source directory<br/>movies · anime · manga"]
-    READ["Reading room<br/>MangaDex · WEBTOON"]
-    PLAYER["Native player<br/>MP4 / HLS / DASH"]
-    WEB["In-app web player<br/>source shells"]
-    CDN["Moviebox media CDN<br/>direct split tunnel"]
+    UI["UI<br/>Electron renderer · Android WebView"]
+    BFF["Loopback BFF<br/>127.0.0.1 · per-session token"]
+    CAT["Catalogue adapters<br/>search · artwork · episodes"]
+    AI["Offline AI<br/>q8 MiniLM · ONNX"]
+    READ["Reader<br/>paged · vertical · drawer"]
+    DL["Downloads<br/>MP4 ranges · HLS"]
+    PLAYER["Player<br/>MP4 · HLS · DASH"]
+    SHIELD["Shield manager<br/>relay proof · failover"]
+    EXIT["Verified exit<br/>relay or WARP"]
+    STORE["Local state<br/>safe index · 18+ vault · files"]
 
-    UI --> LS
-    LS --> SPOT
-    LS --> LIB
-    LS --> READ
-    SPOT --> VPN
-    LIB --> VPN
-    READ --> VPN
+    UI --> BFF
+    BFF --> CAT
+    BFF --> AI
+    BFF --> READ
+    BFF --> DL
     UI --> PLAYER
-    UI --> WEB
-    SPOT -. signed bytes .-> CDN
-    LIB -. extracted stream .-> PLAYER
-    LIB -. unresolved shell .-> WEB
-    PLAYER --> CDN
+    CAT --> SHIELD
+    DL --> SHIELD
+    PLAYER --> SHIELD
+    SHIELD --> EXIT
+    BFF --> STORE
+    DL --> STORE
 ```
+
+## Process model
+
+| Surface | Shell | Local server | Notes |
+|---|---|---|---|
+| Windows 10/11 | Electron 44, NSIS installer | `desktop/srv2.js` on `46901–46903` | Chromium session proxy plus a Node dispatcher |
+| Linux | Electron 44, AppImage or deb | same `srv2.js` | `--disable-dev-shm-usage`; no bundled WARP binary, verified relay fallback |
+| Android phone | WebView + Java | `LocalServer.java` on `47821–47832` | universal APK, four ABIs |
+| Android TV | same WebView bundle | same local server | Leanback entry, landscape, D-pad bridge, 10-foot CSS |
+
+The renderer never talks to a catalogue or a media host directly. It asks the
+loopback server, which adds the required headers, applies the active route, and
+returns clean JSON or bytes. That keeps CORS, signed URLs and anti-bot headers
+out of the UI.
+
+## The loopback boundary
+
+Desktop binds only to `127.0.0.1`. Android binds to loopback as well. On Android,
+privileged routes (`/api/`, `/page`, `/extract`, `/tmdb/`, `/img`, `/stream`,
+`/raw`, `/hls`, `/hlsseg`, `/dash`, `/dashseg`) require a token generated for the
+current process. The server injects it into `index.html`, and a small fetch
+wrapper signs every same-origin request before it leaves the WebView. Missing or
+stale tokens receive `403`.
+
+First-party JavaScript is obfuscated at build time and stored as AES-256-GCM
+ciphertext (`SBX1` magic, 12-byte IV, 16-byte tag). The key lives in the generated
+`BuildSecrets.java`; the server decrypts each asset in memory when the WebView
+requests it. The packaged APK does not contain readable first-party scripts.
+
+## Catalogue adapters
+
+Catalogue names, endpoints and extraction rules are private build inputs. The
+public repository documents the contract, not the providers:
+
+- an adapter returns normalised items with a title, year, artwork, synopsis and
+  a stable identifier;
+- playback resolution returns either a direct media URL or an ordered ladder of
+  candidates;
+- every candidate is validated before it reaches the player;
+- failures fall through to the next candidate or to the in-app web shell instead
+  of leaving a dead button.
+
+Search is scoped. The safe lane and the 18+ lane use separate indexes, and an
+adult item is rejected from the safe store. Deep results and the 18+ catalogue
+sit behind the age gate.
+
+## Stream sniffer and downloads
+
+The sniffer watches media requests made by the app's own web shells. It records
+the URL, media kind, page, and the headers a later request needs: `Referer`,
+`Origin`, `Cookie` and `User-Agent`. The Downloads drawer lists candidates and
+lets the user add one with a single tap.
+
+The downloader is deliberately independent of the player:
+
+- **MP4.** Probes `Content-Length` and `Accept-Ranges`, splits the file into
+  ranges, races the tail so the index is available early, and writes chunks in
+  order.
+- **HLS.** Fetches the master playlist, selects a variant, downloads segments
+  and keys, rewrites the playlist to local paths, and keeps init segments for
+  reuse across resumes.
+- **Pause and resume.** Progress is persisted with the manifest. A generation
+  counter prevents an aborted run from overwriting newer progress. Resume
+  continues from the recorded byte or segment, not from zero.
+- **Two lanes.** Android uses the active proxy lane and a direct host lane; the
+  desktop uses the VPN dispatcher and a direct agent. The lane is chosen per
+  host, so a CDN that rejects VPN egress still downloads.
+- **Offline server.** Completed files are served from `/offline/<id>/<file>` with
+  HTTP `206` and `Content-Range`, so the player can seek without a network.
+
+Downloads are written under the app's private files directory. Deleting a queue
+item removes its manifest, chunks and completed file.
+
+## Player
+
+The player is a native `<video>` element with a custom control layer, not a
+third-party embed.
+
+- Gestures: horizontal drag seeks, vertical drag on the left changes brightness,
+  vertical drag on the right changes volume, double-tap toggles play.
+- Audio: volume boost up to 200% through WebAudio, mute, and audio-track choice.
+- Video: aspect fit/fill/zoom/stretch, rotate, lock, night filter, playback
+  speed, A–B loop, sleep timer, screenshot, PiP and background audio.
+- Subtitles: embedded tracks plus a local `.srt`/`.vtt` file, with size and delay
+  controls.
+- Navigation: next/previous episode, quality ladder, and a keyboard map that
+  also serves Android TV D-pad events.
+- Fullscreen: a true edge-to-edge stage. The top and bottom HUD fade out and wake
+  on pointer movement, a tap, or a remote key.
+
+On Android, playback of a downloaded file bypasses the proxy wrappers and reads
+the local `/offline/` URL directly. PiP uses `PictureInPictureParams`; background
+audio keeps the media session alive when the activity pauses.
 
 ## The Shield
 
-`usque` v4.2.1 is an open-source Cloudflare WARP client that speaks MASQUE.
-SuperBox embeds it; there is no external VPN app and no account.
+The Shield is a routing manager with two exits:
 
-| Platform | Engine | Transport into the tunnel |
+1. **Verified relay.** Public SOCKS5 and HTTP relays are discovered per country,
+   tested concurrently, and accepted only when two independent HTTPS endpoints
+   report the same egress IP and the expected country. A relay that rewrites
+   traffic is rejected. Healthy candidates are cached per country; a watchdog
+   rotates when the active relay stops answering.
+2. **WARP fallback.** On Windows and Android the app can start its bundled
+   Cloudflare WARP client. WARP is anycast, so the UI reports the actual egress
+   and never promises a country it cannot prove. Linux builds ship no WARP
+   binary and go straight to a verified relay.
+
+Turning the Shield off removes the Chromium proxy rules, the Node dispatcher and
+the Android proxy target, returning traffic to the system route. The app does not
+log browsing history.
+
+## Local state
+
+| Store | Contents | Isolation |
 |---|---|---|
-| Windows | hidden `usque.exe l4-http-proxy` on `127.0.0.1:46950` | IPv6 MASQUE anchor (`2606:4700:103::2`) first, IPv4 ladder as fallback; Node `fetch` uses an `undici` proxy agent; Chromium uses `session.setProxy`; loopback bypassed |
-| Android | `libusque.so` per ABI, `l4-http-proxy` on `127.0.0.1:46950` | same IPv6-first ladder; `LocalServer` upstream requests use an `HttpURLConnection` proxy; the WebView uses `androidx.webkit` `ProxyController` |
+| Safe index | embeddings for public catalogue items | separate vector file |
+| 18+ vault | adult catalogue embeddings | separate file, age-gated |
+| Downloads | manifests, chunks, completed media | app-private files |
+| Settings | theme, region, player prefs | local only |
+| Cache | artwork, pages, relay candidates | bounded, clearable |
 
-Lifecycle rules that matter:
+There is no account, no telemetry endpoint and no cloud inference call. The ONNX
+model and tokenizer are bundled with both builds, and the loader uses
+`local_files_only: true`.
 
-- The gate blocks the UI until `/api/vpn/status` reports `warp=true`. API calls
-  fail closed while the tunnel is down.
-- Stopping a tunnel waits for the proxy port to be released — 2.6 s on desktop,
-  `Thread.sleep(1200L)` plus 900 ms between endpoint attempts on Android —
-  otherwise the next bind fails with `Only one usage of each socket address`.
-- Each region has a pool of 12 endpoint profiles. The IPv6 anchor is tried first
-  with a 10 s budget: on IPv4-congested networks the IPv4 anchors measured
-  2–32 KB/s while the IPv6 path measured 197–415 KB/s. The IPv4 ladder follows,
-  starting with `162.159.198.2` and `162.159.199.2`; several other addresses
-  fail TLS with `CRYPTO_ERROR 0x128`.
-- WARP is anycast. A region selects an endpoint pool, not a guaranteed country.
-  Status reports both the requested region and the actual egress.
-- Auto-region switching is non-disruptive: a per-source preference is recorded
-  and used when the tunnel is down. A healthy tunnel is never restarted just to
-  chase a region, because mid-session restarts broke the tunnel during testing.
+## Build and release
 
-### Scoped media splits
-
-Moviebox's media CDN (`*.hakunaymatata.com`) rejects WARP egress with
-`427 Forbidden`. Its catalogue, API, artwork and source pages stay behind the
-Shield; the signed media bytes are fetched directly. nhplayer's r2 CDN
-(`*.1hanime.com`), which backs Hentai.tv, throttles WARP the same way, so its
-verified media bytes also use the direct route. The split is scoped to those
-host patterns only:
-
-- desktop: `MEDIA_DIRECT_RE` plus an `undici` `Agent` for the media request;
-- Android: `LocalServer.routeFor()` returns `Proxy.NO_PROXY` for those hosts.
-
-The media request itself still needs `Range`, a valid `Referer` and the
-anti-bot `X-Client-Token`. Signed URLs also carry a `t=` timestamp, so a stale
-URL is retried from a fresh play response instead of being reused.
-
-Hentai.tv streams are a special case on both platforms: the r2 host answers a
-bare mp4 with `403` and only accepts the short-lived `?verify=` token that
-nhplayer's `player.php` mints after its fingerprint/PoW challenge (~20 s).
-Desktop mounts that page in an offscreen iframe and reads the signed URL from
-its `<video>`; Android loads it in a 1×1 offscreen WebView, intercepts the
-signed media request (and polls the player DOM as a fallback), then hands the
-URL to the native player.
-
-## Android
-
-| Piece | Role |
-|---|---|
-| `MainActivity.java` | WebView host, immersive player overlay, provider ladder, stall probe and retry, offscreen nhplayer challenge for Hentai.tv |
-| `LocalServer.java` | Loopback bridge on ports 47821–47832: packaged assets, token-gated API/image/page/stream proxies, VPN routing, HLS/DASH rewrite, disk cache |
-| `VpnManager.java` | Bundled `usque` lifecycle, 13 region pools, port-release waits, status and egress |
-| `assets/app.js` | VPN gate, Spotlight UI, search, details, episodes, player controls |
-| `assets/reading.js` | MangaDex / WEBTOON catalogue, chapter list and reader |
-| `assets/sources-hub.js` | The 47-source directory, grouped and searchable |
-| `assets/library.js` | Unified library rows and detail resolution (`window.LIB`) |
-| `assets/sources.js` | Library catalogue data (TMDB, AniList, archive.org, XMaal, KatMovieHD, KDramasMaza, live TV, 18+) |
-| `assets/libraries.js` | Library scrapers (HTML in, items or streams out) |
-| `assets/style.css` | Mobile visual system, including the gold aura and unified library surfaces |
-| `assets/vpn-config.json` | Pre-generated WARP registration used to start quickly; runtime registration remains the fallback |
-
-The WebView never talks to the open internet for catalogue calls. Every request
-goes through `127.0.0.1`, which adds the client token and referer, routes
-through the Shield, and returns clean JSON or media.
-
-Privileged routes (`/api/`, `/page`, `/extract`, `/tmdb/`, `/img`, `/stream`,
-`/raw`, `/hls`, `/hlsseg`, `/dash`, `/dashseg`) require a per-session token. The
-server injects it into `index.html` as `window.__SB_TOKEN__`, and a small fetch
-wrapper signs every same-origin request — relative or absolute — before it
-leaves the renderer. Requests without the token get `403`.
-
-First-party scripts are obfuscated during the build. Every `.js` asset is stored
-as AES-256-GCM ciphertext (`SBX1` magic, 12-byte IV, 16-byte tag); the key lives
-in the generated `BuildSecrets.java`, and `LocalServer` decrypts each file in
-memory when the WebView asks for it.
-
-The 1.3.0 APK is a universal fat build. `android/tools/add-native-libs.py`
-injects uncompressed `lib/<abi>/*.so` entries for `arm64-v8a`, `armeabi-v7a`,
-`x86` and `x86_64` — including `libusque.so` — plus
-`assets/ffmpeg/ffmpeg-kit-full-gpl-6.0.LTS.aar` as an on-device decoder archive.
-Storing the libraries uncompressed keeps the package above 200 MB and lets the
-loader map them without an unpack step.
-
-## Windows
-
-| Piece | Role |
-|---|---|
-| `desktop/main.js` | Electron window, tray/menu, local server lifecycle |
-| `desktop/preload.js` | Narrow IPC bridge |
-| `desktop/renderer.js` | Desktop UI, catalogue views, VPN gate, playback |
-| `desktop/srv2.js` | Loopback BFF on ports 46901–46903, Moviebox resolver and media proxy, provider extractor, parallel range reader |
-| `desktop/vpn.js` | `usque` lifecycle, region pools, truthful status, non-disruptive switching |
-| `desktop/reading.js` | MangaDex / WEBTOON catalogue, chapters and reader |
-| `desktop/sources-hub.js` | The 47-source directory |
-| `desktop/sources.js`, `desktop/libraries.js` | Library catalogue and scrapers |
-| `desktop/hls.min.js` | Vendored HLS support |
-
-The parallel range reader matters: some CDNs throttle a single connection to
-roughly 60–120 KB/s, and an 8–9 MB MP4 index would otherwise take minutes to
-arrive. The proxy splits the range into chunks, fetches them concurrently and
-returns a normal `206` in order.
-
-## Reading
-
-`reading.js` exists twice — once for the desktop renderer and once for the
-Android WebView — with the same behaviour:
-
-1. MangaDex's API is asked for a catalogue, filtered by genre and age rating.
-2. Covers are rewritten from `uploads.mangadex.org` to the working at-home host
-   (`https://cmdxd98sb0x3yprd.mangadex.network`), learned once and cached in
-   `localStorage` under `sb.md.coverbase`.
-3. A chapter with page URLs opens the native vertical/paged reader. Images go
-   through `/img`, so they are cached and VPN-routed.
-4. A chapter with only an `externalUrl` shows an **External chapter** card with
-   the publisher link. WEBTOON chapters can open its own reader in-app.
-5. The catalogue retries once after 1.4 s to survive MangaDex rate-limit bursts.
-
-## Rows, artwork and playback
-
-Shelves paint in two stages. A stale-while-revalidate cache
-(`sb.rows.v2` on Android, `sb.desktop.rows.v2` on desktop) renders the previous
-catalogue immediately, then a shared `IntersectionObserver` starts upstream
-work: four rows eagerly, the rest about 700 px before they enter the viewport.
-That keeps a 60-row library from firing every request at launch.
-
-Artwork walks local `/img` → origin → `images.weserv.nl`. A card leaves the
-placeholder only after all three fail, so transient CDN errors self-heal. The
-Android image cache also sniffs magic bytes and rejects an anti-bot HTML page
-instead of rendering it as a broken image.
-
-## Playback ladder
-
-1. A library title maps to a provider URL.
-2. The native overlay opens the first provider shell.
-3. If the shell never delivers media, a stall probe retries once after 12 s,
-   then advances to the next provider.
-4. A real MP4/HLS/DASH URL plays in the native player. An unresolvable shell
-   stays in the in-app web player.
-
-Both players add a progress-aware watchdog. Desktop rotates after 15 s with no
-progress (45 s absolute cap); Android uses 18 s and 45 s and adds native
-`video.onerror` handling. A direct stream that fails hands off to a `fallback`
-URL, then an `embed`, then the provider page. Media listeners and engines are
-destroyed between sources so repeated switches do not leak.
-
-Spotlight streams use the catalogue's signed play payload and play natively.
-The Android `/raw` path sends the first 2 MB window, then 8 MB follow-ups, with
-128 KB chunks and 24 parallel range workers; that keeps a large `moov` atom
-from stalling the decoder.
-
-## Privacy model
-
-- No account, no telemetry, no watch history.
-- WARP registration is anonymous; `usque` is open source and auditable.
-- The proxies bind to `127.0.0.1` and are destroyed with the app.
-- Artwork and media are fetched on demand; nothing is re-hosted.
-- The Android app requests only internet and network-state permissions.
-
-## Design language
-
-SuperBox uses a near-black surface, a single warm gold light source and the
-infinity mark as the app signature. The desktop edition uses the same dark
-surface with a lime highlight. Both are built for touch or pointer, with large
-targets and restrained motion.
+- **Windows:** `desktop/npm run dist` produces the NSIS setup.
+- **Linux:** `scripts/build-linux-remote.ps1` tries the Ubuntu build node first,
+  then WSL2, then GitHub Actions. It verifies the ELF, AppImage payload, deb
+  metadata and ONNX weights before copying artifacts to `dist/`.
+- **Android:** `android/build.ps1 -Target phone|tv` calls `aapt2`, `javac`, `d8`,
+  `zipalign` and `apksigner` directly. No Gradle.
+- **Release:** five binaries plus `SHA256SUMS.txt` are attached to the GitHub
+  release. The desktop updater selects the right asset for the running platform,
+  verifies its SHA-256, and only then offers to install.

@@ -1,0 +1,129 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="640" viewBox="0 0 1600 640" role="img" aria-labelledby="title desc">
+  <title id="title">SuperBox 1.4.2 — one library, every screen</title>
+  <desc id="desc">A cinematic dark-gold banner for SuperBox 1.4.2 with Windows, Linux, Android and Android TV badges and a preview of the app.</desc>
+  <defs>
+    <radialGradient id="aura" cx="0.82" cy="0.18" r="0.72">
+      <stop offset="0" stop-color="#ffc105" stop-opacity="0.26"/>
+      <stop offset="0.42" stop-color="#ffc105" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#ffc105" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="aura2" cx="0.04" cy="1" r="0.62">
+      <stop offset="0" stop-color="#ffc105" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#ffc105" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffe89b"/>
+      <stop offset="0.46" stop-color="#ffc105"/>
+      <stop offset="1" stop-color="#d99500"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#17171d"/>
+      <stop offset="1" stop-color="#0d0d11"/>
+    </linearGradient>
+    <linearGradient id="posterA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#43351a"/>
+      <stop offset="1" stop-color="#17130c"/>
+    </linearGradient>
+    <linearGradient id="posterB" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1d2b33"/>
+      <stop offset="1" stop-color="#0d1216"/>
+    </linearGradient>
+    <linearGradient id="posterC" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#33202a"/>
+      <stop offset="1" stop-color="#140d11"/>
+    </linearGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" fill="none" stroke="#ffffff" stroke-opacity="0.03" stroke-width="1"/>
+    </pattern>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="18" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1600" height="640" fill="#08080b"/>
+  <rect width="1600" height="640" fill="url(#grid)"/>
+  <rect width="1600" height="640" fill="url(#aura)"/>
+  <rect width="1600" height="640" fill="url(#aura2)"/>
+
+  <!-- brand -->
+  <g>
+    <circle cx="152" cy="150" r="154" fill="#ffc105" fill-opacity="0.08"/>
+    <rect x="104" y="102" width="96" height="96" rx="26" fill="url(#gold)"/>
+    <rect x="104" y="102" width="96" height="96" rx="26" fill="none" stroke="#ffffff" stroke-opacity="0.3"/>
+    <text x="152" y="174" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="62" font-weight="900" fill="#15110a">S</text>
+    <text x="104" y="64" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="15" font-weight="700" letter-spacing="7" fill="#ffc105">ONE LIBRARY &#183; EVERY SCREEN</text>
+    <text x="234" y="178" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="78" font-weight="900" letter-spacing="1.5">
+      <tspan fill="#ffffff">SUPER</tspan><tspan fill="#ffc105">BOX</tspan>
+    </text>
+  </g>
+
+  <!-- headline -->
+  <text x="106" y="292" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="36" font-weight="700" fill="#f6f6f8">Everything you watch.</text>
+  <text x="106" y="340" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="36" font-weight="700" fill="#f6f6f8">Every screen you own.</text>
+  <text x="106" y="380" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="19" font-weight="400" fill="#a3a3ae">Films, series, anime, live TV and comics. Offline AI search, verified VPN, zero ads.</text>
+
+  <!-- platform chips -->
+  <g font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="2.4">
+    <rect x="106" y="416" width="126" height="38" rx="19" fill="#ffffff" fill-opacity="0.035" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="169" y="440" text-anchor="middle" fill="#dcdce4">WINDOWS</text>
+    <rect x="244" y="416" width="112" height="38" rx="19" fill="#ffffff" fill-opacity="0.035" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="300" y="440" text-anchor="middle" fill="#dcdce4">LINUX</text>
+    <rect x="368" y="416" width="124" height="38" rx="19" fill="#ffffff" fill-opacity="0.035" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="430" y="440" text-anchor="middle" fill="#dcdce4">ANDROID</text>
+    <rect x="504" y="416" width="164" height="38" rx="19" fill="#ffc105" fill-opacity="0.08" stroke="#ffc105" stroke-opacity="0.36"/>
+    <text x="586" y="440" text-anchor="middle" fill="#ffc105">ANDROID TV</text>
+  </g>
+
+  <line x1="106" y1="512" x2="620" y2="512" stroke="#ffffff" stroke-opacity="0.08"/>
+  <g font-family="Segoe UI, Inter, Arial, sans-serif">
+    <text x="106" y="548" font-size="13" font-weight="700" letter-spacing="3" fill="#ffc105">V1.4.2</text>
+    <text x="176" y="548" font-size="12" font-weight="500" letter-spacing="1.4" fill="#74747f">STREAM SNIFFER &#183; PARALLEL DOWNLOADS &#183; PLAYER PRO</text>
+    <text x="106" y="580" font-size="12" font-weight="400" fill="#55555f">No account. No trackers. No ads.</text>
+  </g>
+
+  <!-- app preview -->
+  <g>
+    <rect x="820" y="96" width="700" height="448" rx="30" fill="#ffc105" fill-opacity="0.07" filter="url(#glow)"/>
+    <rect x="820" y="96" width="700" height="448" rx="30" fill="url(#screen)" stroke="#ffffff" stroke-opacity="0.12"/>
+    <rect x="820" y="96" width="700" height="448" rx="30" fill="none" stroke="#ffc105" stroke-opacity="0.18"/>
+
+    <!-- window chrome -->
+    <circle cx="854" cy="126" r="5" fill="#ff6b6b" fill-opacity="0.7"/>
+    <circle cx="874" cy="126" r="5" fill="#ffc105" fill-opacity="0.7"/>
+    <circle cx="894" cy="126" r="5" fill="#6bdc8b" fill-opacity="0.7"/>
+    <text x="930" y="132" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="15" font-weight="700" fill="#d8d8e0">SuperBox</text>
+    <rect x="1100" y="112" width="286" height="34" rx="17" fill="#ffffff" fill-opacity="0.05" stroke="#ffffff" stroke-opacity="0.08"/>
+    <text x="1122" y="134" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12" fill="#777782">Search films, series, anime&#8230;</text>
+    <circle cx="1478" cy="129" r="15" fill="#ffc105" fill-opacity="0.14"/>
+    <text x="1478" y="134" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12" font-weight="700" fill="#ffc105">Z</text>
+
+    <!-- hero row -->
+    <text x="852" y="190" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="700" letter-spacing="3" fill="#ffc105">CONTINUE WATCHING</text>
+    <text x="852" y="222" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="27" font-weight="800" fill="#ffffff">Dune: Part Two</text>
+    <text x="852" y="246" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12" fill="#8f8f9b">2024 &#183; Sci-Fi &#183; 2h 46m &#183; 4K HDR</text>
+    <rect x="852" y="264" width="104" height="30" rx="15" fill="#ffc105"/>
+    <text x="904" y="284" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="800" fill="#15110a">&#9654; RESUME</text>
+    <rect x="968" y="264" width="92" height="30" rx="15" fill="#ffffff" fill-opacity="0.06" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="1014" y="284" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="700" fill="#d8d8e0">DETAILS</text>
+
+    <!-- poster rail -->
+    <rect x="852" y="316" width="150" height="186" rx="14" fill="url(#posterA)" stroke="#ffc105" stroke-opacity="0.22"/>
+    <text x="868" y="474" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="700" fill="#f0d28a">OPPENHEIMER</text>
+    <rect x="1018" y="316" width="150" height="186" rx="14" fill="url(#posterB)" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="1034" y="474" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="700" fill="#b9d4de">BLADE RUNNER</text>
+    <rect x="1184" y="316" width="150" height="186" rx="14" fill="url(#posterC)" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="1200" y="474" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="700" fill="#e0bccb">ARCANE</text>
+    <rect x="1350" y="316" width="138" height="186" rx="14" fill="#ffffff" fill-opacity="0.03" stroke="#ffffff" stroke-opacity="0.08"/>
+    <text x="1419" y="404" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="28" font-weight="300" fill="#ffc105">+</text>
+    <text x="1419" y="430" text-anchor="middle" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="600" letter-spacing="1.4" fill="#777782">MORE</text>
+
+    <!-- player bar -->
+    <rect x="852" y="518" width="636" height="2" rx="1" fill="#ffffff" fill-opacity="0.1"/>
+    <rect x="852" y="518" width="284" height="2" rx="1" fill="#ffc105"/>
+    <circle cx="1136" cy="519" r="4" fill="#ffc105"/>
+  </g>
+
+  <rect x="0" y="0" width="1600" height="1" fill="#ffc105" fill-opacity="0.2"/>
+  <rect x="0" y="639" width="1600" height="1" fill="#ffc105" fill-opacity="0.1"/>
+</svg>

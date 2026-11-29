@@ -1,0 +1,187 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" role="img" aria-labelledby="title desc">
+  <title id="title">SuperBox 1.4.2 architecture</title>
+  <desc id="desc">Clients talk to a loopback BFF, which owns catalogue extraction, offline AI, reading, downloads and playback. Outbound traffic is routed by the Shield VPN manager through a verified relay or WARP. Data stays in separate safe and 18+ stores.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a0a0e"/>
+      <stop offset="1" stop-color="#07070a"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffe89b"/>
+      <stop offset="0.5" stop-color="#ffc105"/>
+      <stop offset="1" stop-color="#d99500"/>
+    </linearGradient>
+    <pattern id="grid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M48 0H0V48" fill="none" stroke="#ffffff" stroke-opacity="0.026" stroke-width="1"/>
+    </pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#ffc105" fill-opacity="0.55"/>
+    </marker>
+    <marker id="arrowDim" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M0 0L10 5L0 10z" fill="#8f8f9b" fill-opacity="0.55"/>
+    </marker>
+    <filter id="soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="16" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#bg)"/>
+  <rect width="1600" height="1000" fill="url(#grid)"/>
+  <circle cx="1450" cy="80" r="300" fill="#ffc105" fill-opacity="0.05"/>
+
+  <g font-family="Segoe UI, Inter, Arial, sans-serif">
+    <text x="80" y="82" font-size="38" font-weight="900" fill="#ffffff">One app. <tspan fill="#ffc105">Four screens.</tspan></text>
+    <text x="80" y="118" font-size="15" fill="#8d8d99">Every request stays on loopback. Every outbound byte is routed, verified and never logged.</text>
+    <g font-size="11" font-weight="700" letter-spacing="2.4" fill="#6e6e79">
+      <text x="1180" y="76">DESKTOP + MOBILE</text>
+      <text x="1180" y="100" fill="#ffc105">v1.4.2</text>
+    </g>
+  </g>
+
+  <!-- clients -->
+  <g font-family="Segoe UI, Inter, Arial, sans-serif">
+    <rect x="80" y="160" width="250" height="88" rx="18" fill="#111116" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="104" y="194" font-size="18" font-weight="800" fill="#ffffff">Windows 10/11</text>
+    <text x="104" y="220" font-size="12" fill="#8b8b97">Electron 44 &#183; NSIS setup</text>
+
+    <rect x="360" y="160" width="250" height="88" rx="18" fill="#111116" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="384" y="194" font-size="18" font-weight="800" fill="#ffffff">Android phone</text>
+    <text x="384" y="220" font-size="12" fill="#8b8b97">WebView &#183; universal APK</text>
+
+    <rect x="640" y="160" width="250" height="88" rx="18" fill="#111116" stroke="#ffc105" stroke-opacity="0.32"/>
+    <text x="664" y="194" font-size="18" font-weight="800" fill="#ffffff">Android TV</text>
+    <text x="664" y="220" font-size="12" fill="#c9a94f">Leanback &#183; D-pad &#183; 10-foot UI</text>
+
+    <text x="930" y="196" font-size="12" font-weight="600" letter-spacing="1.4" fill="#6e6e79">SAME WEB BUNDLE</text>
+    <text x="930" y="220" font-size="12" fill="#55555f">index.html &#183; app.js &#183; tv-mode.js</text>
+  </g>
+
+  <path d="M205 248V300" stroke="#ffc105" stroke-opacity="0.45" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <path d="M485 248V300" stroke="#ffc105" stroke-opacity="0.45" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <path d="M765 248V300" stroke="#ffc105" stroke-opacity="0.45" stroke-width="1.6" marker-end="url(#arrow)"/>
+
+  <!-- bff -->
+  <g font-family="Segoe UI, Inter, Arial, sans-serif">
+    <rect x="80" y="304" width="810" height="104" rx="22" fill="#141419" stroke="#ffc105" stroke-opacity="0.3"/>
+    <rect x="80" y="304" width="810" height="104" rx="22" fill="#ffc105" fill-opacity="0.035"/>
+    <text x="108" y="342" font-size="22" font-weight="800" fill="#ffffff">Loopback BFF</text>
+    <text x="108" y="370" font-size="12" fill="#a2a2ae">srv2.js &#183; LocalServer.java &#183; session token &#183; 127.0.0.1 only</text>
+    <rect x="760" y="326" width="104" height="28" rx="14" fill="#ffc105" fill-opacity="0.1" stroke="#ffc105" stroke-opacity="0.3"/>
+    <text x="812" y="345" text-anchor="middle" font-size="10" font-weight="800" letter-spacing="1.4" fill="#ffc105">TOKEN</text>
+  </g>
+
+  <!-- vpn manager -->
+  <g font-family="Segoe UI, Inter, Arial, sans-serif">
+    <rect x="930" y="304" width="590" height="104" rx="22" fill="#141419" stroke="#ffffff" stroke-opacity="0.12"/>
+    <text x="958" y="342" font-size="22" font-weight="800" fill="#ffffff">Shield / VPN manager</text>
+    <text x="958" y="370" font-size="12" fill="#a2a2ae">relay discovery &#183; two-endpoint egress proof &#183; failover</text>
+    <text x="958" y="390" font-size="11" fill="#6e6e79">OFF means direct &#183; no browsing history</text>
+  </g>
+  <path d="M890 356H920" stroke="#ffc105" stroke-opacity="0.55" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <text x="898" y="344" text-anchor="middle" font-size="10" font-weight="700" fill="#8b8b97">OUTBOUND</text>
+
+  <!-- services -->
+  <g font-family="Segoe UI, Inter, Arial, sans-serif">
+    <rect x="80" y="474" width="190" height="152" rx="20" fill="#111116" stroke="#ffffff" stroke-opacity="0.09"/>
+    <text x="100" y="510" font-size="18" font-weight="800" fill="#ffffff">Catalogue</text>
+    <text x="100" y="536" font-size="12" fill="#8b8b97">native adapters</text>
+    <text x="100" y="556" font-size="12" fill="#8b8b97">search &#183; artwork</text>
+    <text x="100" y="590" font-size="11" font-weight="700" letter-spacing="1.2" fill="#ffc105">SAFE + 18+</text>
+
+    <rect x="290" y="474" width="190" height="152" rx="20" fill="#111116" stroke="#ffffff" stroke-opacity="0.09"/>
+    <text x="310" y="510" font-size="18" font-weight="800" fill="#ffffff">Offline AI</text>
+    <text x="310" y="536" font-size="12" fill="#8b8b97">q8 MiniLM &#183; ONNX</text>
+    <text x="310" y="556" font-size="12" fill="#8b8b97">384 dimensions</text>
+    <text x="310" y="590" font-size="11" font-weight="700" letter-spacing="1.2" fill="#ffc105">ON DEVICE</text>
+
+    <rect x="500" y="474" width="190" height="152" rx="20" fill="#111116" stroke="#ffffff" stroke-opacity="0.09"/>
+    <text x="520" y="510" font-size="18" font-weight="800" fill="#ffffff">Reader</text>
+    <text x="520" y="536" font-size="12" fill="#8b8b97">paged &#183; vertical</text>
+    <text x="520" y="556" font-size="12" fill="#8b8b97">chapter drawer</text>
+    <text x="520" y="590" font-size="11" font-weight="700" letter-spacing="1.2" fill="#ffc105">HUD + SWIPE</text>
+
+    <rect x="710" y="474" width="190" height="152" rx="20" fill="#111116" stroke="#ffffff" stroke-opacity="0.09"/>
+    <text x="730" y="510" font-size="18" font-weight="800" fill="#ffffff">Downloads</text>
+    <text x="730" y="536" font-size="12" fill="#8b8b97">MP4 ranges &#183; HLS</text>
+    <text x="730" y="556" font-size="12" fill="#8b8b97">pause &#183; resume &#183; 206</text>
+    <text x="730" y="590" font-size="11" font-weight="700" letter-spacing="1.2" fill="#ffc105">TWO LANES</text>
+
+    <rect x="920" y="474" width="190" height="152" rx="20" fill="#111116" stroke="#ffffff" stroke-opacity="0.09"/>
+    <text x="940" y="510" font-size="18" font-weight="800" fill="#ffffff">Player</text>
+    <text x="940" y="536" font-size="12" fill="#8b8b97">MP4 &#183; HLS &#183; DASH</text>
+    <text x="940" y="556" font-size="12" fill="#8b8b97">gestures &#183; PiP &#183; subs</text>
+    <text x="940" y="590" font-size="11" font-weight="700" letter-spacing="1.2" fill="#ffc105">PLAYER PRO</text>
+  </g>
+
+  <path d="M205 408V460" stroke="#ffc105" stroke-opacity="0.4" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M385 408V460" stroke="#ffc105" stroke-opacity="0.4" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M595 408V460" stroke="#ffc105" stroke-opacity="0.4" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M805 408V460" stroke="#ffc105" stroke-opacity="0.4" stroke-width="1.5" marker-end="url(#arrow)"/>
+  <path d="M1015 408V460" stroke="#ffc105" stroke-opacity="0.4" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+  <!-- network column -->
+  <g font-family="Segoe UI, Inter, Arial, sans-serif">
+    <rect x="1180" y="474" width="340" height="72" rx="18" fill="#111116" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="1200" y="504" font-size="17" font-weight="800" fill="#ffffff">Verified relay</text>
+    <text x="1200" y="528" font-size="12" fill="#8b8b97">SOCKS5 / HTTP &#183; egress checked</text>
+
+    <rect x="1180" y="562" width="340" height="72" rx="18" fill="#111116" stroke="#ffffff" stroke-opacity="0.1"/>
+    <text x="1200" y="592" font-size="17" font-weight="800" fill="#ffffff">WARP fallback</text>
+    <text x="1200" y="616" font-size="12" fill="#8b8b97">Fastest / Local Shield</text>
+
+    <rect x="1180" y="650" width="340" height="72" rx="18" fill="#111116" stroke="#ffc105" stroke-opacity="0.28"/>
+    <text x="1200" y="680" font-size="17" font-weight="800" fill="#ffffff">Media CDN</text>
+    <text x="1200" y="704" font-size="12" fill="#c9a94f">signed URLs &#183; stream sniffer</text>
+  </g>
+
+  <path d="M1225 408V460" stroke="#ffc105" stroke-opacity="0.45" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <path d="M1475 408V460" stroke="#ffc105" stroke-opacity="0.45" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <path d="M1225 460V474" stroke="#ffc105" stroke-opacity="0.45" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <path d="M1475 460V562" stroke="#ffc105" stroke-opacity="0.45" stroke-width="1.6" marker-end="url(#arrow)"/>
+  <text x="1490" y="452" font-size="10" font-weight="700" fill="#6e6e79">FALLBACK</text>
+
+  <path d="M1110 550H1170" stroke="#8f8f9b" stroke-opacity="0.5" stroke-width="1.4" stroke-dasharray="5 5" marker-end="url(#arrowDim)"/>
+  <text x="1138" y="540" text-anchor="middle" font-size="9" font-weight="700" fill="#6e6e79">STREAM</text>
+
+  <!-- storage -->
+  <g font-family="Segoe UI, Inter, Arial, sans-serif">
+    <text x="80" y="700" font-size="11" font-weight="800" letter-spacing="2.6" fill="#6e6e79">LOCAL STATE</text>
+    <rect x="80" y="718" width="240" height="98" rx="18" fill="#101015" stroke="#ffffff" stroke-opacity="0.08"/>
+    <text x="102" y="752" font-size="16" font-weight="800" fill="#ffffff">Safe index</text>
+    <text x="102" y="776" font-size="12" fill="#8b8b97">separate vectors</text>
+
+    <rect x="350" y="718" width="240" height="98" rx="18" fill="#101015" stroke="#ffffff" stroke-opacity="0.08"/>
+    <text x="372" y="752" font-size="16" font-weight="800" fill="#ffffff">18+ vault</text>
+    <text x="372" y="776" font-size="12" fill="#8b8b97">age-gated partition</text>
+
+    <rect x="620" y="718" width="240" height="98" rx="18" fill="#101015" stroke="#ffffff" stroke-opacity="0.08"/>
+    <text x="642" y="752" font-size="16" font-weight="800" fill="#ffffff">Offline files</text>
+    <text x="642" y="776" font-size="12" fill="#8b8b97">resumable &#183; checksummed</text>
+
+    <rect x="890" y="718" width="240" height="98" rx="18" fill="#101015" stroke="#ffffff" stroke-opacity="0.08"/>
+    <text x="912" y="752" font-size="16" font-weight="800" fill="#ffffff">Settings &amp; cache</text>
+    <text x="912" y="776" font-size="12" fill="#8b8b97">theme &#183; region &#183; tokens</text>
+
+    <rect x="1180" y="718" width="340" height="98" rx="18" fill="#101015" stroke="#ffc105" stroke-opacity="0.24"/>
+    <text x="1200" y="752" font-size="16" font-weight="800" fill="#ffffff">GitHub Releases</text>
+    <text x="1200" y="776" font-size="12" fill="#c9a94f">SHA-256 verified updater</text>
+  </g>
+
+  <path d="M205 626V704" stroke="#8f8f9b" stroke-opacity="0.38" stroke-width="1.3" marker-end="url(#arrowDim)"/>
+  <path d="M385 626V704" stroke="#8f8f9b" stroke-opacity="0.38" stroke-width="1.3" marker-end="url(#arrowDim)"/>
+  <path d="M470 626V704" stroke="#8f8f9b" stroke-opacity="0.38" stroke-width="1.3" marker-end="url(#arrowDim)"/>
+  <path d="M595 626V704" stroke="#8f8f9b" stroke-opacity="0.38" stroke-width="1.3" marker-end="url(#arrowDim)"/>
+  <path d="M805 626V704" stroke="#8f8f9b" stroke-opacity="0.38" stroke-width="1.3" marker-end="url(#arrowDim)"/>
+
+  <!-- footer -->
+  <line x1="80" y1="872" x2="1520" y2="872" stroke="#ffffff" stroke-opacity="0.07"/>
+  <g font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12" fill="#6e6e79">
+    <text x="80" y="906">All local services bind to 127.0.0.1. The API token is generated per launch and never leaves the device.</text>
+    <text x="80" y="930" fill="#55555f">Catalogue adapters, relay addresses and signed stream URLs are deliberately not documented in this diagram.</text>
+    <text x="1520" y="930" text-anchor="end" font-size="11" font-weight="700" letter-spacing="1.6" fill="#ffc105">SUPERBOX 1.4.2</text>
+  </g>
+
+  <rect x="0" y="0" width="1600" height="1" fill="#ffc105" fill-opacity="0.18"/>
+  <rect x="0" y="999" width="1600" height="1" fill="#ffc105" fill-opacity="0.1"/>
+</svg>
