@@ -88,6 +88,10 @@ try {
     Assert ($names -contains "AndroidManifest.xml") "AndroidManifest.xml present"
     Assert ($names -contains "assets/index.html") "assets/index.html present"
     Assert (@($names | Where-Object { $_ -match '^assets/app\.js\.enc$' }).Count -eq 1) "assets/app.js.enc present"
+    if ($ExpectTv) {
+        Assert ($names -contains "assets/tv-mode.css") "assets/tv-mode.css present"
+        Assert (@($names | Where-Object { $_ -match '^assets/tv-mode\.js\.enc$' }).Count -eq 1) "assets/tv-mode.js.enc present"
+    }
 
     $dexText = ""
     $latin1 = [System.Text.Encoding]::GetEncoding(28591)
@@ -124,7 +128,7 @@ if ($ExpectCode -gt 0) { Assert ($versionCode -eq $ExpectCode) ("expected versio
 if ($ExpectTv) {
     Assert ($package -eq "com.superbox.tv") ("TV package is com.superbox.tv (found " + $package + ")")
     Assert ($tree -match 'LEANBACK_LAUNCHER') "LEANBACK_LAUNCHER category declared"
-    Assert ($tree -match '@drawable/tv_banner|drawable/tv_banner') "TV banner resource declared"
+    Assert ($badging -match "banner='[^']*tv_banner") "TV banner declared in badging"
     Assert ($tree -match 'android\.hardware\.touchscreen') "touchscreen feature declared optional"
 } else {
     Assert ($package -eq "com.superbox.mobile") ("phone package is com.superbox.mobile (found " + $package + ")")

@@ -913,6 +913,54 @@ public class MainActivity extends Activity {
         }
     }
 
+    /* Android TV remotes deliver D-pad and media buttons to the Activity.
+       Forward them into the WebView's tv-mode engine; the phone build keeps
+       native WebView key handling. */
+    private boolean isTelevisionUi() {
+        try {
+            if (getPackageName().endsWith(".tv")) return true;
+            return (getResources().getConfiguration().uiMode
+                    & android.content.res.Configuration.UI_MODE_TYPE_MASK)
+                    == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (web == null || !isTelevisionUi()) return super.dispatchKeyEvent(event);
+        int key = event.getKeyCode();
+        String name = null;
+        switch (key) {
+            case android.view.KeyEvent.KEYCODE_DPAD_UP: name = "up"; break;
+            case android.view.KeyEvent.KEYCODE_DPAD_DOWN: name = "down"; break;
+            case android.view.KeyEvent.KEYCODE_DPAD_LEFT: name = "left"; break;
+            case android.view.KeyEvent.KEYCODE_DPAD_RIGHT: name = "right"; break;
+            case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
+            case android.view.KeyEvent.KEYCODE_ENTER:
+            case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER: name = "enter"; break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case android.view.KeyEvent.KEYCODE_MEDIA_PLAY:
+            case android.view.KeyEvent.KEYCODE_MEDIA_PAUSE: name = "playpause"; break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_NEXT: name = "next"; break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS: name = "prev"; break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: name = "forward"; break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_REWIND: name = "rewind"; break;
+            case android.view.KeyEvent.KEYCODE_CHANNEL_UP: name = "channelup"; break;
+            case android.view.KeyEvent.KEYCODE_CHANNEL_DOWN: name = "channeldown"; break;
+            case android.view.KeyEvent.KEYCODE_MENU: name = "menu"; break;
+            default: return super.dispatchKeyEvent(event);
+        }
+        if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+            try {
+                web.evaluateJavascript(
+                        "window.SBTVKey&&window.SBTVKey('" + name + "')", null);
+            } catch (Throwable ignored) {}
+        }
+        return true;
+    }
+
     @Override
     public void onBackPressed() {
         if (webOverlay != null) {
@@ -1146,14 +1194,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public boolean isTv() {
-            try {
-                if (getPackageName().endsWith(".tv")) return true;
-                return (getResources().getConfiguration().uiMode
-                        & android.content.res.Configuration.UI_MODE_TYPE_MASK)
-                        == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION;
-            } catch (Exception e) {
-                return false;
-            }
+            return isTelevisionUi();
         }
 
         @JavascriptInterface

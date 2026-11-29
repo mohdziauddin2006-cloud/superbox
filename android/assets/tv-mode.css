@@ -1,0 +1,607 @@
+/* tv-mode.css - 10-foot layout for Android TV.
+   Loaded after style.css and only active when <html> carries .tv-mode, which
+   tv-mode.js sets from Bridge.isTv(). Phone and tablet layouts are untouched.
+
+   The rules below do four things:
+     1. scale the phone UI for a 1080p panel watched from ~3 metres,
+     2. keep content inside the ~5% overscan-safe frame,
+     3. make every D-pad focus target obvious from across a room,
+     4. remove touch-only affordances that make no sense on a remote. */
+
+html.tv-mode {
+  --card-w: 178px;
+  --nav-h: 76px;
+  --radius: 22px;
+  font-size: 17px;
+}
+
+html.tv-mode body {
+  font-size: 16px;
+  overflow-x: hidden;
+}
+
+/* ---------------------------------------------------------- safe frame */
+html.tv-mode .topbar {
+  top: calc(22px + var(--safe-top));
+  left: 3.2vw;
+  right: 3.2vw;
+  height: 76px;
+  padding: 0 24px;
+  border-radius: 24px;
+}
+
+html.tv-mode .view {
+  max-width: 1720px;
+  padding-top: calc(116px + var(--safe-top));
+  padding-bottom: calc(var(--nav-h) + var(--safe-bottom) + 64px);
+  padding-left: 2.6vw;
+  padding-right: 2.6vw;
+}
+
+html.tv-mode .page-head {
+  padding: 22px 4px 10px;
+}
+
+html.tv-mode .page-title {
+  font-size: 46px;
+  letter-spacing: -1.2px;
+}
+
+html.tv-mode .page-kicker {
+  font-size: 13px;
+  letter-spacing: 3px;
+}
+
+html.tv-mode .page-sub {
+  font-size: 16px;
+}
+
+/* ------------------------------------------------------------- top bar */
+html.tv-mode .brand-mark {
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  font-size: 28px;
+}
+
+html.tv-mode .brand-word {
+  font-size: 27px;
+  letter-spacing: 2px;
+}
+
+html.tv-mode .icon-btn {
+  width: 54px;
+  height: 54px;
+}
+
+html.tv-mode .icon-btn svg {
+  width: 25px;
+  height: 25px;
+}
+
+html.tv-mode .top-actions {
+  gap: 12px;
+}
+
+html.tv-mode .vpn-chip {
+  min-height: 54px;
+  padding: 0 20px;
+  border-radius: 999px;
+}
+
+html.tv-mode .vpn-chip-text b {
+  font-size: 15px;
+}
+
+html.tv-mode .vpn-chip-text i {
+  font-size: 11px;
+}
+
+html.tv-mode .theme-toggle {
+  display: none;
+}
+
+/* ----------------------------------------------------------------- hero */
+html.tv-mode .hero {
+  margin: 18px 0 0;
+  min-height: 560px;
+  border-radius: 30px;
+}
+
+html.tv-mode .hero-track {
+  height: 560px;
+}
+
+html.tv-mode .hero-inner {
+  padding: 44px 52px 46px;
+  max-width: 1050px;
+}
+
+html.tv-mode .hero-title {
+  font-size: 62px;
+  line-height: 1.02;
+  letter-spacing: -1.8px;
+  max-width: 900px;
+}
+
+html.tv-mode .hero-desc {
+  font-size: 19px;
+  line-height: 1.55;
+  max-width: 780px;
+  -webkit-line-clamp: 3;
+}
+
+html.tv-mode .hero-badge span {
+  font-size: 12px;
+  letter-spacing: 2.4px;
+}
+
+html.tv-mode .hero-pill {
+  font-size: 14px;
+  padding: 7px 14px;
+}
+
+html.tv-mode .hero-actions {
+  gap: 16px;
+  margin-top: 24px;
+}
+
+html.tv-mode .btn-primary,
+html.tv-mode .btn-ghost {
+  min-height: 62px;
+  padding: 0 34px;
+  font-size: 19px;
+  gap: 10px;
+}
+
+html.tv-mode .btn-primary svg,
+html.tv-mode .btn-ghost svg {
+  width: 22px;
+  height: 22px;
+}
+
+html.tv-mode .hero-dots {
+  right: 32px;
+  bottom: 30px;
+}
+
+/* -------------------------------------------------------------- sections */
+html.tv-mode .section {
+  margin-top: 46px;
+}
+
+html.tv-mode .section-head {
+  padding: 0 6px 18px;
+}
+
+html.tv-mode .section-head h2 {
+  font-size: 27px;
+  letter-spacing: -0.5px;
+}
+
+html.tv-mode .section-head h2 em {
+  font-size: 14px;
+}
+
+html.tv-mode .section-head button {
+  min-height: 46px;
+  padding: 0 22px;
+  font-size: 15px;
+}
+
+html.tv-mode .row-track {
+  gap: 20px;
+  padding: 8px 6px 14px;
+}
+
+html.tv-mode .card-poster {
+  border-radius: 16px;
+}
+
+html.tv-mode .card-title {
+  margin-top: 9px;
+  font-size: 16px;
+}
+
+html.tv-mode .card-meta {
+  font-size: 12.5px;
+}
+
+html.tv-mode .grid {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 28px 18px;
+  padding: 18px 6px 6px;
+}
+
+html.tv-mode .grid .card-title {
+  font-size: 15px;
+}
+
+html.tv-mode .chips {
+  gap: 12px;
+  padding: 6px 6px 14px;
+}
+
+html.tv-mode .chip {
+  min-height: 48px;
+  padding: 0 24px;
+  font-size: 15px;
+}
+
+/* ------------------------------------------------------------- tab dock */
+html.tv-mode .tabbar {
+  left: 3.2vw;
+  right: 3.2vw;
+  bottom: calc(22px + var(--safe-bottom));
+  max-width: 980px;
+  height: var(--nav-h);
+  border-radius: 28px;
+  padding: 0 12px;
+}
+
+html.tv-mode .tab {
+  font-size: 12px;
+  gap: 6px;
+}
+
+html.tv-mode .tab svg {
+  width: 28px;
+  height: 28px;
+}
+
+html.tv-mode .tab-indicator {
+  top: 8px;
+  height: calc(var(--nav-h) - 16px);
+  border-radius: 20px;
+}
+
+/* --------------------------------------------------------------- drawer */
+html.tv-mode .nav-drawer {
+  width: 440px;
+  border-radius: 0 30px 30px 0;
+}
+
+html.tv-mode .nav-drawer-head {
+  padding: 24px 26px;
+}
+
+html.tv-mode .nav-drawer-body {
+  padding: 20px 18px 30px;
+}
+
+html.tv-mode .nav-drawer-label {
+  font-size: 12px;
+  padding: 8px 14px 10px;
+}
+
+html.tv-mode .nd-item {
+  padding: 16px 18px;
+  border-radius: 16px;
+}
+
+html.tv-mode .nd-item span {
+  font-size: 19px;
+}
+
+html.tv-mode .nd-item em {
+  font-size: 13px;
+}
+
+/* ---------------------------------------------------------------- detail */
+html.tv-mode .detail-hero {
+  height: clamp(360px, 46vh, 560px);
+}
+
+html.tv-mode .detail-back {
+  top: calc(24px + var(--safe-top));
+  left: 3.2vw;
+  width: 56px;
+  height: 56px;
+}
+
+html.tv-mode .detail-body {
+  max-width: 1320px;
+  padding-left: 3.2vw;
+  padding-right: 3.2vw;
+}
+
+html.tv-mode .detail-title {
+  font-size: 52px;
+}
+
+html.tv-mode .detail-desc {
+  font-size: 18px;
+  line-height: 1.6;
+}
+
+html.tv-mode .detail-actions .btn-primary,
+html.tv-mode .detail-actions .btn-ghost {
+  min-height: 62px;
+}
+
+html.tv-mode .ep-grid {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px;
+}
+
+html.tv-mode .ep {
+  min-height: 58px;
+  font-size: 16px;
+}
+
+/* ---------------------------------------------------- sheets / downloads */
+html.tv-mode .sheet-panel {
+  max-height: 88vh;
+  border-radius: 30px 30px 0 0;
+}
+
+html.tv-mode .sheet-title {
+  font-size: 28px;
+  padding: 22px 34px 6px;
+}
+
+html.tv-mode .sheet-sub {
+  font-size: 15px;
+  padding: 0 34px 12px;
+}
+
+html.tv-mode #sheetContent {
+  padding: 0 20px 26px;
+}
+
+html.tv-mode .opt-list {
+  padding: 8px 14px 20px;
+}
+
+html.tv-mode .opt-row {
+  min-height: 66px;
+  padding: 12px 18px;
+  border-radius: 16px;
+}
+
+html.tv-mode .opt-row .opt-name {
+  font-size: 18px;
+}
+
+html.tv-mode .dl-panel {
+  max-height: 90vh;
+  padding: 26px 34px 22px;
+  border-radius: 30px 30px 0 0;
+}
+
+html.tv-mode .dl-head h3 {
+  font-size: 34px;
+}
+
+html.tv-mode .dl-tabs {
+  margin: 20px 0 14px;
+}
+
+html.tv-mode .dl-tab {
+  min-height: 50px;
+  padding: 0 22px;
+  font-size: 16px;
+}
+
+html.tv-mode .dl-row {
+  grid-template-columns: 58px minmax(0, 1fr) auto;
+  gap: 16px;
+  padding: 18px;
+  border-radius: 20px;
+}
+
+html.tv-mode .dl-ico {
+  width: 58px;
+  height: 58px;
+  font-size: 14px;
+}
+
+html.tv-mode .dl-name {
+  font-size: 19px;
+}
+
+html.tv-mode .dl-sub {
+  font-size: 13px;
+}
+
+html.tv-mode .dl-act {
+  min-height: 44px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+
+html.tv-mode .sniff-pill {
+  left: 3.2vw;
+  right: auto;
+  bottom: calc(var(--nav-h) + 42px + var(--safe-bottom));
+  max-width: 620px;
+  padding: 16px 18px;
+  border-radius: 22px;
+}
+
+html.tv-mode .sniff-copy b {
+  font-size: 17px;
+}
+
+html.tv-mode .sniff-copy i {
+  font-size: 13px;
+}
+
+html.tv-mode .sniff-go {
+  min-height: 48px;
+  padding: 0 22px;
+  font-size: 15px;
+}
+
+/* ---------------------------------------------------------------- player */
+html.tv-mode .player .p-top {
+  padding: 28px 3.2vw 22px;
+}
+
+html.tv-mode .player .p-bottom {
+  padding: 12px 3.2vw 34px;
+}
+
+html.tv-mode .p-icon {
+  width: 56px;
+  height: 56px;
+}
+
+html.tv-mode .p-icon svg {
+  width: 28px;
+  height: 28px;
+}
+
+html.tv-mode .p-meta strong {
+  font-size: 21px;
+}
+
+html.tv-mode .p-meta span {
+  font-size: 14px;
+}
+
+html.tv-mode .p-big {
+  width: 92px;
+  height: 92px;
+}
+
+html.tv-mode .p-big svg {
+  width: 40px;
+  height: 40px;
+}
+
+html.tv-mode .p-times {
+  font-size: 16px;
+}
+
+html.tv-mode .p-seek {
+  height: 34px;
+}
+
+html.tv-mode .p-seek::-webkit-slider-runnable-track {
+  height: 6px;
+}
+
+html.tv-mode .p-seek::-webkit-slider-thumb {
+  width: 20px;
+  height: 20px;
+  margin-top: -7px;
+}
+
+html.tv-mode .p-buttons {
+  gap: 8px;
+  padding: 10px 0 0;
+}
+
+html.tv-mode .p-small {
+  min-width: 96px;
+  padding: 8px 6px;
+  gap: 4px;
+}
+
+html.tv-mode .p-small .p-sym {
+  font-size: 17px;
+  max-width: 82px;
+}
+
+html.tv-mode .p-small em {
+  font-size: 11px;
+}
+
+html.tv-mode #pRotate {
+  display: none;
+}
+
+html.tv-mode .p-sim-pill {
+  min-height: 48px;
+  font-size: 15px;
+  padding: 0 20px;
+}
+
+html.tv-mode .p-similar-tray {
+  border-radius: 30px 30px 0 0;
+  padding-bottom: 24px;
+}
+
+html.tv-mode .p-similar-head strong {
+  font-size: 22px;
+}
+
+/* --------------------------------------------------------------- age gate */
+html.tv-mode .age-card {
+  max-width: 640px;
+  padding: 40px;
+  border-radius: 28px;
+}
+
+html.tv-mode .age-card h2 {
+  font-size: 36px;
+}
+
+html.tv-mode .age-card p {
+  font-size: 17px;
+}
+
+/* ------------------------------------------------------------ focus ring
+   Every focusable control gets a high-contrast ring that reads on both
+   themes. Cards additionally lift their poster, so the focused title is
+   obvious even when the ring sits on a dark backdrop. */
+html.tv-mode :focus {
+  outline: 3px solid var(--gold);
+  outline-offset: 3px;
+}
+
+html.tv-mode .card:focus {
+  outline: none;
+}
+
+html.tv-mode .card:focus .card-poster {
+  transform: scale(1.055);
+  box-shadow:
+    0 0 0 4px var(--gold),
+    0 18px 44px rgba(0, 0, 0, 0.55);
+}
+
+html.tv-mode .card:focus .card-title {
+  color: var(--gold);
+}
+
+html.tv-mode .tab:focus,
+html.tv-mode .icon-btn:focus,
+html.tv-mode .chip:focus,
+html.tv-mode .btn-primary:focus,
+html.tv-mode .btn-ghost:focus {
+  outline-offset: 4px;
+  box-shadow: 0 0 0 7px rgba(255, 193, 5, 0.24);
+}
+
+html.tv-mode .btn-primary:focus {
+  outline-color: #fff7dc;
+}
+
+html.tv-mode input:focus,
+html.tv-mode textarea:focus,
+html.tv-mode select:focus {
+  outline-offset: 2px;
+}
+
+/* Motion stays subtle; a TV is watched for hours. */
+html.tv-mode .card,
+html.tv-mode .card-poster,
+html.tv-mode .chip,
+html.tv-mode .btn-primary,
+html.tv-mode .btn-ghost {
+  transition-duration: 0.16s;
+}
+
+@media (max-width: 1100px) {
+  html.tv-mode .grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+  html.tv-mode .hero-title {
+    font-size: 48px;
+  }
+  html.tv-mode .ep-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}

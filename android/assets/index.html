@@ -17,6 +17,11 @@
   } catch (e) {}
 })();
 window.__SB_TOKEN__ = "__SB_TOKEN_VALUE__";
+try {
+  if (window.SBAndroid && window.SBAndroid.isTv && window.SBAndroid.isTv()) {
+    document.documentElement.classList.add("tv-mode");
+  }
+} catch (e) {}
 (function () {
   var raw = window.fetch ? window.fetch.bind(window) : null;
   if (!raw) return;
@@ -43,6 +48,7 @@ window.__SB_TOKEN__ = "__SB_TOKEN_VALUE__";
 })();
 </script>
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/tv-mode.css">
 </head>
 <body data-theme="dark">
 <div id="appBg" aria-hidden="true"></div>
@@ -347,5 +353,6 @@ window.__SB_TOKEN__ = "__SB_TOKEN_VALUE__";
 <script src="/reading.js"></script>
 <script src="/app.js"></script>
 <script src="/library.js"></script>
+<script src="/tv-mode.js"></script>
 </body>
 </html>

@@ -76,11 +76,22 @@ Write-Host "== aapt2 compile =="
 if ($LASTEXITCODE -ne 0) { throw "aapt2 compile failed" }
 
 Write-Host "== aapt2 link =="
-& $aapt2 link -o (Join-Path $build "base.apk") -I $androidJar `
-    --manifest (Join-Path $root $manifestName) `
-    -A $stagingAssets `
-    --java $gen `
-    (Join-Path $build "res.zip")
+$linkArgs = @(
+    "link",
+    "-o", (Join-Path $build "base.apk"),
+    "-I", $androidJar,
+    "--manifest", (Join-Path $root $manifestName),
+    "-A", $stagingAssets,
+    "--java", $gen
+)
+<#
+  The TV manifest changes the package to com.superbox.tv, but the Java sources
+  live in com.superbox.mobile. Keep the generated R class in the mobile
+  package so javac resolves the same imports for both targets.
+#>
+if ($Target -eq "tv") { $linkArgs += @("--custom-package", "com.superbox.mobile") }
+$linkArgs += (Join-Path $build "res.zip")
+& $aapt2 @linkArgs
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
 Write-Host "== javac =="
