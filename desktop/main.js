@@ -48,6 +48,12 @@ if (HEADLESS) {
      probes independent of launch-order quirks. */
   app.commandLine.appendSwitch('remote-debugging-port', '9333');
 }
+/* Linux containers and minimal distros often mount /dev/shm at 64 MB;
+   Chromium's shared-memory allocator then kills renderer tabs mid-playback.
+   The disk-backed shm path is slower but stable on every Linux target. */
+if (process.platform === 'linux') {
+  app.commandLine.appendSwitch('disable-dev-shm-usage');
+}
 if (!gotLock) {
   app.exit(0);
 } else {
@@ -649,7 +655,7 @@ ipcMain.handle('update-download', async function (event, opts) {
   try { fs.unlinkSync(dest); } catch (e) {}
   const res = await fetch(url, {
     redirect: 'follow',
-    headers: { 'User-Agent': 'SuperBox/1.4.1', 'Accept': 'application/octet-stream' }
+    headers: { 'User-Agent': 'SuperBox/' + app.getVersion(), 'Accept': 'application/octet-stream' }
   });
   if (!res.ok) throw new Error('download HTTP ' + res.status);
   const total = Number(res.headers.get('content-length') || 0);
@@ -712,6 +718,22 @@ ipcMain.handle('update-install', async function (_e, opts) {
     const child = spawn(resolved, [], { detached: true, stdio: 'ignore' });
     child.unref();
     setTimeout(function () { app.quit(); }, 1800);
+    return { ok: true, launched: true };
+  }
+  if (process.platform === 'linux') {
+    /* AppImage is the self-contained Linux update: make it executable and
+       launch it. A .deb is handed to the desktop's package installer, which
+       asks for the user's own password - SuperBox never elevates silently. */
+    if (/\.appimage$/i.test(resolved)) {
+      try { fs.chmodSync(resolved, 0o755); } catch (e) {}
+      const { spawn } = require('child_process');
+      const child = spawn(resolved, [], { detached: true, stdio: 'ignore' });
+      child.unref();
+      setTimeout(function () { app.quit(); }, 1800);
+      return { ok: true, launched: true };
+    }
+    const err = await shell.openPath(resolved);
+    if (err) throw new Error(err);
     return { ok: true, launched: true };
   }
   const err = await shell.openPath(resolved);

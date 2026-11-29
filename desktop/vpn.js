@@ -150,12 +150,21 @@ class VpnManager {
   }
 
   binary() {
-    var candidates = [];
-    try { candidates.push(path.join(process.resourcesPath, 'bin', 'usque.exe')); } catch (e) {}
-    candidates.push(path.join(__dirname, 'bin', 'usque.exe'));
-    candidates.push(path.join(__dirname, '..', 'tools', 'vpn', 'usque.exe'));
-    for (var i = 0; i < candidates.length; i++) {
-      try { if (fs.existsSync(candidates[i])) return candidates[i]; } catch (e) {}
+    /* The bundled Shield core is a Windows PE. Linux builds deliberately do
+       not ship it: usque has no supported Linux release here, so the manager
+       falls back to a verified regional relay (see start()). */
+    var names = process.platform === 'win32'
+      ? ['usque.exe']
+      : ['usque', 'usque-linux-amd64'];
+    var dirs = [];
+    try { dirs.push(path.join(process.resourcesPath, 'bin')); } catch (e) {}
+    dirs.push(path.join(__dirname, 'bin'));
+    dirs.push(path.join(__dirname, '..', 'tools', 'vpn'));
+    for (var d = 0; d < dirs.length; d++) {
+      for (var n = 0; n < names.length; n++) {
+        var p = path.join(dirs[d], names[n]);
+        try { if (fs.existsSync(p)) return p; } catch (e) {}
+      }
     }
     return '';
   }
@@ -724,6 +733,16 @@ class VpnManager {
     this._starting = (async function () {
       try {
         return await self._bringUp(wanted, true);
+      } catch (e) {
+        if (process.platform !== 'linux') throw e;
+        /* Linux has no bundled usque core and some hosts block MASQUE.
+           A verified relay is a real encrypted exit, not a direct leak:
+           try one before reporting the Shield offline. */
+        var fbRegion = relay.countryOf(self.region) ? self.region : 'us';
+        self.log('WARP unavailable on Linux (' + String((e && e.message) || e) + '); trying relay ' + fbRegion);
+        var st = await self._activateRelay(fbRegion);
+        if (st && st.ok) return st;
+        throw e;
       } finally {
         self._starting = null;
       }

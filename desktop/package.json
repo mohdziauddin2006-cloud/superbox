@@ -1,15 +1,20 @@
 {
   "name": "superbox",
   "productName": "SuperBox",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "SuperBox - ad-free movies, series, anime, manga and live TV in one desktop app",
   "main": "main.js",
-  "author": "SuperBox",
+  "homepage": "https://github.com/mohdziauddin2006-cloud/superbox",
+  "author": {
+    "name": "SuperBox",
+    "email": "superbox@users.noreply.github.com"
+  },
   "license": "MIT",
   "private": true,
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis"
+    "dist": "electron-builder --win nsis",
+    "dist:linux": "electron-builder --linux AppImage deb"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
@@ -66,6 +71,42 @@
       ],
       "icon": "../build-resources/icon.ico",
       "artifactName": "SuperBox-${version}-${arch}.${ext}"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "category": "AudioVideo",
+      "icon": "../build-resources/icon-512.png",
+      "artifactName": "SuperBox-${version}-${arch}.${ext}",
+      "synopsis": "Ad-free movies, series, anime, manga and live TV",
+      "description": "SuperBox brings ad-free movies, series, anime, manga and live TV into one desktop app with a built-in Shield and offline downloads.",
+      "extraResources": [
+        {
+          "from": "models",
+          "to": "models",
+          "filter": [
+            "**/*"
+          ]
+        }
+      ]
+    },
+    "appImage": {
+      "artifactName": "SuperBox-${version}-x86_64.${ext}"
+    },
+    "deb": {
+      "artifactName": "SuperBox-${version}-amd64.${ext}"
     },
     "nsis": {
       "oneClick": false,

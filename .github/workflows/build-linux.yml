@@ -1,0 +1,57 @@
+name: Build Linux
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: AppImage + deb
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+
+      - name: Build AppImage and deb
+        working-directory: desktop
+        env:
+          CI: '1'
+        run: npx electron-builder --linux AppImage deb --x64 --publish never
+
+      - name: Verify artifacts
+        run: |
+          set -euo pipefail
+          APPIMAGE=$(ls -1 dist/SuperBox-*-x86_64.AppImage | head -n1)
+          DEB=$(ls -1 dist/SuperBox-*-amd64.deb | head -n1)
+          file "$APPIMAGE" "$DEB"
+          dpkg-deb --info "$DEB" | sed -n '1,20p'
+          "$APPIMAGE" --appimage-extract >/dev/null
+          test -x squashfs-root/superbox
+          test -f squashfs-root/resources/app.asar
+          test -f squashfs-root/resources/models/Xenova/all-MiniLM-L6-v2/onnx/model_quantized.onnx
+          sha256sum "$APPIMAGE" "$DEB"
+
+      - name: Upload Linux binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: superbox-linux
+          path: |
+            dist/SuperBox-*-x86_64.AppImage
+            dist/SuperBox-*-amd64.deb
+          if-no-files-found: error

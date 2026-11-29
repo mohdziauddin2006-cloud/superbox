@@ -5781,8 +5781,8 @@
     var modal = $('#updateModal');
     if (!modal) return;
     var latest = String((release && release.tag_name) || '').replace(/^v/, '');
-    var cur = $('#updateCurrentVersion'); if (cur) cur.textContent = '1.4.1';
-    var lat = $('#updateLatestVersion'); if (lat) lat.textContent = latest || '1.4.1';
+    var cur = $('#updateCurrentVersion'); if (cur) cur.textContent = '1.4.2';
+    var lat = $('#updateLatestVersion'); if (lat) lat.textContent = latest || '1.4.2';
     var cg = $('#updateChangelog'); if (cg) cg.textContent = (release && release.body) || '';
     modal.classList.remove('hidden');
     var badge = $('#updateBadge'); if (badge) badge.classList.remove('hidden');
@@ -5790,13 +5790,13 @@
   }
 
   window.SB_UPDATER = {
-    currentVersion: '1.4.1',
+    currentVersion: '1.4.2',
     lastSums: {},
     async check (manual) {
       try {
         var res = await fetchLatest();
         var latest = String((res.release && res.release.tag_name) || '').replace(/^v/, '');
-        var isNewer = cmp(latest, '1.4.1') > 0;
+        var isNewer = cmp(latest, '1.4.2') > 0;
         this.last = { release: res.release, sums: res.sums, latest: latest, isNewer: isNewer };
         this.lastSums = parseSums(res.sums);
         if (isNewer) show(res.release, res.sums);
@@ -5824,10 +5824,21 @@
         }
       }
       var assets = this.last.release.assets || [];
-      var asset = assets.filter(function (a) { return /^SuperBox-Setup-.*\.exe$/i.test(a.name || ''); })[0]
-        || assets.filter(function (a) { return /\.exe$/i.test(a.name || ''); })[0];
+      var platform = (window.bridge && window.bridge.platform) || 'win32';
+      var asset = null;
+      if (platform === 'linux') {
+        asset = assets.filter(function (a) { return /\.AppImage$/i.test(a.name || ''); })[0]
+          || assets.filter(function (a) { return /\.deb$/i.test(a.name || ''); })[0];
+      } else if (platform === 'darwin') {
+        asset = assets.filter(function (a) { return /\.dmg$/i.test(a.name || ''); })[0]
+          || assets.filter(function (a) { return /\.zip$/i.test(a.name || ''); })[0];
+      } else {
+        asset = assets.filter(function (a) { return /^SuperBox-Setup-.*\.exe$/i.test(a.name || ''); })[0]
+          || assets.filter(function (a) { return /\.exe$/i.test(a.name || ''); })[0];
+      }
       if (!asset) {
-        if (st) st.textContent = 'This release has no Windows installer asset.';
+        var label = platform === 'linux' ? 'Linux AppImage or .deb' : (platform === 'darwin' ? 'macOS disk image' : 'Windows installer');
+        if (st) st.textContent = 'This release has no ' + label + ' asset.';
         return;
       }
       var sha = (this.lastSums || {})[asset.name] || '';

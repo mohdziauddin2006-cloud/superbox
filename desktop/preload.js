@@ -27,6 +27,7 @@ if (window.top === window) {
     onSniff: function (fn) {
       try { ipcRenderer.on('sniff-hit', function (_e, p) { try { fn(p); } catch (e) {} }); } catch (e) {}
     },
+    platform: process.platform,
     version: '3.1.0'
   });
 } else {
