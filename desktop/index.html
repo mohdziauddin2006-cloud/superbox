@@ -136,23 +136,33 @@
       </div>
       <!-- Control bar is a SIBLING of #pStage so video/iframe never swallows clicks -->
       <div id="pControls" class="pcontrols hidden">
-        <button id="pPlay" class="pctl" type="button" aria-label="Play">&#9654;</button>
-        <button id="pBack10" class="pctl" type="button" aria-label="Rewind 10 seconds">-10s</button>
-        <button id="pFwd10" class="pctl" type="button" aria-label="Forward 10 seconds">+10s</button>
-        <button id="pPrev" class="pctl hidden" type="button" aria-label="Previous episode">&#9198; Ep</button>
-        <button id="pNext" class="pctl hidden" type="button" aria-label="Next episode">Ep &#9197;</button>
-        <span id="pTime" class="ptime">0:00 / 0:00</span>
-        <input id="pSeek" class="pseek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Seek" />
-        <button id="pMute" class="pctl" type="button" aria-label="Mute">&#128266;</button>
-        <input id="pVol" class="pvol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" />
-        <button id="pCC" class="pctl hidden" type="button" aria-label="Subtitles">CC</button>
-        <button id="pAudio" class="pctl hidden" type="button" aria-label="Audio track">1</button>
-        <button id="pAspect" class="pctl" type="button" aria-label="Aspect ratio" title="Aspect ratio">Fit</button>
-        <button id="pLock" class="pctl" type="button" aria-label="Lock controls" title="Lock controls">Lock</button>
-        <button id="pShot" class="pctl" type="button" aria-label="Screenshot" title="Save screenshot">Shot</button>
-        <button id="pPip" class="pctl" type="button" aria-label="Picture-in-Picture" title="Picture-in-Picture">PiP</button>
-        <button id="pSet" class="pctl" type="button" aria-label="Quality and speed">&#9881;</button>
-        <button id="pFs" class="pctl" type="button" aria-label="Fullscreen">&#9974;</button>
+        <div class="pi-seek-row">
+          <span id="pTime" class="ptime">0:00 / 0:00</span>
+          <input id="pSeek" class="pseek" type="range" min="0" max="1" step="0.1" value="0" aria-label="Seek" />
+        </div>
+        <div class="pi-ctrl-row">
+          <div class="pi-ctrl-grp">
+            <button id="pPrev" class="pctl hidden" type="button" aria-label="Previous episode">&#9198; Ep</button>
+            <button id="pNext" class="pctl hidden" type="button" aria-label="Next episode">Ep &#9197;</button>
+            <button id="pMute" class="pctl" type="button" aria-label="Mute">&#128266;</button>
+            <input id="pVol" class="pvol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume" />
+          </div>
+          <div class="pi-ctrl-grp pi-hero-transport">
+            <button id="pBack10" class="pctl" type="button" aria-label="Rewind 10 seconds">-10s</button>
+            <button id="pPlay" class="pctl pi-play-main" type="button" aria-label="Play">&#9654;</button>
+            <button id="pFwd10" class="pctl" type="button" aria-label="Forward 10 seconds">+10s</button>
+          </div>
+          <div class="pi-ctrl-grp">
+            <button id="pCC" class="pctl hidden" type="button" aria-label="Subtitles">CC</button>
+            <button id="pAudio" class="pctl hidden" type="button" aria-label="Audio track">Audio</button>
+            <button id="pAspect" class="pctl" type="button" aria-label="Aspect ratio" title="Aspect ratio">Fit</button>
+            <button id="pPip" class="pctl" type="button" aria-label="Picture-in-Picture" title="Picture-in-Picture">PiP</button>
+            <button id="pLock" class="pctl hidden" type="button" aria-label="Lock controls">Lock</button>
+            <button id="pShot" class="pctl hidden" type="button" aria-label="Screenshot">Shot</button>
+            <button id="pSet" class="pctl" type="button" aria-label="Player drawer" title="Controls &amp; tracks">&#8942;</button>
+            <button id="pFs" class="pctl" type="button" aria-label="Fullscreen">&#9974;</button>
+          </div>
+        </div>
         <div id="pMenu" class="pmenu hidden"></div>
       </div>
     </div>
@@ -376,6 +386,7 @@
 <script src="libraries.js"></script>
 <script src="reading.js"></script>
 <script src="dl-pickers.js"></script>
+<script src="player-playit.js"></script>
 <script src="renderer.js"></script>
 </body>
 </html>

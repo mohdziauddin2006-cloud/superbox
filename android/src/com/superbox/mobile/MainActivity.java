@@ -3,10 +3,12 @@ package com.superbox.mobile;
 import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
@@ -1190,6 +1192,35 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void keepAudio(final boolean on) {
             backgroundAudio = on;
+        }
+
+        @JavascriptInterface
+        public void setScreenBrightness(final float level) {
+            runOnUiThread(new Runnable() {
+                @Override public void run() {
+                    try {
+                        WindowManager.LayoutParams lp = getWindow().getAttributes();
+                        lp.screenBrightness = (level < 0f)
+                                ? WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                                : Math.max(0.02f, Math.min(1.0f, level));
+                        getWindow().setAttributes(lp);
+                    } catch (Throwable ignored) {}
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public int getBatteryPct() {
+            try {
+                Intent st = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (st == null) return -1;
+                int lvl = st.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = st.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (lvl < 0 || scale <= 0) return -1;
+                return Math.round((lvl * 100f) / scale);
+            } catch (Throwable ignored) {
+                return -1;
+            }
         }
 
         @JavascriptInterface

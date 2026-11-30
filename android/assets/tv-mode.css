@@ -575,7 +575,12 @@ html.tv-mode .btn-ghost:focus,
 html.tv-mode .dl-gear-btn:focus,
 html.tv-mode .dl-ctrl-btn:focus,
 html.tv-mode .dl-tab:focus,
-html.tv-mode .dl-act:focus {
+html.tv-mode .dl-act:focus,
+html.tv-mode .pi-edge-btn:focus,
+html.tv-mode .pi-chip:focus,
+html.tv-mode .pi-tool:focus,
+html.tv-mode .pi-drawer-x:focus,
+html.tv-mode .p-center-skip:focus {
   outline-offset: 4px;
   box-shadow: 0 0 0 7px rgba(255, 193, 5, 0.24);
 }

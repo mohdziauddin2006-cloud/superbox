@@ -2462,6 +2462,7 @@
       }
     } catch (e) {}
     showControls();
+    if (window.SBPlayit) window.SBPlayit.onOpen();
     if (pb.quality) loadStream(0, true);
   }
 
@@ -2537,6 +2538,7 @@
   function closePlayer() {
     if (!S.playerOpen) return;
     S.playerOpen = false;
+    if (window.SBPlayit) window.SBPlayit.onClose();
     clearTimeout(S.autoNextTimer);
     clearTimeout(S.controlsTimer);
     if (S.playback) { clearTimeout(S.playback._watch); S.playback._watch = null; }
@@ -3298,367 +3300,88 @@
   }
 
   /* ==========================================================================
-     PLAYER PRO: gestures, 200% volume boost, aspect, lock, night filter,
-     A-B loop, sleep timer, screenshot, PiP, background audio, subtitles,
-     keyboard + TV D-pad. Every control is reachable from the Options sheet.
+     PLAYIT PLAYER ADAPTER (mobile & TV): delegates multi-touch gestures,
+     2x long-press, pinch-zoom, 200% volume boost, brightness, edge lock/shot,
+     and slide-over utility drawer cleanly to SBPlayit.
      ========================================================================== */
   var PL = {
-    boost: 1, aspect: 0, locked: false, night: false, bright: 1,
-    a: null, b: null, sleepAt: 0, sleepT: null, bg: false,
-    ctx: null, gain: null, subUrl: ""
+    get boost() { return window.SBPlayit ? window.SBPlayit.state().boost : 1; },
+    get aspect() { return window.SBPlayit ? window.SBPlayit.state().aspect : 0; },
+    get locked() { return window.SBPlayit ? window.SBPlayit.state().locked : false; },
+    get night() { return window.SBPlayit ? window.SBPlayit.state().night : false; },
+    set night(v) { if (window.SBPlayit) window.SBPlayit.state().night = !!v; },
+    get bright() { return window.SBPlayit ? window.SBPlayit.state().bright : 1; },
+    get bg() { return window.SBPlayit ? window.SBPlayit.state().bg : false; },
+    get a() { return window.SBPlayit ? window.SBPlayit.state().a : null; },
+    get b() { return window.SBPlayit ? window.SBPlayit.state().b : null; },
+    get sleepAt() { return window.SBPlayit ? window.SBPlayit.state().sleepAt : 0; }
   };
-  var ASPECTS = ["Fit", "Fill", "Zoom", "Stretch"];
-
-  function applyVideoLook() {
-    if (!video) return;
-    var f = [];
-    if (PL.night) f.push("sepia(0.32)", "saturate(0.8)", "brightness(0.84)");
-    if (PL.bright !== 1) f.push("brightness(" + PL.bright.toFixed(2) + ")");
-    video.style.filter = f.join(" ");
-    var a = PL.aspect;
-    video.style.objectFit = a === 0 ? "contain" : (a === 3 ? "fill" : "cover");
-    video.style.transform = a === 2 ? "scale(1.18)" : "none";
-    var lbl = document.getElementById("pAspectLabel");
-    if (lbl) lbl.textContent = ASPECTS[a] || "Fit";
-  }
-  function cycleAspect() {
-    PL.aspect = (PL.aspect + 1) % ASPECTS.length;
-    applyVideoLook();
-    toast("Aspect: " + ASPECTS[PL.aspect]);
-  }
-  function audioGain() {
-    if (PL.gain) return PL.gain;
-    try {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      PL.ctx = PL.ctx || new AC();
-      var src = PL.ctx.createMediaElementSource(video);
-      PL.gain = PL.ctx.createGain();
-      PL.gain.gain.value = PL.boost;
-      src.connect(PL.gain);
-      PL.gain.connect(PL.ctx.destination);
-    } catch (e) { PL.gain = null; }
-    return PL.gain;
-  }
-  function setBoost(v) {
-    PL.boost = Math.max(1, Math.min(2, v));
-    var g = audioGain();
-    try { if (PL.ctx && PL.ctx.state === "suspended") PL.ctx.resume(); } catch (e) {}
-    if (g) { try { g.gain.value = PL.boost; } catch (e) {} }
-    try { video.volume = 1; } catch (e) {}
-    showGesture("Volume " + Math.round(PL.boost * 100) + "%");
-  }
-  function toggleLock() {
-    PL.locked = !PL.locked;
-    if (player) player.classList.toggle("p-locked", PL.locked);
-    var un = document.getElementById("pUnlock");
-    if (un) un.classList.toggle("hidden", !PL.locked);
-    if (PL.locked) {
-      pUi.classList.add("hide");
-      clearTimeout(S.controlsTimer);
-      toast("Controls locked");
-    } else {
-      showControls();
-    }
-  }
-  function markAB(which) {
-    if (!video) return;
-    if (which === "a") {
-      PL.a = num(video.currentTime, 0);
-      PL.b = null;
-      toast("A marked at " + fmtTime(PL.a));
-      return;
-    }
-    if (PL.a == null) { toast("Mark A first"); return; }
-    var t = num(video.currentTime, 0);
-    if (t <= PL.a) { PL.b = PL.a; PL.a = t; } else PL.b = t;
-    toast("A–B loop " + fmtTime(PL.a) + " – " + fmtTime(PL.b));
-  }
-  function clearAB() {
-    PL.a = null; PL.b = null;
-    toast("A–B loop cleared");
-  }
-  function setSleep(min) {
-    clearTimeout(PL.sleepT);
-    PL.sleepT = null;
-    PL.sleepAt = 0;
-    if (!min) { toast("Sleep timer off"); return; }
-    PL.sleepAt = Date.now() + min * 60000;
-    PL.sleepT = setTimeout(function () {
-      PL.sleepAt = 0;
-      try { video.pause(); } catch (e) {}
-      toast("Sleep timer ended");
-    }, min * 60000);
-    toast("Sleep in " + min + " min");
-  }
-  function screenshot() {
-    try {
-      var c = document.createElement("canvas");
-      c.width = video.videoWidth || 1280;
-      c.height = video.videoHeight || 720;
-      c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
-      var url = c.toDataURL("image/png");
-      if (window.SBAndroid && window.SBAndroid.saveScreenshot) {
-        window.SBAndroid.saveScreenshot(url, "SuperBox-" + Date.now() + ".png");
-        toast("Screenshot saved");
-      } else {
-        var a = document.createElement("a");
-        a.href = url;
-        a.download = "superbox.png";
-        a.click();
-        toast("Screenshot saved");
-      }
-    } catch (e) {
-      toast("Screenshot blocked by this stream");
-    }
-  }
-  function enterPip() {
-    try {
-      if (window.SBAndroid && window.SBAndroid.pip) { window.SBAndroid.pip(); return; }
-    } catch (e) {}
-    try {
-      if (document.pictureInPictureEnabled && video.requestPictureInPicture) {
-        video.requestPictureInPicture();
-        return;
-      }
-    } catch (e) {}
-    toast("Picture-in-Picture is not available here");
-  }
-  function setBgAudio(on) {
-    PL.bg = !!on;
-    try { if (window.SBAndroid && window.SBAndroid.keepAudio) window.SBAndroid.keepAudio(on); } catch (e) {}
-    toast(on ? "Background audio on" : "Background audio off");
-  }
-  function openSubsSheet() {
-    var tracks = [];
-    try {
-      for (var i = 0; i < video.textTracks.length; i++) {
-        var t = video.textTracks[i];
-        tracks.push({ label: t.label || t.language || ("Track " + (i + 1)), i: i });
-      }
-    } catch (e) {}
-    var html = '<div class="sheet-title">Subtitles</div><div class="sheet-sub">Pick a track or load a .vtt / .srt file from this device.</div><div class="opt-list">' +
-      optRow("OFF", "Off", "", !tracks.some(function (x) { return video.textTracks[x.i].mode === "showing"; }), 'data-sub="-1"') +
-      tracks.map(function (t) {
-        return optRow("CC", t.label, "Embedded track", video.textTracks[t.i].mode === "showing", 'data-sub="' + t.i + '"');
-      }).join("") +
-      '</div><div style="padding:10px 18px 22px"><button id="subFile" class="btn-ghost" style="width:100%">Load subtitle file</button></div>';
-    openSheet(html, function (root) {
-      $$("[data-sub]", root).forEach(function (b) {
-        b.onclick = function () {
-          var idx = num(b.getAttribute("data-sub"), -1);
-          for (var i = 0; i < video.textTracks.length; i++) {
-            video.textTracks[i].mode = i === idx ? "showing" : "hidden";
-          }
-          closeSheet();
-          toast(idx < 0 ? "Subtitles off" : "Subtitles on");
-        };
-      });
-      var f = document.getElementById("subFile");
-      if (f) f.onclick = function () {
-        var input = document.createElement("input");
-        input.type = "file";
-        input.accept = ".vtt,.srt,text/vtt,text/plain";
-        input.onchange = function () {
-          var file = input.files && input.files[0];
-          if (!file) return;
-          var reader = new FileReader();
-          reader.onload = function () {
-            var text = String(reader.result || "");
-            if (!/^WEBVTT/i.test(text)) {
-              text = "WEBVTT\n\n" + text
-                .replace(/\r/g, "")
-                .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2")
-                .replace(/(\d{2}:\d{2}),(\d{3})/g, "00:$1.$2");
-            }
-            try {
-              if (PL.subUrl) URL.revokeObjectURL(PL.subUrl);
-              PL.subUrl = URL.createObjectURL(new Blob([text], { type: "text/vtt" }));
-              var old = video.querySelector("track[data-sb-sub]");
-              if (old) old.remove();
-              var tr = document.createElement("track");
-              tr.kind = "subtitles";
-              tr.label = file.name;
-              tr.srclang = "und";
-              tr.src = PL.subUrl;
-              tr.setAttribute("data-sb-sub", "1");
-              tr.default = true;
-              video.appendChild(tr);
-              setTimeout(function () {
-                try { video.textTracks[video.textTracks.length - 1].mode = "showing"; } catch (e) {}
-              }, 120);
-              closeSheet();
-              toast("Subtitle loaded");
-            } catch (e) { toast("Could not load that subtitle"); }
-          };
-          reader.readAsText(file);
-        };
-        input.click();
-      };
-    });
-  }
-  function openPlayProSheet() {
-    var pb = S.playback || {};
-    var html = '<div class="sheet-title">Player pro</div><div class="sheet-sub">' + esc(pb.title || "") + '</div><div class="opt-list">' +
-      optRow("ASP", "Aspect ratio", ASPECTS[PL.aspect], false, 'data-pro="aspect"') +
-      optRow("NIT", "Night filter", PL.night ? "Warm, low glare" : "Off", PL.night, 'data-pro="night"') +
-      optRow("A-B", "A–B loop", PL.a != null ? fmtTime(PL.a) + " – " + (PL.b != null ? fmtTime(PL.b) : "…") : "Off", PL.a != null, 'data-pro="ab"') +
-      optRow("SLP", "Sleep timer", PL.sleepAt ? Math.max(1, Math.round((PL.sleepAt - Date.now()) / 60000)) + " min left" : "Off", !!PL.sleepAt, 'data-pro="sleep"') +
-      optRow("VOL", "Volume boost", Math.round(PL.boost * 100) + "%", PL.boost > 1, 'data-pro="boost"') +
-      optRow("CC", "Subtitles", "Tracks or local file", false, 'data-pro="subs"') +
-      optRow("PIP", "Picture-in-Picture", "Float over other apps", false, 'data-pro="pip"') +
-      optRow("BG", "Background audio", PL.bg ? "Keeps playing" : "Off", PL.bg, 'data-pro="bg"') +
-      optRow("CAM", "Screenshot", "Save the current frame", false, 'data-pro="shot"') +
-      optRow("LCK", "Lock controls", PL.locked ? "Unlock to use" : "Hide touch controls", PL.locked, 'data-pro="lock"') +
-      "</div>";
-    openSheet(html, function (root) {
-      $$("[data-pro]", root).forEach(function (b) {
-        b.onclick = function () {
-          var act = b.getAttribute("data-pro");
-          if (act === "aspect") { cycleAspect(); closeSheet(); }
-          else if (act === "night") { PL.night = !PL.night; applyVideoLook(); closeSheet(); toast(PL.night ? "Night filter on" : "Night filter off"); }
-          else if (act === "ab") {
-            if (PL.a == null) { markAB("a"); closeSheet(); }
-            else if (PL.b == null) { markAB("b"); closeSheet(); }
-            else { clearAB(); closeSheet(); }
-          }
-          else if (act === "sleep") { closeSheet(); setTimeout(openSleepSheet, 120); }
-          else if (act === "boost") { closeSheet(); setTimeout(openBoostSheet, 120); }
-          else if (act === "subs") { closeSheet(); setTimeout(openSubsSheet, 120); }
-          else if (act === "pip") { closeSheet(); enterPip(); }
-          else if (act === "bg") { setBgAudio(!PL.bg); closeSheet(); }
-          else if (act === "shot") { screenshot(); closeSheet(); }
-          else if (act === "lock") { closeSheet(); toggleLock(); }
-        };
-      });
-    });
-  }
-  function openSleepSheet() {
-    var opts = [0, 15, 30, 45, 60, 90];
-    var html = '<div class="sheet-title">Sleep timer</div><div class="opt-list">' +
-      opts.map(function (m) {
-        return optRow(m ? m + " min" : "Off", m ? "Pause playback after " + m + " minutes" : "No timer", "", false, 'data-sleep="' + m + '"');
-      }).join("") + "</div>";
-    openSheet(html, function (root) {
-      $$("[data-sleep]", root).forEach(function (b) {
-        b.onclick = function () { setSleep(num(b.getAttribute("data-sleep"), 0)); closeSheet(); };
-      });
-    });
-  }
-  function openBoostSheet() {
-    var opts = [1, 1.25, 1.5, 1.75, 2];
-    var html = '<div class="sheet-title">Volume boost</div><div class="sheet-sub">Amplifies quiet streams up to 200%. Keep the device volume sane.</div><div class="opt-list">' +
-      opts.map(function (v) {
-        return optRow(Math.round(v * 100) + "%", v === 1 ? "Normal" : "Boosted", "", PL.boost === v, 'data-boost="' + v + '"');
-      }).join("") + "</div>";
-    openSheet(html, function (root) {
-      $$("[data-boost]", root).forEach(function (b) {
-        b.onclick = function () { setBoost(num(b.getAttribute("data-boost"), 1)); closeSheet(); };
-      });
-    });
-  }
-
-  /* Swipe gestures: horizontal = seek, vertical right = volume, vertical
-     left = brightness. A short tap still toggles controls (double-tap seeks). */
-  var GEST = { x: 0, y: 0, t: 0, mode: "", startT: 0, moved: false, startBoost: 1, startBright: 1 };
+  var ASPECTS = ["Fit", "Fill", "Crop", "16:9", "4:3", "100%"];
+  function applyVideoLook() { if (window.SBPlayit) window.SBPlayit.look(); }
+  function cycleAspect() { if (window.SBPlayit) window.SBPlayit.aspect(); }
+  function setBoost(v) { if (window.SBPlayit) window.SBPlayit.boost(v, false); }
+  function toggleLock() { if (window.SBPlayit) window.SBPlayit.lock(); }
+  function markAB(which) { if (window.SBPlayit) window.SBPlayit.ab(which); }
+  function clearAB() { if (window.SBPlayit) window.SBPlayit.clearAB(); }
+  function setSleep(min) { if (window.SBPlayit) window.SBPlayit.sleep(min); }
+  function screenshot() { if (window.SBPlayit) window.SBPlayit.screenshot(); }
+  function enterPip() { if (window.SBPlayit) window.SBPlayit.pip(); }
+  function setBgAudio(on) { if (window.SBPlayit) window.SBPlayit.bg(on); }
+  function openSubsSheet() { if (window.SBPlayit) window.SBPlayit.openDrawer(); }
+  function openPlayProSheet() { if (window.SBPlayit) window.SBPlayit.openDrawer(); }
   function wirePlayerGestures() {
-    var tap = document.getElementById("pTap");
-    if (!tap || tap.dataset.gestWired) return;
-    tap.dataset.gestWired = "1";
-    tap.addEventListener("pointerdown", function (e) {
-      GEST.x = e.clientX; GEST.y = e.clientY; GEST.t = Date.now();
-      GEST.mode = ""; GEST.moved = false;
-      GEST.startT = num(video.currentTime, 0);
-      GEST.startBoost = PL.boost;
-      GEST.startBright = PL.bright;
-    });
-    tap.addEventListener("pointermove", function (e) {
-      if (!GEST.t) return;
-      var dx = e.clientX - GEST.x;
-      var dy = e.clientY - GEST.y;
-      if (!GEST.mode && (Math.abs(dx) > 26 || Math.abs(dy) > 26)) {
-        GEST.moved = true;
-        GEST.mode = Math.abs(dx) > Math.abs(dy) ? "seek" : (GEST.x > window.innerWidth / 2 ? "vol" : "bright");
-      }
-      if (GEST.mode === "seek") {
-        var d = num(video.duration, 0);
-        var target = Math.max(0, Math.min(d > 0 ? d - 0.2 : 0, GEST.startT + dx / 6));
-        showGesture((dx > 0 ? "+" : "−") + fmtTime(Math.abs(target - GEST.startT)) + " · " + fmtTime(target));
-        GEST.seekTo = target;
-      } else if (GEST.mode === "vol") {
-        setBoost(GEST.startBoost + dy / 220);
-      } else if (GEST.mode === "bright") {
-        PL.bright = Math.max(0.35, Math.min(1.6, GEST.startBright - dy / 260));
-        applyVideoLook();
-        showGesture("Brightness " + Math.round(PL.bright * 100) + "%");
-      }
-    });
-    var end = function () {
-      if (GEST.mode === "seek" && GEST.seekTo != null) {
-        try { video.currentTime = GEST.seekTo; } catch (e) {}
-        updateSeekUI();
-      }
-      GEST.t = 0;
-      GEST.mode = "";
-      GEST.seekTo = null;
-      setTimeout(function () { GEST.moved = false; }, 60);
-    };
-    tap.addEventListener("pointerup", end);
-    tap.addEventListener("pointercancel", end);
-    var un = document.getElementById("pUnlock");
-    if (un) un.onclick = function (e) { e.stopPropagation(); toggleLock(); };
-    document.addEventListener("timeupdate", function () {});
-    video.addEventListener("timeupdate", function () {
-      if (PL.a == null || PL.b == null) return;
-      if (video.currentTime > PL.b + 0.05) {
-        try { video.currentTime = PL.a; } catch (e) {}
-      }
-    });
-    document.addEventListener("visibilitychange", function () {
-      if (!document.hidden || !PL.bg || !S.playerOpen) return;
-      setTimeout(function () {
-        if (S.playerOpen && video.paused) { try { video.play(); } catch (e) {} }
-      }, 120);
-    });
-  }
-
-  /* Keyboard + TV D-pad. Arrow keys seek/volume, Enter plays, Escape backs
-     out, and media keys work from remotes and headsets. */
-  function wirePlayerKeys() {
-    document.addEventListener("keydown", function (e) {
-      if (!S.playerOpen) return;
-      if (S.sheetOpen) return;
-      if (PL.locked) {
-        if (e.key === "Escape" || e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleLock(); }
-        return;
-      }
-      var k = e.key;
-      var tag = (e.target && e.target.tagName) || "";
-      if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
-      if (k === "ArrowLeft" || k === "ArrowRight") {
-        e.preventDefault();
-        seekBy((k === "ArrowLeft" ? -1 : 1) * (e.shiftKey ? 60 : 10));
-        showGesture((k === "ArrowLeft" ? "−" : "+") + (e.shiftKey ? 60 : 10) + "s");
-      } else if (k === "ArrowUp" || k === "ArrowDown") {
-        e.preventDefault();
-        setBoost(PL.boost + (k === "ArrowUp" ? 0.1 : -0.1));
-      } else if (k === " " || k === "Enter" || k === "MediaPlayPause") {
-        e.preventDefault();
-        togglePlay();
-      } else if (k === "Escape" || k === "Backspace" || k === "GoBack") {
-        e.preventDefault();
-        closePlayer();
-      } else if (k === "m" || k === "M") {
-        try { video.muted = !video.muted; } catch (err) {}
-        toast(video.muted ? "Muted" : "Sound on");
-      } else if (k === "f" || k === "F") {
+    if (!window.SBPlayit) return;
+    window.SBPlayit.attach({
+      platform: "mobile",
+      root: player,
+      stage: document.querySelector("#player .player-stage") || player,
+      gestureSurface: document.getElementById("pTap"),
+      video: video,
+      hudTop: document.querySelector("#pUi .p-top"),
+      hudBottom: document.querySelector("#pUi .p-bottom"),
+      seekInput: pSeek,
+      toast: toast,
+      isOpen: function () { return !!S.playerOpen; },
+      onClose: closePlayer,
+      toggleFullscreen: function () {
         try {
           if (document.fullscreenElement) document.exitFullscreen();
-          else document.getElementById("player").requestFullscreen();
+          else player.requestFullscreen();
         } catch (err) {}
+      },
+      syncUI: function () {
+        updatePlayIcon();
+        updateSeekUI();
+      },
+      getStreamInfo: function () {
+        var pb = S.playback || {};
+        return { format: (pb.quality ? qualityLabel(pb.quality) : "Auto") + " · " + String(pb.format || "MP4").toUpperCase() };
+      },
+      getQualities: function () {
+        var pb = S.playback;
+        if (!pb || !pb.qualities || !pb.qualities.length) return [];
+        return pb.qualities.map(function (q) {
+          return {
+            label: qualityLabel(q),
+            active: !!(pb.quality && pb.quality.id === q.id),
+            select: function () { switchQuality(q); }
+          };
+        });
+      },
+      getAudioTracks: function () {
+        var pb = S.playback;
+        if (!pb || !pb.audioTracks || pb.audioTracks.length < 2) return [];
+        return pb.audioTracks.map(function (a) {
+          return {
+            label: audioShort(a),
+            active: !!(pb.audio && pb.audio.subjectId === a.subjectId),
+            select: function () { switchAudio(a); }
+          };
+        });
       }
     });
   }
+  function wirePlayerKeys() {}
 
   function updateSeekUI() {
     if (!video) return;
@@ -3901,7 +3624,10 @@
 
     pPlay.onclick = togglePlay;
     document.getElementById("pBack").onclick = closePlayer;
-    document.getElementById("pMore").onclick = openOptionsSheet;
+    document.getElementById("pMore").onclick = function () {
+      if (window.SBPlayit) window.SBPlayit.openDrawer();
+      else openOptionsSheet();
+    };
     document.getElementById("pRew").onclick = function () { seekBy(-10); showGesture("−10s"); };
     document.getElementById("pFwd").onclick = function () { seekBy(10); showGesture("+10s"); };
     document.getElementById("pQuality").onclick = openQualitySheet;
@@ -3929,7 +3655,7 @@
       else loadStream(num(video.currentTime, 0), true);
     };
     document.getElementById("pErrorBack").onclick = closePlayer;
-    document.getElementById("pTap").addEventListener("click", onPlayerTap);
+    if (!window.SBPlayit) document.getElementById("pTap").addEventListener("click", onPlayerTap);
     pSeek.addEventListener("input", function () {
       var d = num(video.duration, 0);
       if (d > 0) {
@@ -3971,7 +3697,7 @@
       updatePlayIcon();
       showControls();
       var pb = S.playback;
-      if (pb && pb.isSeries && S.autoplay) {
+      if (pb && pb.isSeries && S.autoplay && !video.loop) {
         toast("Next episode...");
         clearTimeout(S.autoNextTimer);
         S.autoNextTimer = setTimeout(function () {
@@ -3982,7 +3708,7 @@
     video.addEventListener("error", onMediaError);
 
     document.addEventListener("visibilitychange", function () {
-      if (document.hidden && video && !video.paused) video.pause();
+      if (document.hidden && video && !video.paused && !(window.SBPlayit && window.SBPlayit.state().bg)) video.pause();
     });
   }
 
@@ -4920,6 +4646,7 @@
   };
 
   window.sbBack = function () {
+    if (window.SBPlayit && window.SBPlayit.handleBack && window.SBPlayit.handleBack()) return true;
     if (document.getElementById("dlSettingsBackdrop")) { closeDlSettings(); return true; }
     if (document.getElementById("dlPickerBackdrop") && window.SBPick) { window.SBPick.closeModal(); return true; }
     var ageModal = document.getElementById("ageGateModal");

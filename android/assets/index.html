@@ -247,9 +247,11 @@ try {
       </div>
 
       <div class="p-center">
+        <button id="pRew" class="p-center-skip" type="button" aria-label="Rewind 10 seconds">−10s</button>
         <button id="pPlay" class="p-big" aria-label="Play or pause">
           <svg id="pPlayIcon" viewBox="0 0 24 24" fill="currentColor"><path d="M8 5.5v13l10-6.5-10-6.5Z"></path></svg>
         </button>
+        <button id="pFwd" class="p-center-skip" type="button" aria-label="Forward 10 seconds">+10s</button>
         <div id="pSpinner" class="p-spinner hidden"><i></i></div>
       </div>
 
@@ -257,17 +259,15 @@ try {
         <div class="p-times"><span id="pCur">0:00</span><span id="pDur">0:00</span></div>
         <input id="pSeek" class="p-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek">
         <div class="p-buttons">
-          <button id="pRew" class="p-small" aria-label="Rewind 10 seconds"><span class="p-sym">−10</span><em>Back</em></button>
-          <button id="pFwd" class="p-small" aria-label="Forward 10 seconds"><span class="p-sym">+10</span><em>Forward</em></button>
           <button id="pQuality" class="p-small" aria-label="Quality"><span class="p-sym" id="pQualityLabel">Auto</span><em>Quality</em></button>
           <button id="pAudio" class="p-small" aria-label="Audio"><span class="p-sym">Audio</span><em id="pAudioLabel">Original</em></button>
           <button id="pEps" class="p-small hidden" aria-label="Episodes"><span class="p-sym">Ep</span><em>Episodes</em></button>
           <button id="pSpeed" class="p-small" aria-label="Playback speed"><span class="p-sym" id="pSpeedLabel">1x</span><em>Speed</em></button>
-          <button id="pRotate" class="p-small" aria-label="Rotate screen"><span class="p-sym">↻</span><em>Rotate</em></button>
           <button id="pAspect" class="p-small" aria-label="Aspect ratio"><span class="p-sym" id="pAspectLabel">Fit</span><em>Aspect</em></button>
-          <button id="pLock" class="p-small" aria-label="Lock controls"><span class="p-sym">Lock</span><em>Lock</em></button>
           <button id="pSubs" class="p-small" aria-label="Subtitles"><span class="p-sym">CC</span><em>Subtitles</em></button>
-          <button id="pDownload" class="p-small" aria-label="Download this stream"><span class="p-sym">↓</span><em>Download</em></button>
+          <button id="pDownload" class="p-small" aria-label="Download this stream"><span class="p-sym">↓</span><em>Save</em></button>
+          <button id="pRotate" class="p-small hidden" aria-label="Rotate screen"><span class="p-sym">↻</span><em>Rotate</em></button>
+          <button id="pLock" class="p-small hidden" aria-label="Lock controls"><span class="p-sym">Lock</span><em>Lock</em></button>
         </div>
       </div>
     </div>
@@ -336,6 +336,7 @@ try {
 <script src="/libraries.js"></script>
 <script src="/reading.js"></script>
 <script src="/dl-pickers.js"></script>
+<script src="/player-playit.js"></script>
 <script src="/app.js"></script>
 <script src="/library.js"></script>
 <script src="/tv-mode.js"></script>

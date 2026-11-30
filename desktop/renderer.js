@@ -2740,6 +2740,7 @@
     var bg = $('#pBackdrop');
     var poster = opts.poster || (state.current && state.current.poster) || '';
     if (bg) bg.style.backgroundImage = poster ? 'url("' + String(poster).replace(/"/g, '%22') + '")' : '';
+    if (window.SBPlayit) window.SBPlayit.onOpen();
     var ep0 = playEpoch;
     setTimeout(function () { if (ep0 === playEpoch) loadPlayerSimilar(title, ep0); }, 120);
   }
@@ -3538,301 +3539,92 @@
   }
 
   /* ==========================================================================
-     PLAYER PRO (desktop): pointer gestures, 200% volume boost, aspect ratio,
-     control lock, night filter, A-B loop, sleep timer, screenshot, PiP,
-     background audio, local subtitles, keyboard + TV D-pad.
+     PLAYIT PLAYER ADAPTER (desktop): delegates gestures, 200% boost, zoom,
+     2x long-press, buffered scrubber, edge lock/shot, and slide-over drawer.
      ========================================================================== */
   var PL = {
-    boost: 1, aspect: 0, locked: false, night: false, bright: 1,
-    a: null, b: null, sleepAt: 0, sleepT: null, bg: false,
-    ctx: null, gain: null, subUrl: ''
+    get boost() { return window.SBPlayit ? window.SBPlayit.state().boost : 1; },
+    get aspect() { return window.SBPlayit ? window.SBPlayit.state().aspect : 0; },
+    get locked() { return window.SBPlayit ? window.SBPlayit.state().locked : false; },
+    get night() { return window.SBPlayit ? window.SBPlayit.state().night : false; },
+    set night(v) { if (window.SBPlayit) window.SBPlayit.state().night = !!v; },
+    get bright() { return window.SBPlayit ? window.SBPlayit.state().bright : 1; },
+    get bg() { return window.SBPlayit ? window.SBPlayit.state().bg : false; },
+    get a() { return window.SBPlayit ? window.SBPlayit.state().a : null; },
+    get b() { return window.SBPlayit ? window.SBPlayit.state().b : null; },
+    get sleepAt() { return window.SBPlayit ? window.SBPlayit.state().sleepAt : 0; }
   };
-  var ASPECTS = ['Fit', 'Fill', 'Zoom', 'Stretch'];
-  function plGauge(text) {
-    var g = $('#pGauge');
-    if (!g) return;
-    g.textContent = text;
-    g.classList.add('show');
-    clearTimeout(g._t);
-    g._t = setTimeout(function () { g.classList.remove('show'); }, 700);
-  }
-  function plLook() {
-    var v = $('#pVideo');
-    if (!v) return;
-    var f = [];
-    if (PL.night) f.push('sepia(0.32)', 'saturate(0.8)', 'brightness(0.84)');
-    if (PL.bright !== 1) f.push('brightness(' + PL.bright.toFixed(2) + ')');
-    v.style.filter = f.join(' ');
-    var a = PL.aspect;
-    v.style.objectFit = a === 0 ? 'contain' : (a === 3 ? 'fill' : 'cover');
-    v.style.transform = a === 2 ? 'scale(1.18)' : 'none';
-    var b = $('#pAspect');
-    if (b) b.textContent = ASPECTS[a] || 'Fit';
-  }
-  function plAspect() {
-    PL.aspect = (PL.aspect + 1) % ASPECTS.length;
-    plLook();
-    plGauge('Aspect: ' + ASPECTS[PL.aspect]);
-  }
-  function plGain() {
-    if (PL.gain) return PL.gain;
-    try {
-      var AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      PL.ctx = PL.ctx || new AC();
-      var v = $('#pVideo');
-      var src = PL.ctx.createMediaElementSource(v);
-      PL.gain = PL.ctx.createGain();
-      PL.gain.gain.value = PL.boost;
-      src.connect(PL.gain);
-      PL.gain.connect(PL.ctx.destination);
-    } catch (e) { PL.gain = null; }
-    return PL.gain;
-  }
-  function plBoost(value) {
-    PL.boost = Math.max(1, Math.min(2, value));
-    var g = plGain();
-    try { if (PL.ctx && PL.ctx.state === 'suspended') PL.ctx.resume(); } catch (e) {}
-    if (g) { try { g.gain.value = PL.boost; } catch (e) {} }
-    var v = $('#pVideo');
-    try { v.volume = 1; } catch (e) {}
-    plGauge('Volume ' + Math.round(PL.boost * 100) + '%');
-    syncVideoUI();
-  }
-  function plLock() {
-    PL.locked = !PL.locked;
-    var pv = player(), stage = $('#pStage');
-    if (pv) pv.classList.toggle('p-locked', PL.locked);
-    if (stage) stage.classList.toggle('p-locked', PL.locked);
-    var un = $('#pUnlock');
-    if (un) un.classList.toggle('hidden', !PL.locked);
-    var lb = $('#pLock');
-    if (lb) lb.classList.toggle('on', PL.locked);
-    if (PL.locked) toast('Controls locked · L or click the badge to unlock');
-    else toast('Controls unlocked');
-  }
-  function plAB(which) {
-    var v = $('#pVideo');
-    if (!v) return;
-    if (which === 'a') {
-      PL.a = Number(v.currentTime) || 0;
-      PL.b = null;
-      toast('A marked at ' + fmtTime(PL.a));
-      return;
-    }
-    if (PL.a == null) { toast('Mark A first (A key)'); return; }
-    var t = Number(v.currentTime) || 0;
-    if (t <= PL.a) { PL.b = PL.a; PL.a = t; } else PL.b = t;
-    toast('A–B loop ' + fmtTime(PL.a) + ' – ' + fmtTime(PL.b));
-  }
-  function plClearAB() {
-    PL.a = null; PL.b = null;
-    toast('A–B loop cleared');
-  }
-  function plSleep(min) {
-    clearTimeout(PL.sleepT);
-    PL.sleepT = null; PL.sleepAt = 0;
-    if (!min) { toast('Sleep timer off'); return; }
-    PL.sleepAt = Date.now() + min * 60000;
-    PL.sleepT = setTimeout(function () {
-      PL.sleepAt = 0;
-      var v = $('#pVideo');
-      try { v.pause(); } catch (e) {}
-      toast('Sleep timer ended');
-    }, min * 60000);
-    toast('Sleep in ' + min + ' min');
-  }
-  function plShot() {
-    var v = $('#pVideo');
-    if (!v) return;
-    try {
-      var c = document.createElement('canvas');
-      c.width = v.videoWidth || 1280;
-      c.height = v.videoHeight || 720;
-      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
-      var url = c.toDataURL('image/png');
-      if (window.SB && window.SB.saveScreenshot) {
-        window.SB.saveScreenshot(url, 'SuperBox-' + Date.now() + '.png');
-      } else {
-        var a = document.createElement('a');
-        a.href = url;
-        a.download = 'SuperBox-' + Date.now() + '.png';
-        a.click();
-      }
-      toast('Screenshot saved');
-    } catch (e) {
-      toast('Screenshot blocked by this stream');
-    }
-  }
-  function plPip() {
-    var v = $('#pVideo');
-    try {
-      if (document.pictureInPictureElement) { document.exitPictureInPicture(); return; }
-      if (document.pictureInPictureEnabled && v.requestPictureInPicture) {
-        v.requestPictureInPicture();
-        return;
-      }
-    } catch (e) {}
-    toast('Picture-in-Picture is not available for this stream');
-  }
-  function plBg(on) {
-    PL.bg = !!on;
-    toast(on ? 'Background audio on · keeps playing when minimized' : 'Background audio off');
-  }
-  function plSubFile() {
-    var v = $('#pVideo');
-    var input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.vtt,.srt,text/vtt,text/plain';
-    input.onchange = function () {
-      var file = input.files && input.files[0];
-      if (!file) return;
-      var reader = new FileReader();
-      reader.onload = function () {
-        var text = String(reader.result || '');
-        if (!/^WEBVTT/i.test(text)) {
-          text = 'WEBVTT\n\n' + text
-            .replace(/\r/g, '')
-            .replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2')
-            .replace(/(\d{2}:\d{2}),(\d{3})/g, '00:$1.$2');
-        }
-        try {
-          if (PL.subUrl) URL.revokeObjectURL(PL.subUrl);
-          PL.subUrl = URL.createObjectURL(new Blob([text], { type: 'text/vtt' }));
-          var old = v.querySelector('track[data-sb-sub]');
-          if (old) old.remove();
-          var tr = document.createElement('track');
-          tr.kind = 'subtitles';
-          tr.label = file.name;
-          tr.srclang = 'und';
-          tr.src = PL.subUrl;
-          tr.setAttribute('data-sb-sub', '1');
-          tr.default = true;
-          v.appendChild(tr);
-          setTimeout(function () {
-            try { v.textTracks[v.textTracks.length - 1].mode = 'showing'; } catch (e) {}
-            syncVideoUI();
-          }, 120);
-          toast('Subtitle loaded: ' + file.name);
-        } catch (e) { toast('Could not load that subtitle'); }
-      };
-      reader.readAsText(file);
-    };
-    input.click();
-  }
-  function plKey(e) {
-    if (!player() || player().classList.contains('hidden')) return;
-    var v = $('#pVideo');
-    if (!v) return;
-    var tag = (e.target && e.target.tagName) || '';
-    if (/^(INPUT|TEXTAREA|SELECT)$/.test(tag)) return;
-    var frameOn = $('#pFrame') && !$('#pFrame').classList.contains('hidden');
-    if (frameOn && !/^(Escape|f|F|l|L)$/.test(e.key)) return;
-    var k = e.key;
-    if (PL.locked) {
-      if (k === 'l' || k === 'L' || k === 'Escape' || k === 'Enter' || k === ' ') {
-        e.preventDefault(); plLock();
-      }
-      return;
-    }
-    if (k === 'ArrowLeft' || k === 'ArrowRight') {
-      e.preventDefault();
-      var step = e.shiftKey ? 60 : 10;
-      try { v.currentTime = Math.max(0, Math.min(isFinite(v.duration) ? v.duration : 1e9, v.currentTime + (k === 'ArrowLeft' ? -step : step))); } catch (err) {}
-      plGauge((k === 'ArrowLeft' ? '−' : '+') + step + 's');
-      syncVideoUI();
-    } else if (k === 'ArrowUp' || k === 'ArrowDown') {
-      e.preventDefault();
-      plBoost(PL.boost + (k === 'ArrowUp' ? 0.1 : -0.1));
-    } else if (k === ' ' || k === 'Enter' || k === 'MediaPlayPause') {
-      e.preventDefault();
-      if (v.paused) { var pr = v.play(); if (pr && pr.catch) pr.catch(function () {}); }
-      else v.pause();
-    } else if (k === 'a' || k === 'A') {
-      plAB('a');
-    } else if (k === 'b' || k === 'B') {
-      plAB('b');
-    } else if (k === 'l' || k === 'L') {
-      plLock();
-    } else if (k === 'n' || k === 'N') {
-      PL.night = !PL.night; plLook(); toast(PL.night ? 'Night filter on' : 'Night filter off');
-    } else if (k === 's' || k === 'S') {
-      plShot();
-    } else if (k === 'p' || k === 'P') {
-      plPip();
-    } else if (k === 'f' || k === 'F') {
-      toggleFullscreen();
-    }
-  }
+  var ASPECTS = ['Fit', 'Fill', 'Crop', '16:9', '4:3', '100%'];
+  function plGauge(text) { var g = $('#pGauge'); if (!g) return; g.textContent = text; g.classList.add('show'); clearTimeout(g._t); g._t = setTimeout(function () { g.classList.remove('show'); }, 800); }
+  function plLook() { if (window.SBPlayit) window.SBPlayit.look(); }
+  function plAspect() { if (window.SBPlayit) window.SBPlayit.aspect(); }
+  function plBoost(v) { if (window.SBPlayit) { window.SBPlayit.boost(v, false); syncVideoUI(); } }
+  function plLock() { if (window.SBPlayit) window.SBPlayit.lock(); }
+  function plAB(which) { if (window.SBPlayit) window.SBPlayit.ab(which); }
+  function plClearAB() { if (window.SBPlayit) window.SBPlayit.clearAB(); }
+  function plSleep(min) { if (window.SBPlayit) window.SBPlayit.sleep(min); }
+  function plShot() { if (window.SBPlayit) window.SBPlayit.screenshot(); }
+  function plPip() { if (window.SBPlayit) window.SBPlayit.pip(); }
+  function plBg(on) { if (window.SBPlayit) window.SBPlayit.bg(on); }
+  function plSubFile() { if (window.SBPlayit) window.SBPlayit.subFile(); }
   function wirePlayerPro() {
-    var stage = $('#pStage');
-    if (!stage || stage.dataset.proWired) return;
-    stage.dataset.proWired = '1';
-    var v = $('#pVideo');
-    var asp = $('#pAspect'), lock = $('#pLock'), shot = $('#pShot'), pip = $('#pPip');
-    if (asp) asp.onclick = plAspect;
-    if (lock) lock.onclick = plLock;
-    if (shot) shot.onclick = plShot;
-    if (pip) pip.onclick = plPip;
-    var un = $('#pUnlock');
-    if (un) un.onclick = function (e) { e.stopPropagation(); plLock(); };
-    /* Pointer gestures over the picture: horizontal seek, right-side volume,
-       left-side brightness. A plain click still toggles play/pause. */
-    var G = { x: 0, y: 0, t: 0, mode: '', startT: 0, startBoost: 1, startBright: 1, seekTo: null, moved: false };
-    stage.addEventListener('pointerdown', function (e) {
-      if (PL.locked) return;
-      if (e.target.closest('.pcontrols')) return;
-      G.x = e.clientX; G.y = e.clientY; G.t = Date.now();
-      G.mode = ''; G.moved = false; G.seekTo = null;
-      G.startT = Number(v.currentTime) || 0;
-      G.startBoost = PL.boost;
-      G.startBright = PL.bright;
-    });
-    stage.addEventListener('pointermove', function (e) {
-      if (!G.t || PL.locked) return;
-      var dx = e.clientX - G.x, dy = e.clientY - G.y;
-      if (!G.mode && (Math.abs(dx) > 26 || Math.abs(dy) > 26)) {
-        G.moved = true;
-        G.mode = Math.abs(dx) > Math.abs(dy) ? 'seek' : (G.x > window.innerWidth / 2 ? 'vol' : 'bright');
-      }
-      if (G.mode === 'seek') {
-        var d = isFinite(v.duration) ? v.duration : 0;
-        var target = Math.max(0, Math.min(d > 0 ? d - 0.2 : 0, G.startT + dx / 6));
-        G.seekTo = target;
-        plGauge((dx > 0 ? '+' : '−') + fmtTime(Math.abs(target - G.startT)) + ' · ' + fmtTime(target));
-      } else if (G.mode === 'vol') {
-        plBoost(G.startBoost + dy / 220);
-      } else if (G.mode === 'bright') {
-        PL.bright = Math.max(0.35, Math.min(1.6, G.startBright - dy / 260));
-        plLook();
-        plGauge('Brightness ' + Math.round(PL.bright * 100) + '%');
-      }
-    });
-    var finish = function () {
-      if (G.mode === 'seek' && G.seekTo != null) {
-        try { v.currentTime = G.seekTo; } catch (e) {}
-        syncVideoUI();
-      }
-      G.t = 0; G.mode = ''; G.seekTo = null;
-      setTimeout(function () { G.moved = false; }, 80);
-    };
-    stage.addEventListener('pointerup', finish);
-    stage.addEventListener('pointercancel', finish);
-    v.addEventListener('timeupdate', function () {
-      if (PL.a == null || PL.b == null) return;
-      if (v.currentTime > PL.b + 0.05) {
-        try { v.currentTime = PL.a; } catch (e) {}
-      }
-    });
-    document.addEventListener('visibilitychange', function () {
-      if (!document.hidden || !PL.bg) return;
-      setTimeout(function () {
-        if (!player().classList.contains('hidden') && v.paused) {
-          var pr = v.play(); if (pr && pr.catch) pr.catch(function () {});
+    if (!window.SBPlayit) return;
+    window.SBPlayit.attach({
+      platform: 'desktop',
+      root: player(),
+      stage: $('#pStage'),
+      video: $('#pVideo'),
+      hudTop: document.querySelector('#playerView .pbar'),
+      hudBottom: $('#pControls'),
+      seekInput: $('#pSeek'),
+      toast: toast,
+      isOpen: function () { return !!(player() && !player().classList.contains('hidden')); },
+      onClose: closePlayer,
+      toggleFullscreen: toggleFullscreen,
+      syncUI: syncVideoUI,
+      getStreamInfo: function () {
+        var fmt = state.hls ? 'HLS' : (state.lastStream && state.lastStream.kind === 'hls' ? 'HLS' : 'MP4');
+        var q = state.mb && state.mb.quality ? mbQualityLabel(state.mb.quality) : (state.lastStream && state.lastStream.quality) || 'Auto';
+        return { format: q + ' \u00B7 ' + fmt };
+      },
+      getQualities: function () {
+        var out = [];
+        var sMb = state.mb;
+        if (sMb && sMb.play && sMb.play.qualities && sMb.play.qualities.length) {
+          var curQ = sMb.quality;
+          sMb.play.qualities.slice().sort(function (a, b) { return (Number(b.height) || 0) - (Number(a.height) || 0); }).forEach(function (q) {
+            out.push({ label: mbQualityLabel(q), active: !!(curQ && q.id === curQ.id), select: function () { mbSwitchQuality(q); } });
+          });
+          return out;
         }
-      }, 120);
+        var h = state.hls;
+        if (h && h.levels && h.levels.length) {
+          var man = h.autoLevelEnabled === false ? h.currentLevel : -1;
+          out.push({ label: 'Auto', active: man < 0, select: function () { h.currentLevel = -1; } });
+          h.levels.forEach(function (lv, i) {
+            out.push({ label: lv.height ? lv.height + 'p' : ('Level ' + (i + 1)), active: man === i, select: function () { h.currentLevel = i; } });
+          });
+        }
+        return out;
+      },
+      getAudioTracks: function () {
+        var out = [];
+        var sMb = state.mb;
+        if (sMb && sMb.play && sMb.play.audio && sMb.play.audio.length > 1) {
+          sMb.play.audio.forEach(function (a) {
+            out.push({ label: mbAudioLabel(a), active: !!(sMb.audio && String(sMb.audio.subjectId) === String(a.subjectId)), select: function () { mbSwitchAudio(a); } });
+          });
+          return out;
+        }
+        var h = state.hls;
+        if (h && h.audioTracks && h.audioTracks.length > 1) {
+          h.audioTracks.forEach(function (tr, i) {
+            out.push({ label: audioTrackLabel(tr) || ('Track ' + (i + 1)), active: Number(h.audioTrack || 0) === i, select: function () { state.audioPicked = true; h.audioTrack = i; syncVideoUI(); } });
+          });
+        }
+        return out;
+      }
     });
-    document.addEventListener('keydown', plKey);
   }
 
   function wireVideoControls() {
@@ -3851,13 +3643,8 @@
     };
     /* Click on the picture itself toggles play/pause. The control bar is a
        sibling overlay now, so its clicks never reach the video. */
-    if (!v.dataset.clickWired) {
+    if (!v.dataset.clickWired && !window.SBPlayit) {
       v.dataset.clickWired = '1';
-      /* The picture surface owns click (play/pause) and double-click
-         (fullscreen) - but ONLY the real picture area. Any click whose
-         coordinates fall inside the top bar or the bottom control strip is
-         never treated as a media click, so the click-to-pause hitbox can
-         never overlap (or steal) a control-bar press. */
       var overBars = function (ev) {
         var els = [$('#pControls'), document.querySelector('.pbar')];
         for (var i = 0; i < els.length; i++) {
@@ -4047,11 +3834,13 @@
       });
       document.addEventListener('keydown', function (e) { if (e.key === 'Escape') menu.classList.add('hidden'); });
     }
-    $('#pSet').onclick = function () {
-      if (!menu) return;
-      if (menu.classList.contains('hidden')) { buildMenu(); menu.classList.remove('hidden'); }
-      else menu.classList.add('hidden');
-    };
+    if (!window.SBPlayit) {
+      $('#pSet').onclick = function () {
+        if (!menu) return;
+        if (menu.classList.contains('hidden')) { buildMenu(); menu.classList.remove('hidden'); }
+        else menu.classList.add('hidden');
+      };
+    }
     /* The control bars swallow their own input events: a bar or button press
        can never bubble into the page as a media click-to-toggle (or any other
        delegated handler). The settings popover keeps its click-away close. */
@@ -4134,19 +3923,7 @@
   function closePlayer() {
     playEpoch++;
     stopVideo(); stopEmbed();
-    /* Player pro state is per-session: a new title starts clean. */
-    try {
-      PL.a = null; PL.b = null;
-      clearTimeout(PL.sleepT); PL.sleepT = null; PL.sleepAt = 0;
-      PL.aspect = 0; PL.night = false; PL.bright = 1;
-      PL.locked = false;
-      var pv = player(), st = $('#pStage');
-      if (pv) pv.classList.remove('p-locked');
-      if (st) st.classList.remove('p-locked');
-      var un = $('#pUnlock'); if (un) un.classList.add('hidden');
-      var lb = $('#pLock'); if (lb) lb.classList.remove('on');
-      plLook();
-    } catch (e) {}
+    if (window.SBPlayit) window.SBPlayit.onClose();
     try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
     $('#pVideo').classList.add('hidden');
     clearMsg();
@@ -5513,6 +5290,7 @@
     window.addEventListener('resize', updateNavIndicator);
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
+        if (window.SBPlayit && window.SBPlayit.handleBack && window.SBPlayit.handleBack()) return;
         if ($('#dlSettingsBackdrop')) { closeDlSettings(); return; }
         if ($('#ageGateModal') && !$('#ageGateModal').classList.contains('hidden')) { closeAgeGate(); return; }
         if ($('#dlDelModal') && !$('#dlDelModal').classList.contains('hidden')) { closeDlConfirm(); return; }
@@ -5528,6 +5306,7 @@
     wireSettings();
     startVpnGate();
     window.sbBack = function () {
+      if (window.SBPlayit && window.SBPlayit.handleBack && window.SBPlayit.handleBack()) return true;
       if ($('#dlSettingsBackdrop')) { closeDlSettings(); return true; }
       if ($('#ageGateModal') && !$('#ageGateModal').classList.contains('hidden')) { closeAgeGate(); return true; }
       if ($('#dlDelModal') && !$('#dlDelModal').classList.contains('hidden')) { closeDlConfirm(); return true; }
