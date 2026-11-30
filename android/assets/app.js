@@ -1183,7 +1183,7 @@
 
   function renderMe() {
     clearInterval(S.heroTimer);
-    var version = "1.4.3";
+    var version = "1.4.4";
     try { if (window.SBAndroid && window.SBAndroid.version) version = window.SBAndroid.version(); } catch (e) {}
     var curTheme = getTheme();
     var hideCont = isContinueHidden();
@@ -2940,7 +2940,7 @@
   }
 
   function openAboutSheet() {
-    var version = "1.4.3";
+    var version = "1.4.4";
     try { if (window.SBAndroid && window.SBAndroid.version) version = window.SBAndroid.version(); } catch (e) {}
     var html = '<div class="sheet-title">About SuperBox</div><div class="sheet-sub">Mobile ' + esc(version) + "</div>" +
       '<div style="padding:8px 20px 10px;color:#b6b6c1;font-size:12.5px;line-height:1.7;user-select:text">' +
@@ -4730,7 +4730,7 @@
     return map;
   }
   window.SB_UPDATER = {
-    currentVersion: "1.4.3",
+    currentVersion: "1.4.4",
     lastSums: {},
     check: async function (manual) {
       try {

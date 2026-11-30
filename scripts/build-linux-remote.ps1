@@ -144,7 +144,7 @@ if (-not $SkipBuild) {
     }
 
     Write-Host '== headless smoke boot (muted, 15s cap) =='
-    $smoke = 'cd ~/superbox-linux-build/dist && rm -rf squashfs-root && ./SuperBox-1.4.3-x86_64.AppImage --appimage-extract >/dev/null && timeout 15s xvfb-run -a -s "-screen 0 1920x1080x24" env SB_HEADLESS=1 ./squashfs-root/superbox --no-sandbox >/tmp/sb-smoke.log 2>&1; echo SMOKE_EXIT=$?; grep -aE "Boot start|UI finished loading|FATAL|Uncaught" /tmp/sb-smoke.log | head -20'
+    $smoke = 'cd ~/superbox-linux-build/dist && rm -rf squashfs-root && ./SuperBox-1.4.4-x86_64.AppImage --appimage-extract >/dev/null && timeout 15s xvfb-run -a -s "-screen 0 1920x1080x24" env SB_HEADLESS=1 ./squashfs-root/superbox --no-sandbox >/tmp/sb-smoke.log 2>&1; echo SMOKE_EXIT=$?; grep -aE "Boot start|UI finished loading|FATAL|Uncaught" /tmp/sb-smoke.log | head -20'
     $smokeOut = (& ssh.exe -o BatchMode=yes $RemoteHost $smoke) 2>&1
     $smokeOut | ForEach-Object { Write-Host "   $_" }
     $booted = ($smokeOut -join "`n") -match 'Boot start' -and ($smokeOut -join "`n") -match 'UI finished loading'
