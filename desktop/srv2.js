@@ -2771,7 +2771,21 @@ async function handle(req, res){
     try {
       if (path === '/api/dl/events') { dl().events(req, res); return; }
       if (path === '/api/dl' && req.method === 'GET') {
-        return sendJSON(res, 200, { ok: true, items: dl().list(), root: dl().ROOT });
+        return sendJSON(res, 200, { ok: true, items: dl().list(), root: dl().ROOT, config: dl().getConfig() });
+      }
+      if (path === '/api/dl/config' && req.method === 'GET') {
+        return sendJSON(res, 200, { ok: true, config: dl().getConfig() });
+      }
+      if (path === '/api/dl/config' && req.method === 'POST') {
+        const raw = await reqBody(req, 64 * 1024, 5000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        return sendJSON(res, 200, { ok: true, config: dl().setConfig(p) });
+      }
+      if (path === '/api/dl/pause-all' && req.method === 'POST') {
+        return sendJSON(res, 200, { ok: true, items: dl().pauseAll() });
+      }
+      if (path === '/api/dl/resume-all' && req.method === 'POST') {
+        return sendJSON(res, 200, { ok: true, items: dl().resumeAll() });
       }
       if (path === '/api/dl/start' && req.method === 'POST') {
         const raw = await reqBody(req, 256 * 1024, 8000);
@@ -2818,9 +2832,9 @@ async function handle(req, res){
     }
   }
 
-  /* Any media URL that enters the proxy is a sniffer hit. */
-  if (t && (/^\/(?:stream|raw|hls|hlsseg|dash|dashseg)$/.test(path))) {
-    try { dl().sniff(t, { ref: pRef, type: path.indexOf('hls') >= 0 ? 'application/vnd.apple.mpegurl' : (path.indexOf('dash') >= 0 ? 'application/dash+xml' : '') }); } catch (e) {}
+  /* Only enter full-video manifests / large container streams into sniffer (skip raw segment endpoints). */
+  if (t && (/^\/(?:stream|raw|hls|dash)$/.test(path))) {
+    try { dl().sniff(t, { ref: pRef, type: path === '/hls' ? 'application/vnd.apple.mpegurl' : (path === '/dash' ? 'application/dash+xml' : '') }); } catch (e) {}
   }
 
   if (path === '/ping'){ res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'}); return res.end(JSON.stringify({ ok: true, alt: ALT_OK ? ('127.0.0.2:' + LIVE_PORT) : '' })); }

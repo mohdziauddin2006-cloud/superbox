@@ -342,12 +342,15 @@ public class LocalServer {
                 handleTmdb(out, path, stripToken(query));
                 return;
             }
-            /* Soul-style sniffer: anything the player mounts through the media
-               routes becomes a downloadable row in the Downloads sheet. */
+            /* Soul-style sniffer: only full-video manifests / streams enter here;
+               raw segments are automatically filtered out by DownloadManager.sniff. */
             if ("/stream".equals(path) || "/raw".equals(path)
                     || "/hls".equals(path) || "/dash".equals(path)) {
                 String su = qs.get("url");
-                if (su != null && !su.isEmpty()) downloads.sniff(su, qs.get("title"), null);
+                if (su != null && !su.isEmpty()) {
+                    String sKind = "/hls".equals(path) ? "hls" : ("/dash".equals(path) ? "dash" : "");
+                    downloads.sniff(su, qs.get("title"), sKind);
+                }
             }
             if ("/stream".equals(path) || "/raw".equals(path)) {
                 handleStream(out, headers, qs.get("url"), qs.get("ref"));
@@ -514,8 +517,17 @@ public class LocalServer {
         try {
             if ("/api/dl".equals(path)) {
                 sendJson(out, 200, new JSONObject().put("ok", true)
-                        .put("items", downloads.list()).toString());
+                        .put("items", downloads.list())
+                        .put("config", downloads.getConfig()).toString());
                 return;
+            }
+            if ("/api/dl/config".equals(path)) {
+                String cl = headers.get("content-length");
+                if ((cl == null || "0".equals(cl.trim())) && headers.get("transfer-encoding") == null) {
+                    sendJson(out, 200, new JSONObject().put("ok", true)
+                            .put("config", downloads.getConfig()).toString());
+                    return;
+                }
             }
             if ("/api/sniff".equals(path)) {
                 sendJson(out, 200, new JSONObject().put("ok", true)
@@ -529,6 +541,21 @@ public class LocalServer {
                 try { p = new JSONObject(raw); } catch (Exception ignored) {}
             }
             String id = p.optString("id", "");
+            if ("/api/dl/config".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("config", downloads.setConfig(p)).toString());
+                return;
+            }
+            if ("/api/dl/pause-all".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("items", downloads.pauseAll()).toString());
+                return;
+            }
+            if ("/api/dl/resume-all".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("items", downloads.resumeAll()).toString());
+                return;
+            }
             if ("/api/dl/start".equals(path)) {
                 sendJson(out, 200, new JSONObject().put("ok", true)
                         .put("item", downloads.start(p)).toString());
@@ -554,9 +581,8 @@ public class LocalServer {
                 return;
             }
             if ("/api/sniff/add".equals(path)) {
-                downloads.sniff(p.optString("url", ""), p.optString("title", ""),
-                        p.optString("kind", ""));
-                sendJson(out, 200, new JSONObject().put("ok", true).toString());
+                JSONObject hit = downloads.sniff(p);
+                sendJson(out, 200, new JSONObject().put("ok", true).put("item", hit == null ? JSONObject.NULL : hit).toString());
                 return;
             }
             if ("/api/sniff/clear".equals(path)) {

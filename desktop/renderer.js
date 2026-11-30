@@ -5535,21 +5535,22 @@
     var meta = el('div', 'dl-meta');
     meta.appendChild(el('div', 'dl-name', item.title || 'Download'));
     var sub = el('div', 'dl-sub');
-    var status = item.status === 'done' ? 'Ready offline'
-      : item.status === 'downloading' ? (item.percent || 0).toFixed(0) + '% \u00B7 ' + (item.speed ? window.SB_UPDATER && window.SB_UPDATER.fmtBytes ? window.SB_UPDATER.fmtBytes(item.speed) + '/s' : Math.round(item.speed / 1024) + ' KB/s' : 'starting')
+    var isDone = item.status === 'completed' || item.status === 'done';
+    var status = isDone ? 'Completed \u00B7 Ready offline'
+      : item.status === 'downloading' ? (item.percent || 0).toFixed(0) + '% \u00B7 ' + (item.speed ? (window.SB_UPDATER && window.SB_UPDATER.fmtBytes ? window.SB_UPDATER.fmtBytes(item.speed) + '/s' : Math.round(item.speed / 1024) + ' KB/s') : 'Active')
       : item.status === 'paused' ? 'Paused \u00B7 ' + (item.percent || 0).toFixed(0) + '%'
       : item.status === 'error' ? (item.error || 'Failed')
       : item.status;
     sub.appendChild(el('b', '', status));
     if (item.kind === 'hls' && item.segments) sub.appendChild(el('span', '', item.segmentsDone + '/' + item.segments + ' segments'));
-    else if (item.totalHuman && item.status !== 'done') sub.appendChild(el('span', '', item.receivedHuman + ' / ' + item.totalHuman));
+    else if (item.totalHuman && !isDone) sub.appendChild(el('span', '', item.receivedHuman + ' / ' + item.totalHuman));
     meta.appendChild(sub);
     var bar = el('div', 'dl-bar');
-    var fill = el('i'); fill.style.width = Math.max(0, Math.min(100, item.percent || 0)) + '%';
+    var fill = el('i'); fill.style.width = (isDone ? 100 : Math.max(0, Math.min(100, item.percent || 0))) + '%';
     bar.appendChild(fill); meta.appendChild(bar);
     var acts = el('div', 'dl-actions');
-    if (item.status === 'done') {
-      var play = el('button', 'dl-act go', 'Play');
+    if (isDone) {
+      var play = el('button', 'dl-act go', 'Watch Offline');
       play.type = 'button';
       play.onclick = function () { playOffline(item); };
       acts.appendChild(play);

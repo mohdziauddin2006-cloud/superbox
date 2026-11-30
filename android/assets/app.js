@@ -4074,21 +4074,22 @@
     var meta = dlNode("div", "dl-meta");
     meta.appendChild(dlNode("div", "dl-name", item.title || "Download"));
     var sub = dlNode("div", "dl-sub");
-    var status = item.status === "done" ? "Ready offline"
-      : item.status === "downloading" ? Math.round(item.percent || 0) + "%" + (item.speed ? " · " + fmtSpeed(item.speed) + "/s" : "")
+    var isDone = item.status === "completed" || item.status === "done";
+    var status = isDone ? "Completed · Ready offline"
+      : item.status === "downloading" ? Math.round(item.percent || 0) + "%" + (item.speed ? " · " + fmtSpeed(item.speed) + "/s" : " · Active")
       : item.status === "paused" ? "Paused · " + Math.round(item.percent || 0) + "%"
       : item.status === "error" ? (item.error || "Failed")
       : item.status;
     sub.appendChild(dlNode("b", "", status));
     if (item.kind === "hls" && item.segments) {
       sub.appendChild(dlNode("span", "", item.segmentsDone + "/" + item.segments + " segments"));
-    } else if (item.totalHuman && item.status !== "done") {
+    } else if (item.totalHuman && !isDone) {
       sub.appendChild(dlNode("span", "", item.receivedHuman + " / " + item.totalHuman));
     }
     meta.appendChild(sub);
     var bar = dlNode("div", "dl-bar");
     var fill = dlNode("i");
-    fill.style.width = Math.max(0, Math.min(100, item.percent || 0)) + "%";
+    fill.style.width = (isDone ? 100 : Math.max(0, Math.min(100, item.percent || 0))) + "%";
     bar.appendChild(fill);
     meta.appendChild(bar);
     var acts = dlNode("div", "dl-actions");
@@ -4098,8 +4099,8 @@
       b.onclick = fn;
       acts.appendChild(b);
     }
-    if (item.status === "done") {
-      act("Play", "go", function () { playOffline(item); });
+    if (isDone) {
+      act("Watch Offline", "go", function () { playOffline(item); });
       act("Delete", "danger", function () { dlDelete(item); });
     } else if (item.status === "downloading" || item.status === "queued") {
       act("Pause", "", function () { dlAct("pause", item); });

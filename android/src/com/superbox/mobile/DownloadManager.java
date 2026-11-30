@@ -7,54 +7,58 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /**
- * Offline engine shared by the phone and TV builds.
- *
- * <p>MP4/direct files are split into fixed byte ranges and fetched over
- * several sockets; the last range is raced across the Shield tunnel and the
- * direct host connection first (non-faststart files keep their index there).
- * HLS playlists are expanded into segments, AES-128 keys are fetched once and
- * every segment is decrypted on write, so the saved copy needs no network and
- * no key. Completed ranges and segments are persisted in meta.json, which is
- * what makes pause/resume survive a process restart.</p>
- *
- * <p>LocalServer exposes this over /api/dl and serves the saved files from
- * /offline/&lt;id&gt;/... with real byte-range responses.</p>
+ * Plexo-style segmented parallel download engine + strict full-video sniffer
+ * shared across Android Phone and Android TV.
  */
 public class DownloadManager {
     private static final String TAG = "SuperBoxDl";
-    private static final int CHUNK = 4 * 1024 * 1024;
-    private static final int PARALLEL = 5;
-    private static final int SEG_PARALLEL = 4;
-    private static final String UA =
-            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+    private static final int DEFAULT_CHUNK = 2 * 1024 * 1024;
+    private static final int LARGE_CHUNK = 4 * 1024 * 1024;
+    private static final long LARGE_THRESHOLD = 100L * 1024 * 1024;
+    private static final long MIN_SNIFF_BYTES = 2L * 1024 * 1024;
+    private static final long MIN_PARALLEL_BYTES = 4L * 1024 * 1024;
+    private static final int TAIL_RACE_THRESHOLD = 4;
 
     public interface Net {
         HttpURLConnection open(String url, String referer, String range, boolean direct) throws IOException;
@@ -65,6 +69,7 @@ public class DownloadManager {
         public String title = "";
         public String url = "";
         public String kind = "mp4";
+        public String type = "";
         public String status = "queued";
         public long total = 0;
         public long received = 0;
@@ -75,13 +80,31 @@ public class DownloadManager {
         public int segmentsDone = 0;
         public boolean[] chunks;
         public boolean[] doneSegs;
+        public boolean ranges = false;
         public String ref = "";
         public String page = "";
+        public String poster = "";
+        public String localPoster = "";
+        public String quality = "Auto";
+        public final List<String> qualities = new ArrayList<>();
+        public String variant = "";
         public int duration = 0;
         public boolean live = false;
+        public boolean adult = false;
+        public int maxConnections = 0;
+        public int activeWorkers = 0;
+        public int maxWorkers = 0;
         public long speed = 0;
+        public long eta = 0;
+        public int season = -1;
+        public int episode = -1;
+        public String seriesTitle = "";
+        public final List<String> interfaces = new ArrayList<>();
+
         transient long lastSampleAt = 0;
         transient long lastSampleBytes = 0;
+        transient long lastPersistAt = 0;
+        transient volatile long gen = 0;
         transient volatile boolean paused = false;
         transient volatile boolean cancelled = false;
         transient final List<HttpURLConnection> conns =
@@ -97,26 +120,152 @@ public class DownloadManager {
         }
     }
 
+    private static class ProbeResult {
+        String url;
+        String kind = "file";
+        String type = "";
+        long total = 0;
+        boolean ranges = false;
+        String headText = "";
+    }
+
+    private static class MasterPlaylistInfo {
+        final List<VariantInfo> variants = new ArrayList<>();
+        final List<AudioRendition> audios = new ArrayList<>();
+    }
+
+    private static class VariantInfo {
+        long bw;
+        String label;
+        String resolution;
+        String audioGroup;
+        String url;
+    }
+
+    private static class AudioRendition {
+        String group;
+        boolean isDefault;
+        String url;
+    }
+
+    private static class ParsedPlaylist {
+        final List<SegmentJob> segs = new ArrayList<>();
+        final List<String> durs = new ArrayList<>();
+        String mapUri = null;
+        int duration = 0;
+        boolean endList = false;
+    }
+
+    private static class SegmentJob {
+        int jobIdx;
+        int seq;
+        String url;
+        String keyUri;
+        String keyIv;
+        File outFile;
+    }
+
     private final Context context;
     private final Net net;
     private final File root;
     private final File indexFile;
+    private final File configFile;
     private final Map<String, Item> items = new HashMap<>();
     private final List<JSONObject> sniffed = new ArrayList<>();
-    private final ExecutorService workers = Executors.newFixedThreadPool(PARALLEL + 2);
+    private final ExecutorService workers = Executors.newCachedThreadPool();
     private final Object lock = new Object();
+
+    private volatile int configMaxConnections = 10;
+    private volatile boolean configSlowMode = false;
+    private volatile long lastIfaceProbeAt = 0;
+    private final List<String> cachedInterfaces = Collections.synchronizedList(new ArrayList<String>());
 
     public DownloadManager(Context context, Net net) {
         this.context = context.getApplicationContext();
         this.net = net;
         this.root = new File(this.context.getFilesDir(), "downloads");
         this.indexFile = new File(root, "index.json");
+        this.configFile = new File(root, "config.json");
         //noinspection ResultOfMethodCallIgnored
         root.mkdirs();
+        loadConfig();
         load();
     }
 
-    // ---------------------------------------------------------------- index
+    // --------------------------------------------------------- config & index
+
+    private void loadConfig() {
+        try {
+            if (!configFile.exists()) return;
+            JSONObject j = new JSONObject(readFile(configFile));
+            configSlowMode = j.optBoolean("slowMode", false);
+            configMaxConnections = clampInt(j.optInt("maxConnections", 10), 2, 12);
+        } catch (Exception ignored) {}
+    }
+
+    public JSONObject getConfig() {
+        refreshInterfaces(false);
+        JSONObject j = new JSONObject();
+        try {
+            j.put("slowMode", configSlowMode);
+            j.put("maxConnections", configMaxConnections);
+            JSONArray ifa = new JSONArray();
+            synchronized (cachedInterfaces) {
+                for (String s : cachedInterfaces) ifa.put(s);
+            }
+            j.put("interfaces", ifa);
+        } catch (Exception ignored) {}
+        return j;
+    }
+
+    public JSONObject setConfig(JSONObject patch) {
+        if (patch != null) {
+            if (patch.has("slowMode")) configSlowMode = patch.optBoolean("slowMode", configSlowMode);
+            if (patch.has("maxConnections")) {
+                configMaxConnections = clampInt(patch.optInt("maxConnections", configMaxConnections), 2, 12);
+            }
+            try {
+                JSONObject j = new JSONObject();
+                j.put("slowMode", configSlowMode);
+                j.put("maxConnections", configMaxConnections);
+                writeFile(configFile, j.toString().getBytes(StandardCharsets.UTF_8));
+            } catch (Exception ignored) {}
+        }
+        return getConfig();
+    }
+
+    private void refreshInterfaces(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - lastIfaceProbeAt < 60000L && !cachedInterfaces.isEmpty()) return;
+        lastIfaceProbeAt = now;
+        List<String> found = new ArrayList<>();
+        try {
+            Enumeration<NetworkInterface> nis = NetworkInterface.getNetworkInterfaces();
+            while (nis != null && nis.hasMoreElements()) {
+                NetworkInterface ni = nis.nextElement();
+                String name = ni.getName() == null ? "" : ni.getName();
+                if (!ni.isUp() || ni.isLoopback() || ni.isVirtual()) continue;
+                String low = name.toLowerCase(Locale.US);
+                if (low.contains("tun") || low.contains("wg") || low.contains("dummy")
+                        || low.contains("docker") || low.contains("veth") || low.contains("rmnet_r")) continue;
+                Enumeration<InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && !addr.isLinkLocalAddress()) {
+                        String ip = addr.getHostAddress();
+                        if (ip != null && !ip.startsWith("192.168.50.")) {
+                            found.add(name + " (" + ip + ")");
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        if (found.isEmpty()) found.add("default");
+        synchronized (cachedInterfaces) {
+            cachedInterfaces.clear();
+            cachedInterfaces.addAll(found);
+        }
+    }
 
     private void load() {
         synchronized (lock) {
@@ -131,8 +280,9 @@ public class DownloadManager {
                     if (o == null) continue;
                     Item it = fromJson(o);
                     if (it.id.isEmpty()) continue;
+                    if ("done".equals(it.status)) it.status = "completed";
                     if ("downloading".equals(it.status) || "queued".equals(it.status)) {
-                        it.status = it.received > 0 ? "paused" : "error";
+                        it.status = (it.received > 0 || it.segmentsDone > 0) ? "paused" : "error";
                         if ("error".equals(it.status)) it.error = "Interrupted before any bytes were saved";
                     }
                     items.put(it.id, it);
@@ -149,6 +299,7 @@ public class DownloadManager {
         it.title = o.optString("title", "Download");
         it.url = o.optString("url", "");
         it.kind = o.optString("kind", "mp4");
+        it.type = o.optString("type", "");
         it.status = o.optString("status", "paused");
         it.total = o.optLong("total", 0);
         it.received = o.optLong("received", 0);
@@ -157,10 +308,27 @@ public class DownloadManager {
         it.error = o.optString("error", "");
         it.segments = o.optInt("segments", 0);
         it.segmentsDone = o.optInt("segmentsDone", 0);
+        it.ranges = o.optBoolean("ranges", false);
         it.ref = o.optString("ref", "");
         it.page = o.optString("page", "");
+        it.poster = o.optString("poster", "");
+        it.localPoster = o.optString("localPoster", "");
+        it.quality = o.optString("quality", "Auto");
+        it.variant = o.optString("variant", "");
         it.duration = o.optInt("duration", 0);
         it.live = o.optBoolean("live", false);
+        it.adult = o.optBoolean("adult", false);
+        it.maxConnections = o.optInt("maxConnections", 0);
+        it.season = o.optInt("season", -1);
+        it.episode = o.optInt("episode", -1);
+        it.seriesTitle = o.optString("seriesTitle", "");
+        JSONArray qs = o.optJSONArray("qualities");
+        if (qs != null) {
+            for (int i = 0; i < qs.length(); i++) {
+                String qv = qs.optString(i, "");
+                if (!qv.isEmpty()) it.qualities.add(qv);
+            }
+        }
         JSONArray ch = o.optJSONArray("chunks");
         if (ch != null) {
             it.chunks = new boolean[ch.length()];
@@ -177,11 +345,23 @@ public class DownloadManager {
     private JSONObject toJson(Item it) {
         JSONObject o = new JSONObject();
         try {
+            boolean isDone = "completed".equals(it.status) || "done".equals(it.status);
+            String pubStatus = isDone ? "completed" : it.status;
+            double pct;
+            if (isDone) pct = 100.0;
+            else if ("hls".equals(it.kind) && it.segments > 0) {
+                pct = Math.min(99.9, Math.round(it.segmentsDone * 1000.0 / it.segments) / 10.0);
+            } else if (it.total > 0) {
+                pct = Math.min(99.9, Math.round(it.received * 1000.0 / it.total) / 10.0);
+            } else {
+                pct = 0.0;
+            }
             o.put("id", it.id);
             o.put("title", it.title);
             o.put("url", it.url);
             o.put("kind", it.kind);
-            o.put("status", it.status);
+            o.put("type", it.type);
+            o.put("status", pubStatus);
             o.put("total", it.total);
             o.put("received", it.received);
             o.put("createdAt", it.createdAt);
@@ -189,18 +369,40 @@ public class DownloadManager {
             o.put("error", it.error);
             o.put("segments", it.segments);
             o.put("segmentsDone", it.segmentsDone);
+            o.put("ranges", it.ranges);
             o.put("ref", it.ref);
             o.put("page", it.page);
+            o.put("poster", it.poster);
+            o.put("localPoster", it.localPoster);
+            o.put("posterUrl", !it.localPoster.isEmpty() ? it.localPoster : it.poster);
+            o.put("quality", it.quality);
+            o.put("variant", it.variant);
             o.put("duration", it.duration);
             o.put("live", it.live);
-            o.put("percent", it.total > 0 ? Math.min(100, Math.round(it.received * 1000.0 / it.total) / 10.0)
-                    : ("done".equals(it.status) ? 100 : 0));
+            o.put("adult", it.adult);
+            o.put("activeWorkers", it.activeWorkers);
+            o.put("maxWorkers", it.maxWorkers);
             o.put("speed", it.speed);
-            o.put("totalHuman", human(it.total));
+            o.put("eta", it.eta);
+            o.put("percent", pct);
+            o.put("totalHuman", human(it.total > 0 ? it.total : (isDone ? it.received : 0)));
             o.put("receivedHuman", human(it.received));
-            o.put("playUrl", "done".equals(it.status)
-                    ? "/offline/" + it.id + "/" + ("hls".equals(it.kind) ? "playlist.m3u8" : "media" + extFor(it))
+            if (it.season >= 0) o.put("season", it.season);
+            if (it.episode >= 0) o.put("episode", it.episode);
+            if (!it.seriesTitle.isEmpty()) o.put("seriesTitle", it.seriesTitle);
+            o.put("playUrl", isDone
+                    ? "/offline/" + it.id + "/" + ("hls".equals(it.kind) ? "index.m3u8" : "media" + extFor(it))
                     : "");
+            if (!it.qualities.isEmpty()) {
+                JSONArray qa = new JSONArray();
+                for (String q : it.qualities) qa.put(q);
+                o.put("qualities", qa);
+            }
+            if (!it.interfaces.isEmpty()) {
+                JSONArray ia = new JSONArray();
+                for (String s : it.interfaces) ia.put(s);
+                o.put("interfaces", ia);
+            }
             if (it.chunks != null) {
                 JSONArray a = new JSONArray();
                 for (boolean b : it.chunks) a.put(b);
@@ -215,8 +417,11 @@ public class DownloadManager {
         return o;
     }
 
-    private void persist() {
+    private void persist(boolean force) {
         synchronized (lock) {
+            long now = System.currentTimeMillis();
+            if (!force && now - lastGlobalPersistAt < 900L) return;
+            lastGlobalPersistAt = now;
             try {
                 JSONArray arr = new JSONArray();
                 List<Item> list = new ArrayList<>(items.values());
@@ -227,7 +432,7 @@ public class DownloadManager {
                 });
                 for (Item it : list) arr.put(toJson(it));
                 JSONObject j = new JSONObject();
-                j.put("version", 1);
+                j.put("version", 2);
                 j.put("items", arr);
                 File tmp = new File(root, "index.tmp");
                 try (FileOutputStream fo = new FileOutputStream(tmp)) {
@@ -242,6 +447,8 @@ public class DownloadManager {
         }
     }
 
+    private volatile long lastGlobalPersistAt = 0;
+
     public JSONArray list() {
         synchronized (lock) {
             List<Item> list = new ArrayList<>(items.values());
@@ -255,11 +462,23 @@ public class DownloadManager {
             for (Item it : list) {
                 if ("downloading".equals(it.status)) {
                     if (it.lastSampleAt > 0 && now > it.lastSampleAt) {
-                        it.speed = Math.max(0, (it.received - it.lastSampleBytes) * 1000L / (now - it.lastSampleAt));
+                        long sp = Math.max(0, (it.received - it.lastSampleBytes) * 1000L / (now - it.lastSampleAt));
+                        it.speed = sp;
+                        if (sp > 1 && "hls".equals(it.kind) && it.segments > 0 && it.segmentsDone > 0) {
+                            long rem = Math.max(0, it.segments - it.segmentsDone);
+                            long avgSeg = Math.max(1, it.received / Math.max(1, it.segmentsDone));
+                            it.eta = (rem * avgSeg) / sp;
+                        } else if (sp > 1 && it.total > 0) {
+                            it.eta = Math.max(0, (it.total - it.received) / sp);
+                        }
                     }
                     it.lastSampleAt = now;
                     it.lastSampleBytes = it.received;
-                } else it.speed = 0;
+                } else {
+                    it.speed = 0;
+                    it.eta = 0;
+                    it.activeWorkers = 0;
+                }
                 arr.put(toJson(it));
             }
             return arr;
@@ -275,34 +494,112 @@ public class DownloadManager {
 
     // ---------------------------------------------------------------- sniff
 
+    public static boolean isSegmentUrl(String url, String type, long size) {
+        String u = url == null ? "" : url;
+        String t = type == null ? "" : type.toLowerCase(Locale.US);
+        String pathOnly = u.split("[?#]")[0];
+        if (pathOnly.matches("(?i).*\\.(?:m3u8|mpd)$") || t.contains("mpegurl") || t.contains("dash+xml")) {
+            return false;
+        }
+        String low = pathOnly.toLowerCase(Locale.US);
+        if (low.matches(".*/(?:seg|segment|chunk|frag|fragment)[-_./]?\\d+(?:\\.[a-z0-9]+)?$")
+                || low.matches(".*/init(?:[-_.]?\\d+)?\\.(?:mp4|m4s|cmf[va]?)$")
+                || low.matches(".*\\.(?:m4s|m4f|cmfv|cmfa|f4s|vtt|srt)$")) {
+            return true;
+        }
+        if (low.endsWith(".ts") && size > 0 && size < 15L * 1024 * 1024) return true;
+        if ((t.contains("video/iso.segment") || t.contains("video/mp2t"))
+                && (size == 0 || size < 15L * 1024 * 1024)) {
+            return true;
+        }
+        if (size > 0 && size < MIN_SNIFF_BYTES) return true;
+        return false;
+    }
+
+    private static String canonicalUrl(String url) {
+        try {
+            URL u = new URL(url.trim());
+            String s = u.toString();
+            int hash = s.indexOf('#');
+            return hash >= 0 ? s.substring(0, hash) : s;
+        } catch (Exception e) {
+            int hash = url.indexOf('#');
+            return hash >= 0 ? url.substring(0, hash) : url;
+        }
+    }
+
     public void sniff(String url, String title, String kind) {
-        if (url == null || !(url.startsWith("http://") || url.startsWith("https://"))) return;
-        if (url.contains("127.0.0.1") || url.contains("localhost")) return;
-        String k = kind == null || kind.isEmpty() ? guessKind(url, "") : kind;
-        if ("file".equals(k)) return;
+        JSONObject p = new JSONObject();
+        try {
+            p.put("url", url == null ? "" : url);
+            if (title != null) p.put("title", title);
+            if (kind != null) p.put("kind", kind);
+        } catch (Exception ignored) {}
+        sniff(p);
+    }
+
+    public JSONObject sniff(JSONObject p) {
+        if (p == null) return null;
+        String url = p.optString("url", "").trim();
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
+        boolean allowLocal = p.optBoolean("allowLocal", false);
+        if (!allowLocal && (url.contains("127.0.0.1") || url.contains("localhost") || url.contains("[::1]"))) {
+            return null;
+        }
+        String type = p.optString("type", "");
+        long size = p.optLong("size", 0);
+        boolean force = p.optBoolean("force", false);
+        if (!force && isSegmentUrl(url, type, size)) return null;
+
+        String k = p.optString("kind", "");
+        if (k.isEmpty() || "file".equals(k)) k = guessKind(url, type, p.optString("headText", ""));
+        if ("file".equals(k) && !force) return null;
+        if ("mp4".equals(k) && !force && size > 0 && size < MIN_SNIFF_BYTES) return null;
+
+        String key = canonicalUrl(url);
+        String title = p.optString("title", "");
+        String poster = p.optString("poster", "");
+        String quality = p.optString("quality", "");
         synchronized (lock) {
             for (JSONObject o : sniffed) {
-                if (url.equals(o.optString("url"))) {
+                if (key.equals(canonicalUrl(o.optString("url")))) {
                     try {
-                        if (title != null && !title.isEmpty()) o.put("title", title);
+                        if (!title.isEmpty()) o.put("title", safeName(title));
+                        if (!poster.isEmpty()) o.put("poster", poster);
+                        if (!quality.isEmpty()) o.put("quality", quality);
+                        if (size > 0) {
+                            o.put("size", size);
+                            o.put("sizeHuman", human(size));
+                        }
+                        if (p.has("qualities")) o.put("qualities", p.optJSONArray("qualities"));
                         o.put("lastSeen", System.currentTimeMillis());
                     } catch (Exception ignored) {}
-                    return;
+                    return o;
                 }
             }
             try {
                 JSONObject o = new JSONObject();
                 o.put("id", UUID.randomUUID().toString().replace("-", "").substring(0, 16));
-                o.put("url", url);
-                o.put("title", title == null || title.isEmpty() ? "Detected stream" : title);
+                o.put("url", key);
+                o.put("title", title.isEmpty() ? "Detected stream" : safeName(title));
                 o.put("kind", k);
-                o.put("type", "");
-                o.put("size", 0);
+                o.put("type", type);
+                o.put("size", size);
+                o.put("sizeHuman", size > 0 ? human(size) : "");
+                o.put("poster", poster);
+                o.put("quality", quality.isEmpty() ? "Auto" : quality);
+                if (p.has("qualities")) o.put("qualities", p.optJSONArray("qualities"));
+                o.put("ref", p.optString("ref", ""));
+                o.put("page", p.optString("page", ""));
+                o.put("adult", p.optBoolean("adult", false));
                 o.put("ts", System.currentTimeMillis());
                 o.put("lastSeen", System.currentTimeMillis());
                 sniffed.add(0, o);
                 while (sniffed.size() > 60) sniffed.remove(sniffed.size() - 1);
-            } catch (Exception ignored) {}
+                return o;
+            } catch (Exception ignored) {
+                return null;
+            }
         }
     }
 
@@ -325,27 +622,55 @@ public class DownloadManager {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             throw new IllegalArgumentException("A http(s) stream URL is required");
         }
-        String kind = p.optString("kind", "");
-        if (kind.isEmpty()) kind = guessKind(url, "");
-        if ("dash".equals(kind)) throw new IllegalArgumentException("DASH downloads are not supported yet");
+        String canonical = canonicalUrl(url);
         synchronized (lock) {
             for (Item it : items.values()) {
-                if (it.url.equals(url) && !"error".equals(it.status) && !"done".equals(it.status)) {
+                if (canonical.equals(canonicalUrl(it.url))
+                        && !"error".equals(it.status) && !"cancelled".equals(it.status)
+                        && !"completed".equals(it.status) && !"done".equals(it.status)) {
                     return toJson(it);
                 }
             }
+        }
+
+        // Probe headers + first 512 bytes BEFORE classifying/queueing!
+        String explicitKind = p.optString("kind", "").toLowerCase(Locale.US);
+        ProbeResult pr = inspectStream(url, p.optString("ref", ""), explicitKind);
+        String resolvedKind = !"file".equals(pr.kind) ? pr.kind : (!explicitKind.isEmpty() ? explicitKind : guessKind(url, "", ""));
+        if ("dash".equals(resolvedKind)) {
+            throw new IllegalArgumentException("DASH downloads are not supported yet");
+        }
+
+        synchronized (lock) {
             Item it = new Item();
             it.id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
             it.title = safeName(p.optString("title", "SuperBox download"));
-            it.url = url;
-            it.kind = "hls".equals(kind) ? "hls" : ("audio".equals(kind) ? "audio" : "mp4");
-            it.total = p.optLong("size", 0);
+            it.url = (pr.url != null && !pr.url.isEmpty()) ? pr.url : url;
+            it.kind = "hls".equals(resolvedKind) ? "hls" : ("audio".equals(resolvedKind) ? "audio" : "mp4");
+            it.type = pr.type;
+            it.ranges = pr.ranges;
+            it.total = "hls".equals(it.kind) ? 0 : (pr.total > 0 ? pr.total : p.optLong("size", 0));
             it.ref = p.optString("ref", "");
             it.page = p.optString("page", "");
+            it.poster = p.optString("poster", "");
+            it.quality = p.optString("quality", "Auto");
+            it.adult = p.optBoolean("adult", false);
+            it.maxConnections = p.optInt("maxConnections", 0);
+            it.season = p.optInt("season", -1);
+            it.episode = p.optInt("episode", -1);
+            it.seriesTitle = p.optString("seriesTitle", "");
+            JSONArray qa = p.optJSONArray("qualities");
+            if (qa != null) {
+                for (int i = 0; i < qa.length(); i++) {
+                    String qv = qa.optString(i, "");
+                    if (!qv.isEmpty()) it.qualities.add(qv);
+                }
+            }
+            it.status = "queued";
             it.createdAt = System.currentTimeMillis();
             it.updatedAt = it.createdAt;
             items.put(it.id, it);
-            persist();
+            persist(true);
             final Item task = it;
             workers.submit(new Runnable() {
                 @Override public void run() { DownloadManager.this.run(task); }
@@ -358,12 +683,15 @@ public class DownloadManager {
         Item it = find(id);
         if (it == null) return null;
         it.paused = true;
+        it.gen++;
+        it.activeWorkers = 0;
         it.abortAll();
         synchronized (lock) {
             if ("downloading".equals(it.status) || "queued".equals(it.status)) it.status = "paused";
             it.speed = 0;
+            it.eta = 0;
             it.updatedAt = System.currentTimeMillis();
-            persist();
+            persist(true);
             return toJson(it);
         }
     }
@@ -371,16 +699,48 @@ public class DownloadManager {
     public JSONObject resume(String id) {
         Item it = find(id);
         if (it == null) return null;
-        if ("done".equals(it.status) || "downloading".equals(it.status)) return toJson(it);
+        if ("completed".equals(it.status) || "done".equals(it.status) || "downloading".equals(it.status)) {
+            return toJson(it);
+        }
         it.paused = false;
         it.cancelled = false;
         it.error = "";
         it.status = "queued";
-        synchronized (lock) { persist(); }
+        synchronized (lock) { persist(true); }
         workers.submit(new Runnable() {
             @Override public void run() { DownloadManager.this.run(it); }
         });
         return toJson(it);
+    }
+
+    public JSONArray pauseAll() {
+        JSONArray out = new JSONArray();
+        List<String> ids = new ArrayList<>();
+        synchronized (lock) {
+            for (Item it : items.values()) {
+                if ("downloading".equals(it.status) || "queued".equals(it.status)) ids.add(it.id);
+            }
+        }
+        for (String id : ids) {
+            JSONObject r = pause(id);
+            if (r != null) out.put(r);
+        }
+        return out;
+    }
+
+    public JSONArray resumeAll() {
+        JSONArray out = new JSONArray();
+        List<String> ids = new ArrayList<>();
+        synchronized (lock) {
+            for (Item it : items.values()) {
+                if ("paused".equals(it.status) || "error".equals(it.status)) ids.add(it.id);
+            }
+        }
+        for (String id : ids) {
+            JSONObject r = resume(id);
+            if (r != null) out.put(r);
+        }
+        return out;
     }
 
     public JSONObject cancel(String id) {
@@ -388,12 +748,15 @@ public class DownloadManager {
         if (it == null) return null;
         it.paused = true;
         it.cancelled = true;
+        it.gen++;
+        it.activeWorkers = 0;
         it.abortAll();
         synchronized (lock) {
             it.status = "cancelled";
             it.speed = 0;
+            it.eta = 0;
             it.updatedAt = System.currentTimeMillis();
-            persist();
+            persist(true);
             return toJson(it);
         }
     }
@@ -403,11 +766,12 @@ public class DownloadManager {
         if (it == null) return false;
         it.paused = true;
         it.cancelled = true;
+        it.gen++;
         it.abortAll();
         synchronized (lock) {
             items.remove(it.id);
             deleteTree(new File(root, it.id));
-            persist();
+            persist(true);
         }
         return true;
     }
@@ -419,181 +783,371 @@ public class DownloadManager {
     // ---------------------------------------------------------------- run
 
     private void run(Item it) {
+        final long myGen = ++it.gen;
         try {
+            refreshInterfaces(false);
+            synchronized (cachedInterfaces) {
+                it.interfaces.clear();
+                it.interfaces.addAll(cachedInterfaces);
+            }
             setStatus(it, "downloading");
-            if ("hls".equals(it.kind)) downloadHls(it);
-            else downloadDirect(it);
-            if (it.cancelled) return;
+            cachePoster(it);
+            if ("hls".equals(it.kind)) {
+                downloadHls(it, myGen);
+            } else {
+                if (it.total <= 0) {
+                    ProbeResult pr = inspectStream(it.url, it.ref, it.kind);
+                    if ("hls".equals(pr.kind)) {
+                        it.kind = "hls";
+                        downloadHls(it, myGen);
+                    } else {
+                        it.total = pr.total;
+                        it.ranges = pr.ranges;
+                        it.type = pr.type;
+                        downloadDirect(it, myGen);
+                    }
+                } else {
+                    downloadDirect(it, myGen);
+                }
+            }
+            if (it.gen != myGen || it.cancelled || it.paused) return;
+            cachePoster(it);
             synchronized (lock) {
-                it.status = "done";
+                it.status = "completed";
                 it.speed = 0;
+                it.eta = 0;
+                it.activeWorkers = 0;
+                if (it.total <= 0 && it.received > 0) it.total = it.received;
+                else if (it.total > 0) it.received = Math.max(it.received, it.total);
                 it.updatedAt = System.currentTimeMillis();
-                it.received = it.total > 0 ? it.total : it.received;
-                persist();
+                persist(true);
             }
         } catch (Exception e) {
+            if (it.gen != myGen) return;
             if (it.paused || it.cancelled) {
                 setStatus(it, it.cancelled ? "cancelled" : "paused");
                 return;
             }
+            String msg = String.valueOf(e.getMessage());
             synchronized (lock) {
                 it.status = "error";
-                it.error = String.valueOf(e.getMessage()).substring(0, Math.min(280, String.valueOf(e.getMessage()).length()));
+                it.error = msg.substring(0, Math.min(280, msg.length()));
                 it.speed = 0;
+                it.eta = 0;
+                it.activeWorkers = 0;
                 it.updatedAt = System.currentTimeMillis();
-                persist();
+                persist(true);
             }
-            Log.w(TAG, "download " + it.id + " failed: " + e.getMessage());
+            Log.w(TAG, "download " + it.id + " failed: " + msg);
         }
     }
 
     private void setStatus(Item it, String status) {
         synchronized (lock) {
             it.status = status;
+            it.activeWorkers = 0;
+            it.speed = 0;
             it.updatedAt = System.currentTimeMillis();
-            persist();
+            persist(true);
         }
     }
 
-    private void downloadDirect(Item it) throws Exception {
-        File dir = new File(root, it.id);
-        //noinspection ResultOfMethodCallIgnored
-        dir.mkdirs();
-        File out = new File(dir, "media" + extFor(it));
-        if (it.total <= 0) probe(it);
-        if (it.total <= 0) throw new IOException("The server did not report a file size");
-        int count = (int) ((it.total + CHUNK - 1) / CHUNK);
-        if (it.chunks == null || it.chunks.length != count) {
-            it.chunks = new boolean[count];
-            it.received = 0;
-        }
-        try (RandomAccessFile raf = new RandomAccessFile(out, "rw")) {
-            if (it.chunks.length == 0) throw new IOException("empty file");
-            // Tail first, raced across both exits.
-            int tail = count - 1;
-            if (!it.chunks[tail]) {
-                byte[] buf = raceChunk(it, tail);
-                raf.seek((long) tail * CHUNK);
-                raf.write(buf);
-                it.chunks[tail] = true;
-                it.received += buf.length;
-                persist();
+    private void cachePoster(Item it) {
+        if (it.poster == null || it.poster.isEmpty() || !it.localPoster.isEmpty()) return;
+        if (!it.poster.startsWith("http://") && !it.poster.startsWith("https://")) return;
+        try {
+            byte[] b = fetchBytes(it, it.poster, true, 8 * 1024 * 1024);
+            if (b.length > 256) {
+                String low = it.poster.toLowerCase(Locale.US);
+                String ext = low.contains(".png") ? ".png" : (low.contains(".webp") ? ".webp" : ".jpg");
+                writeFile(new File(new File(root, it.id), "poster" + ext), b);
+                it.localPoster = "/offline/" + it.id + "/poster" + ext;
             }
-            AtomicInteger cursor = new AtomicInteger(0);
-            AtomicInteger active = new AtomicInteger(0);
-            AtomicBoolean failed = new AtomicBoolean(false);
-            final Exception[] failure = new Exception[1];
-            Object done = new Object();
-            final Runnable[] nextRef = new Runnable[1];
-            Runnable next = new Runnable() {
-                @Override public void run() {
-                    if (failed.get() || it.paused) {
-                        synchronized (done) { done.notifyAll(); }
-                        return;
-                    }
-                    while (active.get() < PARALLEL && cursor.get() < count) {
-                        final int idx = cursor.getAndIncrement();
-                        if (it.chunks[idx]) continue;
-                        active.incrementAndGet();
-                        workers.submit(new Runnable() {
-                            @Override public void run() {
-                                try {
-                                    byte[] buf = fetchChunk(it, idx, idx % 2 == 0);
-                                    if (it.paused) throw new IOException("paused");
-                                    synchronized (raf) {
-                                        raf.seek((long) idx * CHUNK);
-                                        raf.write(buf);
-                                    }
-                                    it.chunks[idx] = true;
-                                    it.received += buf.length;
-                                    persist();
-                                } catch (Exception e) {
-                                    if (!it.paused && !failed.getAndSet(true)) failure[0] = e;
-                                } finally {
-                                    active.decrementAndGet();
-                                    synchronized (done) { done.notifyAll(); }
-                                    nextRef[0].run();
-                                }
-                            }
-                        });
-                    }
-                    if (cursor.get() >= count && active.get() == 0) {
-                        synchronized (done) { done.notifyAll(); }
-                    }
-                }
-            };
-            nextRef[0] = next;
-            synchronized (done) {
-                next.run();
-                while (active.get() > 0 || cursor.get() < count) {
-                    if (failed.get() || it.paused) break;
-                    done.wait(500);
-                }
-            }
-            if (it.paused) throw new IOException("paused");
-            if (failed.get() && failure[0] != null) throw failure[0];
-        }
+        } catch (Exception ignored) {}
     }
 
-    private void probe(Item it) throws IOException {
+    private int targetConcurrency(Item it, int minW, int maxW) {
+        if (configSlowMode) return Math.min(3, maxW);
+        int pref = it.maxConnections > 0 ? it.maxConnections : configMaxConnections;
+        return clampInt(pref, minW, maxW);
+    }
+
+    private ProbeResult inspectStream(String url, String ref, String hint) {
+        ProbeResult res = new ProbeResult();
+        res.url = url;
         for (int lane = 0; lane < 2; lane++) {
             HttpURLConnection c = null;
             try {
-                c = net.open(it.url, it.ref, "bytes=0-1", lane == 1);
+                c = net.open(url, ref, "bytes=0-511", lane == 1);
                 c.setRequestProperty("Accept", "*/*");
                 int code = c.getResponseCode();
+                if (c.getURL() != null) res.url = c.getURL().toString();
+                String ct = c.getHeaderField("Content-Type");
+                if (ct != null) res.type = ct;
+                String ar = c.getHeaderField("Accept-Ranges");
                 String cr = c.getHeaderField("Content-Range");
                 if (cr != null) {
                     int slash = cr.lastIndexOf('/');
-                    if (slash >= 0) it.total = parseLong(cr.substring(slash + 1), 0);
+                    if (slash >= 0) res.total = parseLong(cr.substring(slash + 1), 0);
+                    res.ranges = true;
                 }
-                if (it.total <= 0) {
+                if (ar != null && ar.toLowerCase(Locale.US).contains("bytes")) res.ranges = true;
+                if (code == 206) res.ranges = true;
+                if (res.total <= 0) {
                     long cl = parseLong(c.getHeaderField("Content-Length"), 0);
-                    if (cl > 2) it.total = cl;
+                    if (cl > 0) res.total = cl;
                 }
-                if (code >= 200 && code < 400 && it.total > 0) return;
+                InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                if (is != null) {
+                    byte[] head = readStreamPrefix(c, is, 512);
+                    if (head.length > 0) {
+                        res.headText = new String(head, StandardCharsets.UTF_8);
+                        if (res.total <= 0 && code == 200 && head.length < 512) res.total = head.length;
+                    }
+                }
+                if (code >= 200 && code < 400) break;
             } catch (Exception ignored) {
             } finally {
                 if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
             }
         }
+        res.kind = guessKind(res.url, res.type, res.headText);
+        if ("file".equals(res.kind) && hint != null && !hint.isEmpty() && !"file".equals(hint)) {
+            res.kind = hint;
+        }
+        return res;
     }
 
-    private byte[] raceChunk(Item it, int index) throws Exception {
-        final byte[][] got = new byte[1][];
-        final Exception[] err = new Exception[1];
-        Thread a = new Thread(new Runnable() {
-            @Override public void run() {
-                try { got[0] = fetchChunk(it, index, false); } catch (Exception e) { err[0] = e; }
+    // ---------------------------------------------------------- MP4 / Direct
+
+    private void downloadSingleStream(Item it, File out, final long gen) throws Exception {
+        HttpURLConnection c = net.open(it.url, it.ref, null, false);
+        it.conns.add(c);
+        it.maxWorkers = 1;
+        it.activeWorkers = 1;
+        try {
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+            long cl = parseLong(c.getHeaderField("Content-Length"), 0);
+            if (cl > 0 && it.total <= 0) it.total = cl;
+            it.received = 0;
+            try (InputStream raw = c.getInputStream();
+                 InputStream in = wrapEncoding(c, raw);
+                 FileOutputStream fo = new FileOutputStream(out)) {
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = in.read(buf)) >= 0) {
+                    if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
+                    fo.write(buf, 0, n);
+                    it.received += n;
+                    persist(false);
+                }
+                fo.getFD().sync();
             }
-        });
-        Thread b = new Thread(new Runnable() {
-            @Override public void run() {
-                try {
-                    byte[] v = fetchChunk(it, index, true);
-                    synchronized (got) { if (got[0] == null) got[0] = v; }
-                } catch (Exception ignored) {}
-            }
-        });
-        a.start(); b.start();
-        a.join(60000); b.join(60000);
-        if (got[0] == null) throw err[0] != null ? err[0] : new IOException("tail chunk failed");
-        return got[0];
+            if (it.total <= 0 || it.total < it.received) it.total = it.received;
+        } finally {
+            it.activeWorkers = 0;
+            it.conns.remove(c);
+            try { c.disconnect(); } catch (Exception ignored) {}
+        }
     }
 
-    private byte[] fetchChunk(Item it, int index, boolean direct) throws Exception {
-        long start = (long) index * CHUNK;
-        long end = Math.min(it.total - 1, start + CHUNK - 1);
+    private void downloadDirect(Item it, final long gen) throws Exception {
+        File dir = new File(root, it.id);
+        //noinspection ResultOfMethodCallIgnored
+        dir.mkdirs();
+        final File out = new File(dir, "media" + extFor(it));
+        if (it.total <= 0) {
+            ProbeResult pr = inspectStream(it.url, it.ref, it.kind);
+            it.total = pr.total;
+            it.ranges = pr.ranges;
+        }
+        if (it.total <= 0 || !it.ranges || it.total < MIN_PARALLEL_BYTES) {
+            downloadSingleStream(it, out, gen);
+            return;
+        }
+
+        final int chunkSize = it.total >= LARGE_THRESHOLD ? LARGE_CHUNK : DEFAULT_CHUNK;
+        final int count = (int) ((it.total + chunkSize - 1) / chunkSize);
+        if (it.chunks == null || it.chunks.length != count) {
+            it.chunks = new boolean[count];
+            it.received = 0;
+        } else {
+            long doneBytes = 0;
+            for (int i = 0; i < count; i++) {
+                if (it.chunks[i]) {
+                    long s = (long) i * chunkSize;
+                    doneBytes += Math.min(it.total - s, chunkSize);
+                }
+            }
+            it.received = doneBytes;
+        }
+
+        final ConcurrentLinkedQueue<Integer> pending = new ConcurrentLinkedQueue<>();
+        for (int i = 0; i < count; i++) if (!it.chunks[i]) pending.add(i);
+        if (pending.isEmpty()) return;
+
+        final RandomAccessFile raf = new RandomAccessFile(out, "rw");
+        boolean fallbackSingle = false;
+        try {
+            try { raf.setLength(it.total); } catch (Exception ignored) {}
+
+            final int maxWorkers = clampInt(targetConcurrency(it, 6, 12), 1, count);
+            it.maxWorkers = maxWorkers;
+            final AtomicInteger curMax = new AtomicInteger(maxWorkers);
+            final AtomicInteger consecOk = new AtomicInteger(0);
+            final ConcurrentHashMap<Integer, Map<Integer, HttpURLConnection>> inFlight = new ConcurrentHashMap<>();
+            final Set<Integer> commits = Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
+            final AtomicBoolean failed = new AtomicBoolean(false);
+            final AtomicBoolean fallBackToSingle = new AtomicBoolean(false);
+            final Exception[] firstErr = new Exception[1];
+            final AtomicInteger activeWorkers = new AtomicInteger(0);
+
+            int poolSize = Math.min(maxWorkers, count);
+            List<Future<?>> futures = new ArrayList<>();
+            for (int w = 0; w < poolSize; w++) {
+                final int wid = w;
+                futures.add(workers.submit(new Runnable() {
+                    @Override public void run() {
+                        long backoff = 200L;
+                        while (!failed.get() && !fallBackToSingle.get() && !it.paused && !it.cancelled && it.gen == gen) {
+                            Integer idxObj = pending.poll();
+                            boolean isRace = false;
+                            if (idxObj == null) {
+                                // Tail-chunk racing
+                                List<Integer> stragglers = new ArrayList<>();
+                                for (Map.Entry<Integer, Map<Integer, HttpURLConnection>> en : inFlight.entrySet()) {
+                                    int k = en.getKey();
+                                    if (!commits.contains(k) && !it.chunks[k] && en.getValue().size() < 2) {
+                                        stragglers.add(k);
+                                    }
+                                }
+                                if (!stragglers.isEmpty() && stragglers.size() <= TAIL_RACE_THRESHOLD) {
+                                    idxObj = stragglers.get(wid % stragglers.size());
+                                    isRace = true;
+                                }
+                            }
+                            if (idxObj == null) break;
+                            final int idx = idxObj;
+                            if (it.chunks[idx] || commits.contains(idx)) continue;
+
+                            if (wid >= curMax.get() && !isRace) {
+                                pending.add(idx);
+                                try { Thread.sleep(250); } catch (InterruptedException ignored) { break; }
+                                continue;
+                            }
+
+                            Map<Integer, HttpURLConnection> raceMap = inFlight.get(idx);
+                            if (raceMap == null) {
+                                Map<Integer, HttpURLConnection> fresh = new ConcurrentHashMap<>();
+                                raceMap = inFlight.putIfAbsent(idx, fresh);
+                                if (raceMap == null) raceMap = fresh;
+                            }
+                            activeWorkers.incrementAndGet();
+                            it.activeWorkers = activeWorkers.get();
+
+                            boolean ok = false;
+                            Exception lastEx = null;
+                            for (int attempt = 0; attempt < 3; attempt++) {
+                                if (failed.get() || fallBackToSingle.get() || it.paused || it.cancelled || it.gen != gen || commits.contains(idx)) {
+                                    break;
+                                }
+                                boolean direct = ((idx + wid + attempt) % 2) == 0;
+                                try {
+                                    byte[] buf = fetchChunk(it, idx, chunkSize, direct, wid, raceMap);
+                                    if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
+                                    if (commits.add(idx)) {
+                                        synchronized (raf) {
+                                            raf.seek((long) idx * chunkSize);
+                                            raf.write(buf);
+                                        }
+                                        synchronized (lock) {
+                                            if (!it.chunks[idx]) {
+                                                it.chunks[idx] = true;
+                                                it.received += buf.length;
+                                            }
+                                        }
+                                        for (Map.Entry<Integer, HttpURLConnection> rEn : raceMap.entrySet()) {
+                                            if (rEn.getKey() != wid) {
+                                                try { rEn.getValue().disconnect(); } catch (Exception ignored) {}
+                                            }
+                                        }
+                                        if (consecOk.incrementAndGet() >= 4 && curMax.get() < maxWorkers) {
+                                            curMax.incrementAndGet();
+                                        }
+                                        persist(false);
+                                    }
+                                    ok = true;
+                                    backoff = 200L;
+                                    break;
+                                } catch (Exception e) {
+                                    lastEx = e;
+                                    if (commits.contains(idx)) { ok = true; break; }
+                                    if ("SERVER_IGNORED_RANGE".equals(e.getMessage())) {
+                                        fallBackToSingle.set(true);
+                                        break;
+                                    }
+                                    String m = String.valueOf(e.getMessage());
+                                    if (m.contains("HTTP 429") || m.contains("HTTP 503")) {
+                                        curMax.set(Math.max(2, curMax.get() / 2));
+                                        consecOk.set(0);
+                                    }
+                                    try { Thread.sleep(Math.min(4000L, backoff)); } catch (InterruptedException ignored) { break; }
+                                    backoff *= 2;
+                                }
+                            }
+
+                            raceMap.remove(wid);
+                            if (raceMap.isEmpty()) inFlight.remove(idx);
+                            it.activeWorkers = Math.max(0, activeWorkers.decrementAndGet());
+
+                            if (!ok && !fallBackToSingle.get() && !commits.contains(idx) && !isRace
+                                    && !it.paused && !it.cancelled && it.gen == gen) {
+                                if (!failed.getAndSet(true)) firstErr[0] = lastEx;
+                                break;
+                            }
+                        }
+                    }
+                }));
+            }
+
+            for (Future<?> f : futures) {
+                try { f.get(); } catch (Exception ignored) {}
+            }
+            if (fallBackToSingle.get()) fallbackSingle = true;
+            else if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
+            else if (failed.get() && firstErr[0] != null) throw firstErr[0];
+        } finally {
+            it.activeWorkers = 0;
+            try { raf.close(); } catch (Exception ignored) {}
+            persist(true);
+        }
+
+        if (fallbackSingle) {
+            downloadSingleStream(it, out, gen);
+        }
+    }
+
+    private byte[] fetchChunk(Item it, int index, int chunkSize, boolean direct,
+                              int wid, Map<Integer, HttpURLConnection> raceMap) throws Exception {
+        long start = (long) index * chunkSize;
+        long end = Math.min(it.total - 1, start + chunkSize - 1);
         int want = (int) (end - start + 1);
         HttpURLConnection c = net.open(it.url, it.ref, "bytes=" + start + "-" + end, direct);
         it.conns.add(c);
+        raceMap.put(wid, c);
         try {
             int code = c.getResponseCode();
+            if (code == 200 && it.total > want) {
+                throw new IOException("SERVER_IGNORED_RANGE");
+            }
             if (code != 200 && code != 206) throw new IOException("HTTP " + code);
-            try (InputStream in = new BufferedInputStream(c.getInputStream(), 65536)) {
+            try (InputStream raw = new BufferedInputStream(c.getInputStream(), 65536);
+                 InputStream in = wrapEncoding(c, raw)) {
                 byte[] buf = new byte[want];
                 int off = 0;
                 while (off < want) {
+                    if (it.paused || it.cancelled) throw new IOException("paused");
                     int n = in.read(buf, off, want - off);
                     if (n < 0) break;
                     off += n;
@@ -602,6 +1156,7 @@ public class DownloadManager {
                 return buf;
             }
         } finally {
+            raceMap.remove(wid);
             it.conns.remove(c);
             try { c.disconnect(); } catch (Exception ignored) {}
         }
@@ -609,53 +1164,73 @@ public class DownloadManager {
 
     // ---------------------------------------------------------------- hls
 
-    private void downloadHls(Item it) throws Exception {
-        File dir = new File(root, it.id);
-        File segDir = new File(dir, "segments");
-        //noinspection ResultOfMethodCallIgnored
-        segDir.mkdirs();
-        String playlistUrl = it.url;
-        String body = fetchText(it, playlistUrl, false);
-        if (!body.contains("#EXTM3U")) throw new IOException("Not an HLS playlist");
-
-        if (body.contains("#EXT-X-STREAM-INF")) {
-            String best = null;
-            long bestBw = -1;
-            String[] lines = body.split("\\r?\\n");
-            for (int i = 0; i < lines.length; i++) {
-                if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue;
-                long bw = parseLong(attr(lines[i], "BANDWIDTH"), 0);
-                int j = i + 1;
-                while (j < lines.length && (lines[j].trim().isEmpty() || lines[j].startsWith("#"))) j++;
-                if (j >= lines.length) continue;
-                if (bw > bestBw) { bestBw = bw; best = resolve(playlistUrl, lines[j].trim()); }
+    private static MasterPlaylistInfo parseMasterPlaylist(String body, String masterUrl) {
+        MasterPlaylistInfo info = new MasterPlaylistInfo();
+        String[] lines = body.split("\\r?\\n");
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].trim();
+            if (line.startsWith("#EXT-X-MEDIA")) {
+                String type = attr(line, "TYPE");
+                String uri = attr(line, "URI");
+                if ("AUDIO".equalsIgnoreCase(type) && !uri.isEmpty()) {
+                    AudioRendition ar = new AudioRendition();
+                    ar.group = attr(line, "GROUP-ID");
+                    ar.isDefault = "YES".equalsIgnoreCase(attr(line, "DEFAULT"))
+                            || "YES".equalsIgnoreCase(attr(line, "AUTOSELECT"));
+                    ar.url = resolve(masterUrl, uri);
+                    info.audios.add(ar);
+                }
+                continue;
             }
-            if (best != null) {
-                playlistUrl = best;
-                body = fetchText(it, playlistUrl, false);
+            if (!line.startsWith("#EXT-X-STREAM-INF")) continue;
+            long bw = parseLong(attr(line, "BANDWIDTH"), parseLong(attr(line, "AVERAGE-BANDWIDTH"), 0));
+            String res = attr(line, "RESOLUTION");
+            String label = "Auto";
+            if (!res.isEmpty() && res.contains("x")) {
+                label = res.substring(res.indexOf('x') + 1) + "p";
+            } else if (bw > 0) {
+                label = (bw / 1000) + "k";
             }
+            int j = i + 1;
+            while (j < lines.length && (lines[j].trim().isEmpty() || lines[j].trim().startsWith("#"))) j++;
+            if (j >= lines.length) continue;
+            VariantInfo vi = new VariantInfo();
+            vi.bw = bw;
+            vi.label = label;
+            vi.resolution = res;
+            vi.audioGroup = attr(line, "AUDIO");
+            vi.url = resolve(masterUrl, lines[j].trim());
+            info.variants.add(vi);
         }
+        Collections.sort(info.variants, new java.util.Comparator<VariantInfo>() {
+            @Override public int compare(VariantInfo a, VariantInfo b) {
+                return Long.compare(b.bw, a.bw);
+            }
+        });
+        return info;
+    }
 
-        List<String> segUrls = new ArrayList<>();
-        List<String> durs = new ArrayList<>();
-        List<String[]> keys = new ArrayList<>();
+    private static ParsedPlaylist parseMediaPlaylist(String body, String base) {
+        ParsedPlaylist p = new ParsedPlaylist();
         String keyUri = null, keyIv = null;
-        String mapUri = null;
         int seq = 0;
-        int duration = 0;
-        boolean endList = false;
         String[] lines = body.split("\\r?\\n");
         for (String raw : lines) {
             String line = raw.trim();
             if (line.isEmpty()) continue;
+            if (line.startsWith("#EXT-X-MEDIA-SEQUENCE")) {
+                int colon = line.indexOf(':');
+                if (colon > 0) seq = (int) parseLong(line.substring(colon + 1), seq);
+                continue;
+            }
             if (line.startsWith("#EXT-X-KEY")) {
                 String method = attr(line, "METHOD");
-                keyUri = "NONE".equalsIgnoreCase(method) ? null : resolve(playlistUrl, attr(line, "URI"));
+                keyUri = "NONE".equalsIgnoreCase(method) ? null : resolve(base, attr(line, "URI"));
                 keyIv = attr(line, "IV");
                 continue;
             }
             if (line.startsWith("#EXT-X-MAP")) {
-                mapUri = resolve(playlistUrl, attr(line, "URI"));
+                p.mapUri = resolve(base, attr(line, "URI"));
                 continue;
             }
             if (line.startsWith("#EXTINF")) {
@@ -663,113 +1238,298 @@ public class DownloadManager {
                     int c = line.indexOf(':');
                     int comma = line.indexOf(',', c);
                     double d = Double.parseDouble(line.substring(c + 1, comma > 0 ? comma : line.length()));
-                    duration += (int) Math.round(d);
-                    durs.add(line);
-                } catch (Exception ignored) { durs.add("#EXTINF:4,"); }
+                    p.duration += (int) Math.round(d);
+                    p.durs.add(line);
+                } catch (Exception ignored) { p.durs.add("#EXTINF:4,"); }
                 continue;
             }
-            if (line.startsWith("#EXT-X-ENDLIST")) { endList = true; continue; }
+            if (line.startsWith("#EXT-X-ENDLIST")) { p.endList = true; continue; }
             if (line.startsWith("#")) continue;
-            segUrls.add(resolve(playlistUrl, line));
-            keys.add(keyUri == null ? null : new String[]{keyUri, keyIv});
-            seq++;
+            SegmentJob j = new SegmentJob();
+            j.seq = seq++;
+            j.url = resolve(base, line);
+            j.keyUri = keyUri;
+            j.keyIv = keyIv;
+            p.segs.add(j);
         }
-        if (segUrls.isEmpty()) throw new IOException("The playlist has no segments");
-        it.segments = segUrls.size();
-        it.duration = duration;
-        it.live = !endList;
-        if (it.doneSegs == null || it.doneSegs.length != segUrls.size()) {
-            it.doneSegs = new boolean[segUrls.size()];
+        return p;
+    }
+
+    private void downloadHls(Item it, final long gen) throws Exception {
+        File dir = new File(root, it.id);
+        File segDir = new File(dir, "segments");
+        //noinspection ResultOfMethodCallIgnored
+        segDir.mkdirs();
+
+        String playlistUrl = it.url;
+        String body = trimBom(fetchText(it, playlistUrl, false));
+        if (!body.contains("#EXTM3U")) throw new IOException("Not an HLS playlist");
+
+        String audioPlaylistUrl = "";
+        if (body.contains("#EXT-X-STREAM-INF")) {
+            MasterPlaylistInfo master = parseMasterPlaylist(body, playlistUrl);
+            if (!master.variants.isEmpty()) {
+                it.qualities.clear();
+                for (VariantInfo v : master.variants) {
+                    if (!it.qualities.contains(v.label)) it.qualities.add(v.label);
+                }
+                VariantInfo chosen = master.variants.get(0);
+                if (it.quality != null && !it.quality.isEmpty() && !"Auto".equalsIgnoreCase(it.quality)) {
+                    for (VariantInfo v : master.variants) {
+                        if (it.quality.equalsIgnoreCase(v.label)) { chosen = v; break; }
+                    }
+                }
+                playlistUrl = chosen.url;
+                it.quality = chosen.label;
+                it.variant = chosen.resolution;
+                if (chosen.audioGroup != null && !chosen.audioGroup.isEmpty()) {
+                    for (AudioRendition ar : master.audios) {
+                        if (chosen.audioGroup.equals(ar.group)) {
+                            audioPlaylistUrl = ar.url;
+                            if (ar.isDefault) break;
+                        }
+                    }
+                }
+                body = trimBom(fetchText(it, playlistUrl, false));
+            }
+        }
+
+        ParsedPlaylist videoPl = parseMediaPlaylist(body, playlistUrl);
+        if (videoPl.segs.isEmpty()) throw new IOException("The playlist has no segments");
+
+        ParsedPlaylist audioPl = null;
+        if (!audioPlaylistUrl.isEmpty()) {
+            try {
+                String aBody = trimBom(fetchText(it, audioPlaylistUrl, false));
+                ParsedPlaylist ap = parseMediaPlaylist(aBody, audioPlaylistUrl);
+                if (!ap.segs.isEmpty()) audioPl = ap;
+            } catch (Exception ignored) {}
+        }
+
+        final String vExt = videoPl.mapUri != null ? ".m4s" : ".ts";
+        final String aExt = audioPl != null && audioPl.mapUri != null ? ".m4s" : ".ts";
+        final List<SegmentJob> jobs = new ArrayList<>();
+        for (int i = 0; i < videoPl.segs.size(); i++) {
+            SegmentJob j = videoPl.segs.get(i);
+            j.jobIdx = jobs.size();
+            j.outFile = new File(segDir, segName(i, vExt));
+            jobs.add(j);
+        }
+        if (audioPl != null) {
+            File aSegDir = new File(new File(dir, "audio"), "segments");
+            //noinspection ResultOfMethodCallIgnored
+            aSegDir.mkdirs();
+            for (int i = 0; i < audioPl.segs.size(); i++) {
+                SegmentJob j = audioPl.segs.get(i);
+                j.jobIdx = jobs.size();
+                j.outFile = new File(aSegDir, segName(i, aExt));
+                jobs.add(j);
+            }
+        }
+
+        final int totalJobs = jobs.size();
+        it.segments = totalJobs;
+        it.duration = videoPl.duration;
+        it.live = !videoPl.endList;
+        if (it.doneSegs == null || it.doneSegs.length != totalJobs) {
+            it.doneSegs = new boolean[totalJobs];
             it.segmentsDone = 0;
             it.received = 0;
+        } else {
+            int doneCount = 0;
+            for (int i = 0; i < totalJobs; i++) {
+                if (it.doneSegs[i] && jobs.get(i).outFile.exists()) doneCount++;
+                else it.doneSegs[i] = false;
+            }
+            it.segmentsDone = doneCount;
         }
-        persist();
+        persist(true);
 
-        boolean fmp4 = mapUri != null;
-        String segExt = fmp4 ? ".m4s" : ".ts";
-        if (mapUri != null && !new File(dir, "init.mp4").exists()) {
-            byte[] init = fetchBytes(it, mapUri, false, 20 * 1024 * 1024);
+        if (videoPl.mapUri != null && !new File(dir, "init.mp4").exists()) {
+            byte[] init = fetchBytes(it, videoPl.mapUri, false, 20 * 1024 * 1024);
             writeFile(new File(dir, "init.mp4"), init);
             it.received += init.length;
         }
-
-        final Map<String, byte[]> keyCache = new HashMap<>();
-        for (String[] k : keys) {
-            if (k == null || keyCache.containsKey(k[0])) continue;
-            keyCache.put(k[0], fetchBytes(it, k[0], false, 4096));
+        if (audioPl != null && audioPl.mapUri != null && !new File(new File(dir, "audio"), "init.mp4").exists()) {
+            byte[] init = fetchBytes(it, audioPl.mapUri, false, 20 * 1024 * 1024);
+            writeFile(new File(new File(dir, "audio"), "init.mp4"), init);
+            it.received += init.length;
         }
 
-        AtomicInteger cursor = new AtomicInteger(0);
-        AtomicInteger active = new AtomicInteger(0);
-        AtomicBoolean failed = new AtomicBoolean(false);
-        final Exception[] failure = new Exception[1];
-        Object done = new Object();
-        final String fPlaylist = playlistUrl;
-        final String fExt = segExt;
-        final Runnable[] nextRef = new Runnable[1];
-        Runnable next = new Runnable() {
-            @Override public void run() {
-                if (failed.get() || it.paused) {
-                    synchronized (done) { done.notifyAll(); }
-                    return;
-                }
-                while (active.get() < SEG_PARALLEL && cursor.get() < segUrls.size()) {
-                    final int idx = cursor.getAndIncrement();
-                    if (it.doneSegs[idx]) continue;
-                    active.incrementAndGet();
-                    workers.submit(new Runnable() {
-                        @Override public void run() {
-                            try {
-                                String[] k = keys.get(idx);
-                                byte[] buf = fetchBytes(it, segUrls.get(idx), idx % 2 == 0, 64 * 1024 * 1024);
-                                if (k != null && keyCache.get(k[0]) != null) {
-                                    buf = decrypt(buf, keyCache.get(k[0]), k[1], idx);
+        final ConcurrentHashMap<String, byte[]> keyCache = new ConcurrentHashMap<>();
+        for (SegmentJob j : jobs) {
+            if (j.keyUri != null && !keyCache.containsKey(j.keyUri)) {
+                keyCache.put(j.keyUri, fetchBytes(it, j.keyUri, false, 4096));
+            }
+        }
+
+        final ConcurrentLinkedQueue<SegmentJob> pending = new ConcurrentLinkedQueue<>();
+        for (SegmentJob j : jobs) if (!it.doneSegs[j.jobIdx]) pending.add(j);
+
+        if (!pending.isEmpty()) {
+            final int maxWorkers = clampInt(targetConcurrency(it, 6, 12), 1, totalJobs);
+            it.maxWorkers = maxWorkers;
+            final AtomicInteger curMax = new AtomicInteger(maxWorkers);
+            final AtomicInteger consecOk = new AtomicInteger(0);
+            final ConcurrentHashMap<Integer, Map<Integer, HttpURLConnection>> inFlight = new ConcurrentHashMap<>();
+            final Set<Integer> commits = Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
+            final AtomicBoolean failed = new AtomicBoolean(false);
+            final Exception[] firstErr = new Exception[1];
+            final AtomicInteger activeWorkers = new AtomicInteger(0);
+
+            int poolSize = Math.min(maxWorkers, totalJobs);
+            List<Future<?>> futures = new ArrayList<>();
+            for (int w = 0; w < poolSize; w++) {
+                final int wid = w;
+                futures.add(workers.submit(new Runnable() {
+                    @Override public void run() {
+                        long backoff = 200L;
+                        while (!failed.get() && !it.paused && !it.cancelled && it.gen == gen) {
+                            SegmentJob job = pending.poll();
+                            boolean isRace = false;
+                            if (job == null) {
+                                List<SegmentJob> stragglers = new ArrayList<>();
+                                for (Map.Entry<Integer, Map<Integer, HttpURLConnection>> en : inFlight.entrySet()) {
+                                    if (!commits.contains(en.getKey()) && en.getValue().size() < 2) {
+                                        stragglers.add(jobs.get(en.getKey()));
+                                    }
                                 }
-                                writeFile(new File(segDir, segName(idx, fExt)), buf);
-                                it.doneSegs[idx] = true;
-                                it.received += buf.length;
-                                synchronized (lock) { it.segmentsDone++; }
-                                persist();
-                            } catch (Exception e) {
-                                if (!it.paused && !failed.getAndSet(true)) failure[0] = e;
-                            } finally {
-                                active.decrementAndGet();
-                                synchronized (done) { done.notifyAll(); }
-                                nextRef[0].run();
+                                if (!stragglers.isEmpty() && stragglers.size() <= TAIL_RACE_THRESHOLD) {
+                                    job = stragglers.get(wid % stragglers.size());
+                                    isRace = true;
+                                }
+                            }
+                            if (job == null) break;
+                            final int jIdx = job.jobIdx;
+                            if (it.doneSegs[jIdx] || commits.contains(jIdx)) continue;
+
+                            if (wid >= curMax.get() && !isRace) {
+                                pending.add(job);
+                                try { Thread.sleep(250); } catch (InterruptedException ignored) { break; }
+                                continue;
+                            }
+
+                            Map<Integer, HttpURLConnection> raceMap = inFlight.get(jIdx);
+                            if (raceMap == null) {
+                                Map<Integer, HttpURLConnection> fresh = new ConcurrentHashMap<>();
+                                raceMap = inFlight.putIfAbsent(jIdx, fresh);
+                                if (raceMap == null) raceMap = fresh;
+                            }
+                            activeWorkers.incrementAndGet();
+                            it.activeWorkers = activeWorkers.get();
+
+                            boolean ok = false;
+                            Exception lastEx = null;
+                            for (int attempt = 0; attempt < 3; attempt++) {
+                                if (failed.get() || it.paused || it.cancelled || it.gen != gen || commits.contains(jIdx)) {
+                                    break;
+                                }
+                                boolean direct = ((jIdx + wid + attempt) % 2) == 0;
+                                try {
+                                    byte[] buf = fetchSegmentBytes(it, job.url, direct, 64 * 1024 * 1024, wid, raceMap);
+                                    if (job.keyUri != null && keyCache.get(job.keyUri) != null) {
+                                        buf = decrypt(buf, keyCache.get(job.keyUri), job.keyIv, job.seq);
+                                    }
+                                    if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
+                                    if (commits.add(jIdx)) {
+                                        writeFile(job.outFile, buf);
+                                        synchronized (lock) {
+                                            if (!it.doneSegs[jIdx]) {
+                                                it.doneSegs[jIdx] = true;
+                                                it.segmentsDone++;
+                                                it.received += buf.length;
+                                            }
+                                        }
+                                        for (Map.Entry<Integer, HttpURLConnection> rEn : raceMap.entrySet()) {
+                                            if (rEn.getKey() != wid) {
+                                                try { rEn.getValue().disconnect(); } catch (Exception ignored) {}
+                                            }
+                                        }
+                                        if (consecOk.incrementAndGet() >= 4 && curMax.get() < maxWorkers) {
+                                            curMax.incrementAndGet();
+                                        }
+                                        persist(false);
+                                    }
+                                    ok = true;
+                                    backoff = 200L;
+                                    break;
+                                } catch (Exception e) {
+                                    lastEx = e;
+                                    if (commits.contains(jIdx)) { ok = true; break; }
+                                    String m = String.valueOf(e.getMessage());
+                                    if (m.contains("HTTP 429") || m.contains("HTTP 503")) {
+                                        curMax.set(Math.max(2, curMax.get() / 2));
+                                        consecOk.set(0);
+                                    }
+                                    try { Thread.sleep(Math.min(4000L, backoff)); } catch (InterruptedException ignored) { break; }
+                                    backoff *= 2;
+                                }
+                            }
+
+                            raceMap.remove(wid);
+                            if (raceMap.isEmpty()) inFlight.remove(jIdx);
+                            it.activeWorkers = Math.max(0, activeWorkers.decrementAndGet());
+
+                            if (!ok && !commits.contains(jIdx) && !isRace
+                                    && !it.paused && !it.cancelled && it.gen == gen) {
+                                if (!failed.getAndSet(true)) firstErr[0] = lastEx;
+                                break;
                             }
                         }
-                    });
-                }
-                if (cursor.get() >= segUrls.size() && active.get() == 0) {
-                    synchronized (done) { done.notifyAll(); }
-                }
+                    }
+                }));
             }
-        };
-        nextRef[0] = next;
-        synchronized (done) {
-            next.run();
-            while (active.get() > 0 || cursor.get() < segUrls.size()) {
-                if (failed.get() || it.paused) break;
-                done.wait(500);
-            }
-        }
-        if (it.paused) throw new IOException("paused");
-        if (failed.get() && failure[0] != null) throw failure[0];
 
+            for (Future<?> f : futures) {
+                try { f.get(); } catch (Exception ignored) {}
+            }
+            if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
+            if (failed.get() && firstErr[0] != null) throw firstErr[0];
+        }
+
+        // Write final local playlists (index.m3u8 + playlist.m3u8 alias)
+        long exactBytes = 0;
+        File initFile = new File(dir, "init.mp4");
+        if (initFile.isFile()) exactBytes += initFile.length();
+        for (SegmentJob j : jobs) {
+            if (j.outFile.isFile()) exactBytes += j.outFile.length();
+        }
+
+        if (audioPl != null) {
+            String aM3u8 = buildMediaM3u8(audioPl, "segments/", aExt, "init.mp4");
+            writeFile(new File(new File(dir, "audio"), "index.m3u8"), aM3u8.getBytes(StandardCharsets.UTF_8));
+            String vM3u8 = buildMediaM3u8(videoPl, "segments/", vExt, "init.mp4");
+            writeFile(new File(dir, "video.m3u8"), vM3u8.getBytes(StandardCharsets.UTF_8));
+            String master = "#EXTM3U\n#EXT-X-VERSION:6\n"
+                    + "#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Default\",DEFAULT=YES,AUTOSELECT=YES,URI=\"audio/index.m3u8\"\n"
+                    + "#EXT-X-STREAM-INF:BANDWIDTH=4000000,AUDIO=\"aud\"\nvideo.m3u8\n";
+            writeFile(new File(dir, "index.m3u8"), master.getBytes(StandardCharsets.UTF_8));
+            writeFile(new File(dir, "playlist.m3u8"), master.getBytes(StandardCharsets.UTF_8));
+        } else {
+            String vM3u8 = buildMediaM3u8(videoPl, "segments/", vExt, "init.mp4");
+            writeFile(new File(dir, "index.m3u8"), vM3u8.getBytes(StandardCharsets.UTF_8));
+            writeFile(new File(dir, "playlist.m3u8"), vM3u8.getBytes(StandardCharsets.UTF_8));
+        }
+
+        synchronized (lock) {
+            it.segmentsDone = totalJobs;
+            it.received = Math.max(it.received, exactBytes);
+            it.total = it.received;
+        }
+    }
+
+    private String buildMediaM3u8(ParsedPlaylist pl, String segPrefix, String segExt, String initRel) {
+        int count = pl.segs.size();
         StringBuilder out = new StringBuilder();
-        out.append("#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-PLAYLIST-TYPE:VOD\n");
-        out.append("#EXT-X-TARGETDURATION:").append(Math.max(2, (duration + segUrls.size() - 1) / Math.max(1, segUrls.size()))).append('\n');
-        if (fmp4) out.append("#EXT-X-MAP:URI=\"init.mp4\"\n");
-        for (int i = 0; i < segUrls.size(); i++) {
-            out.append(durs.size() > i ? durs.get(i) : "#EXTINF:4,").append('\n');
-            out.append("segments/").append(segName(i, segExt)).append('\n');
+        out.append("#EXTM3U\n#EXT-X-VERSION:").append(pl.mapUri != null ? 6 : 3).append("\n#EXT-X-PLAYLIST-TYPE:VOD\n");
+        out.append("#EXT-X-TARGETDURATION:").append(Math.max(2, (pl.duration + count - 1) / Math.max(1, count))).append('\n');
+        if (pl.mapUri != null) out.append("#EXT-X-MAP:URI=\"").append(initRel).append("\"\n");
+        for (int i = 0; i < count; i++) {
+            out.append(pl.durs.size() > i ? pl.durs.get(i) : "#EXTINF:4,").append('\n');
+            out.append(segPrefix).append(segName(i, segExt)).append('\n');
         }
         out.append("#EXT-X-ENDLIST\n");
-        writeFile(new File(dir, "playlist.m3u8"), out.toString().getBytes(StandardCharsets.UTF_8));
-        synchronized (lock) {
-            it.segmentsDone = segUrls.size();
-            it.received = it.total > 0 ? it.received : it.received;
-        }
+        return out.toString();
     }
 
     private String segName(int idx, String ext) {
@@ -803,27 +1563,58 @@ public class DownloadManager {
     }
 
     private byte[] fetchBytes(Item it, String url, boolean direct, int max) throws IOException {
+        return fetchSegmentBytes(it, url, direct, max, -1, null);
+    }
+
+    private byte[] fetchSegmentBytes(Item it, String url, boolean direct, int max,
+                                     int wid, Map<Integer, HttpURLConnection> raceMap) throws IOException {
         HttpURLConnection c = net.open(url, it.ref, null, direct);
         it.conns.add(c);
+        if (raceMap != null && wid >= 0) raceMap.put(wid, c);
         try {
             int code = c.getResponseCode();
             if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
-            try (InputStream in = c.getInputStream()) {
-                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            try (InputStream raw = c.getInputStream();
+                 InputStream in = wrapEncoding(c, raw)) {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
                 byte[] buf = new byte[65536];
                 int n, total = 0;
                 while ((n = in.read(buf)) >= 0) {
+                    if (it.paused || it.cancelled) throw new IOException("paused");
                     total += n;
                     if (total > max) throw new IOException("response too large");
                     out.write(buf, 0, n);
-                    if (it.paused) throw new IOException("paused");
                 }
                 return out.toByteArray();
             }
         } finally {
+            if (raceMap != null && wid >= 0) raceMap.remove(wid);
             it.conns.remove(c);
             try { c.disconnect(); } catch (Exception ignored) {}
         }
+    }
+
+    private static InputStream wrapEncoding(HttpURLConnection c, InputStream raw) throws IOException {
+        String enc = c.getContentEncoding();
+        if (enc == null) return raw;
+        String low = enc.toLowerCase(Locale.US);
+        if (low.contains("gzip")) return new GZIPInputStream(raw);
+        if (low.contains("deflate")) return new InflaterInputStream(raw);
+        return raw;
+    }
+
+    private static byte[] readStreamPrefix(HttpURLConnection c, InputStream raw, int limit) throws IOException {
+        InputStream in = wrapEncoding(c, raw);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[limit];
+        int total = 0;
+        while (total < limit) {
+            int n = in.read(buf, 0, limit - total);
+            if (n < 0) break;
+            out.write(buf, 0, n);
+            total += n;
+        }
+        return out.toByteArray();
     }
 
     // ---------------------------------------------------------------- serving
@@ -838,15 +1629,25 @@ public class DownloadManager {
         if (rel.contains("..")) return false;
         Item it = find(id);
         if (it == null) return false;
+        File dir = new File(root, id);
         File file;
-        if ("hls".equals(it.kind)) {
-            if ("playlist.m3u8".equals(rel)) file = new File(new File(root, id), "playlist.m3u8");
-            else if ("init.mp4".equals(rel)) file = new File(new File(root, id), "init.mp4");
-            else if (rel.matches("segments/seg\\d{5}\\.(ts|m4s)")) file = new File(new File(root, id), rel);
-            else return false;
+        if (rel.matches("(?i)^poster\\.(?:jpg|jpeg|png|webp)$")) {
+            file = new File(dir, rel);
+        } else if ("hls".equals(it.kind)) {
+            if ("index.m3u8".equals(rel) || "playlist.m3u8".equals(rel)) {
+                File idx = new File(dir, "index.m3u8");
+                file = idx.isFile() ? idx : new File(dir, "playlist.m3u8");
+            } else if ("video.m3u8".equals(rel) || "init.mp4".equals(rel)
+                    || "audio/index.m3u8".equals(rel) || "audio/init.mp4".equals(rel)) {
+                file = new File(dir, rel);
+            } else if (rel.matches("(?:audio/)?segments/seg\\d{5}\\.(?:ts|m4s)")) {
+                file = new File(dir, rel);
+            } else {
+                return false;
+            }
         } else {
             if (!rel.equals("media" + extFor(it))) return false;
-            file = new File(new File(root, id), rel);
+            file = new File(dir, rel);
         }
         if (!file.isFile()) return false;
         long total = file.length();
@@ -872,8 +1673,7 @@ public class DownloadManager {
         }
         if (start < 0) start = 0;
         if (start >= total) {
-            writeHead(out, 416, mimeFor(file), 0,
-                    "Content-Range: bytes */" + total + "\r\n");
+            writeHead(out, 416, mimeFor(file), 0, "Content-Range: bytes */" + total + "\r\n");
             return true;
         }
         if (end >= total) end = total - 1;
@@ -882,7 +1682,7 @@ public class DownloadManager {
         String extra = "Accept-Ranges: bytes\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n";
         if (ranged) extra = "Content-Range: bytes " + start + "-" + end + "/" + total + "\r\n" + extra;
         writeHead(out, ranged ? 206 : 200, mimeFor(file), len, extra);
-        try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r")) {
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
             raf.seek(start);
             byte[] buf = new byte[65536];
             long left = len;
@@ -902,7 +1702,7 @@ public class DownloadManager {
         StringBuilder h = new StringBuilder();
         h.append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n");
         h.append("Content-Type: ").append(type).append("\r\n");
-        if (len > 0) h.append("Content-Length: ").append(len).append("\r\n");
+        h.append("Content-Length: ").append(len).append("\r\n");
         h.append(extra == null ? "" : extra);
         h.append("Connection: close\r\n\r\n");
         out.write(h.toString().getBytes(StandardCharsets.UTF_8));
@@ -914,35 +1714,60 @@ public class DownloadManager {
         if (n.endsWith(".m3u8")) return "application/vnd.apple.mpegurl";
         if (n.endsWith(".ts")) return "video/mp2t";
         if (n.endsWith(".m4s")) return "video/iso.segment";
-        if (n.endsWith(".mp4")) return "video/mp4";
+        if (n.endsWith(".mp4") || n.endsWith(".m4v")) return "video/mp4";
+        if (n.endsWith(".webm")) return "video/webm";
+        if (n.endsWith(".mkv")) return "video/x-matroska";
         if (n.endsWith(".m4a")) return "audio/mp4";
         if (n.endsWith(".mp3")) return "audio/mpeg";
+        if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
+        if (n.endsWith(".png")) return "image/png";
+        if (n.endsWith(".webp")) return "image/webp";
         return "application/octet-stream";
     }
 
     // ---------------------------------------------------------------- helpers
 
     public static String guessKind(String url, String type) {
-        String u = url == null ? "" : url;
-        String t = type == null ? "" : type.toLowerCase(Locale.US);
-        if (u.matches("(?i).*\\.m3u8(?:[?#].*)?$") || t.contains("mpegurl")) return "hls";
-        if (u.matches("(?i).*\\.mpd(?:[?#].*)?$") || t.contains("dash+xml")) return "dash";
-        if (u.matches("(?i).*\\.(mp4|m4v|webm|mov|mkv)(?:[?#].*)?$") || t.startsWith("video/")) return "mp4";
-        if (u.matches("(?i).*\\.(mp3|m4a|aac|flac|opus|ogg)(?:[?#].*)?$") || t.startsWith("audio/")) return "audio";
+        return guessKind(url, type, "");
+    }
+
+    public static String guessKind(String url, String type, String headText) {
+        String h = trimBom(headText == null ? "" : headText).trim();
+        if (h.startsWith("#EXTM3U") || h.toUpperCase(Locale.US).startsWith("#EXTM3U")) return "hls";
+        if (h.startsWith("<MPD") || (h.startsWith("<?xml") && h.contains("<MPD"))) return "dash";
+        String u = (url == null ? "" : url).toLowerCase(Locale.US).split("[?#]")[0];
+        String t = (type == null ? "" : type).toLowerCase(Locale.US);
+        if (t.contains("mpegurl") || u.endsWith(".m3u8")) return "hls";
+        if (t.contains("dash+xml") || u.endsWith(".mpd")) return "dash";
+        if (t.startsWith("video/") || u.matches(".*\\.(mp4|m4v|webm|mov|mkv)$")) return "mp4";
+        if (t.startsWith("audio/") || u.matches(".*\\.(mp3|m4a|aac|flac|opus|ogg)$")) return "audio";
         return "file";
     }
 
+    private static String trimBom(String s) {
+        if (s != null && !s.isEmpty() && s.charAt(0) == '\uFEFF') return s.substring(1);
+        return s == null ? "" : s;
+    }
+
+    private static int clampInt(int v, int a, int b) {
+        return Math.max(a, Math.min(b, v));
+    }
+
     private static String extFor(Item it) {
+        String ct = it.type == null ? "" : it.type.toLowerCase(Locale.US);
+        if (ct.contains("webm")) return ".webm";
+        if (ct.contains("matroska") || ct.contains("mkv")) return ".mkv";
+        if (ct.contains("quicktime")) return ".mov";
         String m = String.valueOf(it.url).replaceAll("(?i).*\\.(mp4|m4v|webm|mov|mkv|mp3|m4a|aac|flac|opus|ogg)(?:[?#].*)?$", "$1");
         if (m.length() <= 5 && !m.equals(it.url)) return "." + m.toLowerCase(Locale.US);
-        return "mp4".equals(it.kind) ? ".mp4" : ".bin";
+        return "audio".equals(it.kind) ? ".m4a" : ".mp4";
     }
 
     private static String safeName(String s) {
         String v = String.valueOf(s == null ? "SuperBox download" : s)
                 .replaceAll("[\\\\/:*?\"<>|]+", " ").replaceAll("\\s+", " ").trim();
         if (v.isEmpty()) v = "SuperBox download";
-        return v.length() > 90 ? v.substring(0, 90) : v;
+        return v.length() > 120 ? v.substring(0, 120) : v;
     }
 
     private static String human(long n) {
@@ -968,8 +1793,8 @@ public class DownloadManager {
     }
 
     private static String readFile(File f) throws IOException {
-        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) {
-            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try (FileInputStream in = new FileInputStream(f)) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] b = new byte[8192];
             int n;
             while ((n = in.read(b)) >= 0) out.write(b, 0, n);
