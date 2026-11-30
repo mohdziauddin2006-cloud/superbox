@@ -46,9 +46,64 @@ const state = {
   loaded: false,
   items: new Map(),
   sniff: [],
-  config: { maxConnections: 10, slowMode: false },
+  config: { maxConnections: 4, slowMode: false },
   ifaceCache: { ts: 0, list: [], dispatchers: new Map() }
 };
+const hostState = new Map();
+const MAX_CONCURRENT_DOWNLOADS = 2;
+const activeDownloads = new Set();
+
+function parseRetryAfterMs(val) {
+  if (!val) return 0;
+  const s = String(val).trim();
+  const sec = Number(s);
+  if (Number.isFinite(sec) && sec > 0) return clamp(Math.round(sec * 1000), 1500, 15000);
+  const dt = Date.parse(s);
+  if (Number.isFinite(dt)) return clamp(dt - now(), 1500, 15000);
+  return 0;
+}
+
+function throttleBackoffMs(attempt, retryAfterMs) {
+  const jitter = Math.floor(Math.random() * 450);
+  if (retryAfterMs > 0) return retryAfterMs + jitter;
+  return Math.min(12000, 1500 * Math.pow(2, Math.max(0, attempt))) + jitter;
+}
+
+function sleepInterruptible(ms, it, gen) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let settled = false;
+    let poll = null;
+    let tm = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (tm) clearTimeout(tm);
+      if (poll) clearInterval(poll);
+      resolve();
+    };
+    tm = setTimeout(finish, ms);
+    if (it) {
+      poll = setInterval(() => {
+        if (it._paused || (gen !== undefined && it._gen !== gen)) finish();
+      }, 100);
+    }
+  });
+}
+
+function isErrorLikeResponse(status, contentType, headText, bodyLen) {
+  if (status >= 400 || (status > 0 && status < 200)) return true;
+  const ct = String(contentType || '').toLowerCase();
+  const h = String(headText || '').replace(/^\uFEFF/, '').trimStart();
+  if (/^#EXTM3U/i.test(h) || /^<(?:[a-z0-9_]+:)?MPD\b/i.test(h)) return false;
+  if (/text\/html|application\/json|application\/problem\+json|text\/plain/i.test(ct)) {
+    if (!bodyLen || bodyLen < 65536) return true;
+  }
+  if (bodyLen > 0 && bodyLen < 4096 && /^(?:<!doctype|<html|\{"|rate limit|too many requests|access denied|forbidden|error)/i.test(h)) {
+    return true;
+  }
+  return false;
+}
 
 function uid() { return crypto.randomBytes(8).toString('hex'); }
 function now() { return Date.now(); }
@@ -127,7 +182,11 @@ function extFor(item) {
 
 /* ------------------------------------------------------ network & multi-NIC */
 function isVirtualOrLanName(name) {
-  return /loopback|wsl|hyper-v|vethernet|docker|br-|veth|vmnet|vbox|virtual|tun|tap|wg\d|utun|tailscale|zerotier/i.test(String(name || ''));
+  return /loopback|wsl|hyper-v|vethernet|docker|br-|veth|vmnet|vbox|virtual|tun\d*|tap\d*|wg\d*|utun|tailscale|zerotier|\bap\d+\b|^ap\d|^swlan|^wlan1$|^wlan\d*[-_]?ap|^v4-|^clat|ccmni|hotspot|wi-?fi direct|local area connection\*|bluetooth|npcap|cloudflare|warp/i.test(String(name || ''));
+}
+
+function isDisallowedIp(ip) {
+  return /^(?:127\.|169\.254\.|0\.|192\.168\.50\.|192\.168\.43\.|192\.168\.49\.|192\.168\.137\.|192\.0\.0\.)/.test(String(ip || ''));
 }
 
 function tcpReachable(localAddress, host, port, timeoutMs) {
@@ -156,7 +215,7 @@ async function probeInternetInterfaces(force) {
     if (!Array.isArray(addrs) || isVirtualOrLanName(name)) continue;
     for (const a of addrs) {
       if (!a || a.internal || a.family !== 'IPv4') continue;
-      if (/^(?:127\.|169\.254\.|0\.)/.test(a.address)) continue;
+      if (isDisallowedIp(a.address)) continue;
       candidates.push({ name, address: a.address });
     }
   }
@@ -167,8 +226,9 @@ async function probeInternetInterfaces(force) {
       return ok ? c : null;
     }));
     for (const v of checks) if (v) verified.push(v);
+  } else if (candidates.length === 1) {
+    verified.push(candidates[0]);
   }
-  if (!verified.length && candidates.length) verified.push(candidates[0]);
 
   let undici = null;
   try { undici = require('undici'); } catch (e) {}
@@ -189,18 +249,27 @@ async function probeInternetInterfaces(force) {
   return verified;
 }
 
-function buildWorkerLanes(targetUrl) {
+function hostKeyOf(u) {
+  try { return new URL(u).hostname.toLowerCase(); } catch (e) { return ''; }
+}
+
+function buildWorkerLanes(targetUrl, forceDirect) {
   if (isLoopbackUrl(targetUrl)) return [{ kind: 'direct', label: 'loopback' }];
+  const hk = hostKeyOf(targetUrl);
+  const hs = hk ? hostState.get(hk) : null;
+  const skipShield = !!forceDirect || (hs && hs.bypassShield);
   const out = [];
-  try {
-    const vpn = require('./vpn');
-    if (vpn && vpn.enabled) out.push({ kind: 'shield', label: 'shield' });
-  } catch (e) {}
   const nics = state.ifaceCache.list || [];
   if (nics.length > 1) {
     for (const nic of nics) out.push({ kind: 'nic', address: nic.address, label: nic.name + ' (' + nic.address + ')' });
   } else {
     out.push({ kind: 'direct', label: (nics[0] && nics[0].name) || 'direct' });
+  }
+  if (!skipShield) {
+    try {
+      const vpn = require('./vpn');
+      if (vpn && vpn.enabled) out.push({ kind: 'shield', label: 'shield' });
+    } catch (e) {}
   }
   return out.length ? out : [{ kind: 'direct', label: 'direct' }];
 }
@@ -260,46 +329,180 @@ async function readPrefix(res, limit) {
 }
 
 async function inspectStream(url, ref, knownType) {
-  const lanesTry = buildWorkerLanes(url);
+  const lanesTry = buildWorkerLanes(url, false);
   let total = 0, type = String(knownType || ''), ranges = false, finalUrl = url, headText = '', status = 0;
+  let retryAfterMs = 0, throttled = false;
   for (let i = 0; i < lanesTry.length; i++) {
-    try {
-      const r = await req(url, {
-        method: 'GET',
-        headers: { Range: 'bytes=0-511' },
-        referer: ref,
-        signal: AbortSignal.timeout(15000)
-      }, lanesTry[i]);
-      status = r.status;
-      finalUrl = r.url || url;
-      type = r.headers.get('content-type') || type;
-      const ar = String(r.headers.get('accept-ranges') || '');
-      const cr = String(r.headers.get('content-range') || '');
-      const m = cr.match(/\/(\d+)$/);
-      if (m) { total = Number(m[1]) || 0; ranges = true; }
-      if (!total) {
-        const cl = Number(r.headers.get('content-length') || 0);
-        if (cl > 0) total = cl;
+    const lane = lanesTry[i];
+    for (let retry = 0; retry < 2; retry++) {
+      try {
+        const r = await req(url, {
+          method: 'GET',
+          headers: { Range: 'bytes=0-511' },
+          referer: ref,
+          signal: AbortSignal.timeout(15000)
+        }, lane);
+        status = r.status;
+        finalUrl = r.url || url;
+        const ct = r.headers.get('content-type') || '';
+        const ra = parseRetryAfterMs(r.headers.get('retry-after'));
+        if (ra > retryAfterMs) retryAfterMs = ra;
+        const buf = await readPrefix(r, 512);
+        const bodyPreview = buf.length ? buf.toString('utf8') : '';
+        if (r.status === 429 || r.status === 503 || r.status === 403) {
+          throttled = true;
+          const hk = hostKeyOf(finalUrl);
+          if (lane.kind === 'shield' && hk) {
+            const cur = hostState.get(hk) || {};
+            cur.bypassShield = true;
+            hostState.set(hk, cur);
+            break; // Immediately move to direct lane
+          }
+          if (retry === 0 && r.status !== 403) {
+            await sleep(throttleBackoffMs(0, ra || 1500));
+            continue;
+          }
+          break;
+        }
+        if (r.status < 200 || r.status >= 400) break;
+        if (isErrorLikeResponse(r.status, ct, bodyPreview, buf.length < 512 ? buf.length : Number(r.headers.get('content-length') || 0))) {
+          break;
+        }
+        type = ct || type;
+        headText = bodyPreview;
+        const ar = String(r.headers.get('accept-ranges') || '');
+        const cr = String(r.headers.get('content-range') || '');
+        const m = cr.match(/\/(\d+)$/);
+        if (m) { total = Number(m[1]) || 0; ranges = true; }
+        if (!total) {
+          const cl = Number(r.headers.get('content-length') || 0);
+          if (cl > 0 && !(r.status === 200 && cl < 4096 && !/^#EXTM3U/i.test(headText.trimStart()))) {
+            total = cl;
+          }
+        }
+        if (/bytes/i.test(ar) || r.status === 206 || /bytes/i.test(cr)) ranges = true;
+        if (!total && r.status === 200 && buf.length >= 4096) total = buf.length;
+        return {
+          url: finalUrl,
+          kind: guessKind(finalUrl, type, headText),
+          type,
+          total,
+          ranges,
+          status,
+          retryAfterMs,
+          throttled: false,
+          headText,
+          isSegment: false
+        };
+      } catch (e) {
+        if (retry === 0) continue;
       }
-      if (/bytes/i.test(ar) || r.status === 206 || /bytes/i.test(cr)) ranges = true;
-      const buf = await readPrefix(r, 512);
-      if (buf.length) {
-        headText = buf.toString('utf8');
-        if (!total && r.status === 200 && buf.length < 512) total = buf.length;
-      }
-      if (r.ok || r.status === 206) break;
-    } catch (e) {}
+    }
   }
-  const kind = guessKind(finalUrl, type, headText);
+  const kind = (status >= 200 && status < 400) ? guessKind(finalUrl, type, headText) : guessKind(url, knownType, '');
   return {
     url: finalUrl,
     kind,
     type,
-    total,
-    ranges,
+    total: 0,
+    ranges: false,
     status,
+    retryAfterMs,
+    throttled,
     headText,
-    isSegment: kind !== 'hls' && kind !== 'dash' && isSegmentUrl(finalUrl, type, total)
+    isSegment: status >= 200 && status < 400 && kind !== 'hls' && kind !== 'dash' && isSegmentUrl(finalUrl, type, total)
+  };
+}
+
+async function probeStreamForPicker(opts) {
+  const o = opts || {};
+  const url = String(o.url || '').trim();
+  const ref = String(o.ref || '').trim();
+  if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'A http(s) stream URL is required', variants: [] };
+  const pr = await inspectStream(url, ref, o.kind || '');
+  const variants = [];
+  let duration = 0;
+  if (pr.kind === 'hls') {
+    const laneList = buildWorkerLanes(pr.url || url, false);
+    for (let li = 0; li < laneList.length; li++) {
+      try {
+        const r = await req(pr.url || url, { referer: ref || undefined, signal: AbortSignal.timeout(15000) }, laneList[li]);
+        if (!r.ok) continue;
+        const body = (await r.text()).replace(/^\uFEFF/, '');
+        if (!/#EXTM3U/i.test(body)) continue;
+        if (/#EXT-X-STREAM-INF/i.test(body)) {
+          const master = parseMasterVariants(body, pr.url || url);
+          const audioNames = master.audios.map((a) => a.name).filter(Boolean);
+          for (const v of master.variants) {
+            variants.push({
+              url: v.url,
+              label: v.label,
+              height: v.height || 0,
+              bandwidth: v.bw || 0,
+              format: 'HLS',
+              kind: 'hls',
+              size: 0,
+              audio: audioNames[0] || '',
+              resolution: (v.attrs && v.attrs.RESOLUTION) || ''
+            });
+          }
+          // Sample duration from first variant so size estimates are real
+          if (master.variants.length) {
+            try {
+              const vr = await req(master.variants[0].url, { referer: ref || undefined, signal: AbortSignal.timeout(10000) }, laneList[li]);
+              if (vr.ok) {
+                const vBody = (await vr.text()).replace(/^\uFEFF/, '');
+                duration = parseMediaPlaylist(vBody, master.variants[0].url).duration || 0;
+              }
+            } catch (e) {}
+          }
+        } else {
+          duration = parseMediaPlaylist(body, pr.url || url).duration || 0;
+          variants.push({
+            url: pr.url || url,
+            label: 'Auto',
+            height: 0,
+            bandwidth: 0,
+            format: 'HLS',
+            kind: 'hls',
+            size: 0,
+            audio: ''
+          });
+        }
+        break;
+      } catch (e) {}
+    }
+    if (duration > 0) {
+      for (const v of variants) {
+        if (v.bandwidth > 0 && !v.size) {
+          v.size = Math.round((v.bandwidth / 8) * duration);
+          v.sizeHuman = '~' + humanBytes(v.size);
+        }
+      }
+    }
+  } else if (pr.status >= 200 && pr.status < 400) {
+    variants.push({
+      url: pr.url || url,
+      label: o.quality || 'Original',
+      height: 0,
+      bandwidth: 0,
+      format: (pr.kind || 'mp4').toUpperCase(),
+      kind: pr.kind === 'audio' ? 'audio' : 'mp4',
+      size: pr.total || 0,
+      sizeHuman: pr.total > 0 ? humanBytes(pr.total) : '',
+      audio: ''
+    });
+  }
+  return {
+    ok: pr.status >= 200 && pr.status < 400,
+    status: pr.status,
+    throttled: !!pr.throttled,
+    kind: pr.kind,
+    url: pr.url || url,
+    total: pr.total || 0,
+    totalHuman: pr.total > 0 ? humanBytes(pr.total) : '',
+    duration,
+    variants
   };
 }
 
@@ -359,7 +562,7 @@ function loadConfig() {
     const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
     if (raw && typeof raw === 'object') {
       state.config.slowMode = !!raw.slowMode;
-      state.config.maxConnections = clamp(Number(raw.maxConnections) || 10, 2, 12);
+      state.config.maxConnections = clamp(Number(raw.maxConnections) || 4, 2, 12);
     }
   } catch (e) {}
 }
@@ -371,7 +574,7 @@ function setConfig(patch) {
   hydrate();
   if (!patch || typeof patch !== 'object') return getConfig();
   if (patch.slowMode !== undefined) state.config.slowMode = !!patch.slowMode;
-  if (patch.maxConnections !== undefined) state.config.maxConnections = clamp(Number(patch.maxConnections) || 10, 2, 12);
+  if (patch.maxConnections !== undefined) state.config.maxConnections = clamp(Number(patch.maxConnections) || 4, 2, 12);
   try {
     ensureDir(ROOT);
     fs.writeFileSync(CONFIG_FILE, JSON.stringify(state.config, null, 2));
@@ -533,8 +736,51 @@ async function cachePoster(it) {
   } catch (e) {}
 }
 
+let externalResolver = null;
+function setStreamResolver(fn) {
+  externalResolver = typeof fn === 'function' ? fn : null;
+}
+
+function markHostThrottle(url, lane, status, retryAfterMs, it) {
+  const hk = hostKeyOf(url);
+  if (!hk) return;
+  const st = hostState.get(hk) || { bypassShield: false, until: 0, cap: 8 };
+  if (lane && lane.kind === 'shield' && (status === 429 || status === 403 || status === 503)) {
+    st.bypassShield = true;
+    if (it) it._bypassShield = true;
+  }
+  const wait = retryAfterMs > 0 ? retryAfterMs : 1500;
+  st.until = Math.max(st.until || 0, now() + wait);
+  st.cap = Math.max(1, Math.floor((st.cap || 8) / 2));
+  hostState.set(hk, st);
+}
+
+async function waitHostCooldown(url, it, gen) {
+  const hk = hostKeyOf(url);
+  if (!hk) return;
+  const st = hostState.get(hk);
+  if (st && st.until > now()) {
+    await sleepInterruptible(Math.min(12000, st.until - now()), it, gen);
+  }
+}
+
+async function maybeReResolve(it) {
+  if (!externalResolver || !it || !it.meta || it._reResolvedOnce) return false;
+  it._reResolvedOnce = true;
+  try {
+    const fresh = await externalResolver(it);
+    if (fresh && fresh.url && /^https?:\/\//i.test(fresh.url)) {
+      it.url = fresh.url;
+      if (fresh.ref) it.ref = fresh.ref;
+      if (fresh.kind) it.kind = fresh.kind;
+      it._bypassShield = true;
+      return true;
+    }
+  } catch (e) {}
+  return false;
+}
+
 async function downloadSingleStream(it, file, gen) {
-  const lanesList = buildWorkerLanes(it.url);
   const h = registerAbort(it);
   let lastTick = now(), lastBytes = 0;
   const ticker = setInterval(() => {
@@ -548,32 +794,76 @@ async function downloadSingleStream(it, file, gen) {
   }, 700);
   it.activeWorkers = 1;
   it.maxWorkers = 1;
-  const ws = fs.createWriteStream(file);
+  let ws = null;
   try {
-    const r = await req(it.url, { referer: it.ref || undefined, signal: h.signal }, lanesList[0]);
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const cl = Number(r.headers.get('content-length') || 0);
-    if (cl > 0 && !it.total) it.total = cl;
-    it.received = 0;
-    const reader = r.body.getReader();
-    while (true) {
+    let lastErr = null;
+    for (let attempt = 0; attempt < 5; attempt++) {
       if (it._paused || it._gen !== gen) throw abortError();
-      const { value, done } = await reader.read();
-      if (done) break;
-      if (value && value.length) {
-        await new Promise((resolve, reject) => {
-          ws.write(Buffer.from(value), (err) => (err ? reject(err) : resolve()));
-        });
-        it.received += value.length;
+      const lanesList = buildWorkerLanes(it.url, !!it._bypassShield);
+      const lane = lanesList[attempt % lanesList.length];
+      await waitHostCooldown(it.url, it, gen);
+      try {
+        const r = await req(it.url, { referer: it.ref || undefined, signal: h.signal }, lane);
+        const ct = String(r.headers.get('content-type') || '');
+        const ra = parseRetryAfterMs(r.headers.get('retry-after'));
+        if (r.status === 429 || r.status === 503 || r.status === 403) {
+          try { await r.body && r.body.cancel && r.body.cancel(); } catch (e2) {}
+          markHostThrottle(it.url, lane, r.status, ra, it);
+          lastErr = new Error('HTTP ' + r.status);
+          if (lane.kind === 'shield' && lanesList.some((x) => x.kind !== 'shield')) {
+            continue; // Immediate direct fallback on next loop iteration
+          }
+          if (r.status === 403 || attempt >= 2) await maybeReResolve(it);
+          await sleepInterruptible(throttleBackoffMs(attempt, ra), it, gen);
+          continue;
+        }
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const cl = Number(r.headers.get('content-length') || 0);
+        if (/text\/html|application\/json|text\/plain/i.test(ct) && (!cl || cl < 65536)) {
+          throw new Error('Upstream returned non-video response');
+        }
+        if (cl > 0 && cl < 4096) {
+          const probeBuf = await readPrefix(r, cl);
+          if (isErrorLikeResponse(r.status, ct, probeBuf.toString('utf8'), probeBuf.length)) {
+            throw new Error('Upstream returned error body');
+          }
+          ws = fs.createWriteStream(file);
+          await new Promise((resolve, reject) => ws.write(probeBuf, (err) => (err ? reject(err) : resolve())));
+          it.received = probeBuf.length;
+        } else {
+          if (cl > 0) it.total = cl;
+          else it.total = 0;
+          it.received = 0;
+          ws = fs.createWriteStream(file);
+          const reader = r.body.getReader();
+          while (true) {
+            if (it._paused || it._gen !== gen) throw abortError();
+            const { value, done } = await reader.read();
+            if (done) break;
+            if (value && value.length) {
+              await new Promise((resolve, reject) => {
+                ws.write(Buffer.from(value), (err) => (err ? reject(err) : resolve()));
+              });
+              it.received += value.length;
+            }
+          }
+        }
+        await new Promise((resolve, reject) => ws.end((err) => (err ? reject(err) : resolve())));
+        if (!it.total || it.total < it.received) it.total = it.received;
+        return;
+      } catch (e) {
+        if (ws) { try { ws.destroy(); } catch (e2) {} ws = null; }
+        lastErr = e;
+        if (it._paused || it._gen !== gen || (e && e.code === 'PAUSED')) throw abortError();
+        if (attempt < 4) await sleepInterruptible(throttleBackoffMs(attempt, 0), it, gen);
       }
     }
-    await new Promise((resolve, reject) => ws.end((err) => (err ? reject(err) : resolve())));
-    if (!it.total || it.total < it.received) it.total = it.received;
+    throw lastErr || new Error('Download failed');
   } finally {
     clearInterval(ticker);
     h.cleanup();
     it.activeWorkers = 0;
-    try { ws.destroy(); } catch (e) {}
+    if (ws) try { ws.destroy(); } catch (e) {}
   }
 }
 
@@ -607,20 +897,19 @@ async function downloadMp4(it, gen) {
   try {
     try { await fd.truncate(total); } catch (e) {}
 
-    const laneList = buildWorkerLanes(it.url);
+    const laneList = buildWorkerLanes(it.url, !!it._bypassShield);
     it.interfaces = laneList.map((l) => l.label);
-    const maxWorkers = clamp(targetConcurrency(it, 4, 12), 1, Math.max(1, count));
-    it.maxWorkers = maxWorkers;
+    const baseWorkers = clamp(targetConcurrency(it, 1, 12), 1, Math.max(1, count));
+    const maxCeiling = clamp(state.config.slowMode ? 2 : Math.max(baseWorkers, 8), 1, Math.max(1, count));
+    it.maxWorkers = maxCeiling;
 
     const pending = [];
     for (let i = 0; i < count; i++) if (!it.chunks[i]) pending.push(i);
     if (!pending.length) return;
 
-    // Fetch first and last chunks only to validate range compliance cleanly?
-    // Even better: prioritize index 0 first if unfinished, or let Plexo workers drain dynamically + tail race!
-    const inFlight = new Map(); // idx -> Map<workerTag, { abort }>
+    const inFlight = new Map();
     const commits = new Set();
-    let curMaxWorkers = maxWorkers;
+    let curMaxWorkers = baseWorkers;
     let consecutiveOk = 0;
 
     let lastTick = now(), lastBytes = it.received || 0;
@@ -652,8 +941,10 @@ async function downloadMp4(it, gen) {
           it._rangesBroken = true;
           throw Object.assign(new Error('SERVER_IGNORED_RANGE'), { noRange: true });
         }
-        if (r.status === 429 || r.status === 503) {
-          throw Object.assign(new Error('HTTP ' + r.status), { throttle: true });
+        if (r.status === 429 || r.status === 503 || r.status === 403) {
+          const ra = parseRetryAfterMs(r.headers.get('retry-after'));
+          try { await r.body && r.body.cancel && r.body.cancel(); } catch (e2) {}
+          throw Object.assign(new Error('HTTP ' + r.status), { throttle: true, status: r.status, retryAfterMs: ra, lane });
         }
         if (!r.ok && r.status !== 206) throw new Error('HTTP ' + r.status);
         const buf = Buffer.from(await r.arrayBuffer());
@@ -668,7 +959,6 @@ async function downloadMp4(it, gen) {
     try {
       let abortedForSingle = false;
       const worker = async (wid) => {
-        let backoffMs = 200;
         while (!abortedForSingle) {
           if (it._paused || it._gen !== gen) throw abortError();
           let idx = null;
@@ -677,7 +967,6 @@ async function downloadMp4(it, gen) {
           if (pending.length > 0) {
             idx = pending.shift();
           } else {
-            // Tail-Chunk Racing: when <= TAIL_RACE_THRESHOLD chunks remain in flight, race lagging ones
             const unfinished = [];
             for (const [k, map] of inFlight.entries()) {
               if (!commits.has(k) && !it.chunks[k] && map.size < 2) unfinished.push(k);
@@ -695,7 +984,7 @@ async function downloadMp4(it, gen) {
 
           if (wid >= curMaxWorkers && !isRace) {
             pending.unshift(idx);
-            await sleep(250);
+            await sleepInterruptible(250, it, gen);
             continue;
           }
 
@@ -704,12 +993,13 @@ async function downloadMp4(it, gen) {
           inFlight.get(idx).set(wid, raceCtl);
           it.activeWorkers = countInFlight(inFlight);
 
-          let laneIdx = (idx + wid) % laneList.length;
           let succeeded = false;
           let lastErr = null;
-          for (let attempt = 0; attempt < 3; attempt++) {
+          for (let attempt = 0; attempt < 5; attempt++) {
             if (it._paused || it._gen !== gen || commits.has(idx)) break;
-            const lane = laneList[(laneIdx + attempt) % laneList.length];
+            const curLanes = buildWorkerLanes(it.url, !!it._bypassShield);
+            const lane = curLanes[(idx + wid + attempt) % curLanes.length];
+            await waitHostCooldown(it.url, it, gen);
             try {
               const buf = await fetchChunk(idx, lane, 35000 + attempt * 15000, raceCtl);
               if (it._paused || it._gen !== gen) throw abortError();
@@ -721,7 +1011,6 @@ async function downloadMp4(it, gen) {
                   it.chunks[idx] = true;
                   it.received += buf.length;
                 }
-                // Abort any twin racers on this chunk
                 const racers = inFlight.get(idx);
                 if (racers) {
                   for (const [otherWid, ctl] of racers.entries()) {
@@ -729,29 +1018,35 @@ async function downloadMp4(it, gen) {
                   }
                 }
                 consecutiveOk++;
-                if (consecutiveOk >= 4 && curMaxWorkers < maxWorkers) {
-                  curMaxWorkers = Math.min(maxWorkers, curMaxWorkers + 1);
+                if (consecutiveOk >= 8 && curMaxWorkers < maxCeiling) {
+                  curMaxWorkers = Math.min(maxCeiling, curMaxWorkers + 1);
+                  consecutiveOk = 0;
                 }
                 bus.emit('change', publicItem(it));
                 persist(false);
               }
               succeeded = true;
-              backoffMs = 200;
               break;
             } catch (e) {
               lastErr = e;
-              if (it._paused || it._gen !== gen) throw abortError();
+              if (it._paused || it._gen !== gen || (e && e.code === 'PAUSED')) throw abortError();
               if (commits.has(idx)) { succeeded = true; break; }
               if (e && e.noRange) {
                 abortedForSingle = true;
                 throw e;
               }
               if (e && e.throttle) {
-                curMaxWorkers = Math.max(2, Math.floor(curMaxWorkers / 2));
+                markHostThrottle(it.url, e.lane || lane, e.status, e.retryAfterMs || 0, it);
+                curMaxWorkers = Math.max(1, Math.floor(curMaxWorkers / 2));
                 consecutiveOk = 0;
+                if ((e.lane && e.lane.kind === 'shield') && curLanes.some((x) => x.kind !== 'shield')) {
+                  continue;
+                }
+                if (e.status === 403 || attempt >= 2) await maybeReResolve(it);
+                await sleepInterruptible(throttleBackoffMs(attempt, e.retryAfterMs || 0), it, gen);
+                continue;
               }
-              await sleep(Math.min(4000, backoffMs));
-              backoffMs *= 2;
+              await sleepInterruptible(throttleBackoffMs(attempt, 0), it, gen);
             }
           }
 
@@ -769,7 +1064,7 @@ async function downloadMp4(it, gen) {
         }
       };
 
-      const poolSize = clamp(maxWorkers, 1, count);
+      const poolSize = clamp(maxCeiling, 1, count);
       const workers = [];
       for (let w = 0; w < poolSize; w++) workers.push(worker(w));
       await Promise.all(workers);
@@ -809,23 +1104,44 @@ function parseAttrs(line) {
   return out;
 }
 async function fetchText(it, url, lane) {
-  const h = registerAbort(it);
-  const timer = setTimeout(() => h.abort(), 20000);
-  try {
-    const r = await req(url, { referer: it.ref, signal: h.signal }, lane);
-    if (!r.ok) throw new Error('playlist HTTP ' + r.status);
-    return await r.text();
-  } finally {
-    clearTimeout(timer);
-    h.cleanup();
+  let lastErr = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const curLanes = buildWorkerLanes(url, !!(it && it._bypassShield));
+    const useLane = lane && attempt === 0 ? lane : curLanes[attempt % curLanes.length];
+    const h = registerAbort(it);
+    const timer = setTimeout(() => h.abort(), 20000);
+    try {
+      const r = await req(url, { referer: it.ref, signal: h.signal }, useLane);
+      if (r.status === 429 || r.status === 503 || r.status === 403) {
+        const ra = parseRetryAfterMs(r.headers.get('retry-after'));
+        markHostThrottle(url, useLane, r.status, ra, it);
+        lastErr = new Error('playlist HTTP ' + r.status);
+        if (useLane.kind === 'shield' && curLanes.some((x) => x.kind !== 'shield')) continue;
+        await sleepInterruptible(throttleBackoffMs(attempt, ra), it, it && it._gen);
+        continue;
+      }
+      if (!r.ok) throw new Error('playlist HTTP ' + r.status);
+      return await r.text();
+    } catch (e) {
+      lastErr = e;
+      if (it && (it._paused || (e && e.code === 'PAUSED'))) throw abortError();
+    } finally {
+      clearTimeout(timer);
+      h.cleanup();
+    }
   }
+  throw lastErr || new Error('playlist fetch failed');
 }
 async function fetchBuf(it, url, lane, timeoutMs, raceCtl) {
   const h = registerAbort(it, raceCtl ? raceCtl.signal : null);
   const timer = setTimeout(() => h.abort(), timeoutMs || 35000);
   try {
     const r = await req(url, { referer: it.ref, signal: h.signal }, lane);
-    if (r.status === 429 || r.status === 503) throw Object.assign(new Error('HTTP ' + r.status), { throttle: true });
+    if (r.status === 429 || r.status === 503 || r.status === 403) {
+      const ra = parseRetryAfterMs(r.headers.get('retry-after'));
+      try { await r.body && r.body.cancel && r.body.cancel(); } catch (e2) {}
+      throw Object.assign(new Error('HTTP ' + r.status), { throttle: true, status: r.status, retryAfterMs: ra, lane });
+    }
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return Buffer.from(await r.arrayBuffer());
   } finally {
@@ -1061,11 +1377,12 @@ async function downloadHls(it, gen) {
   for (let i = 0; i < totalJobs; i++) if (!it.doneSegs[i]) pending.push(jobs[i]);
 
   if (pending.length > 0) {
-    const maxWorkers = clamp(targetConcurrency(it, 6, 12), 1, totalJobs);
-    it.maxWorkers = maxWorkers;
+    const baseWorkers = clamp(targetConcurrency(it, 1, 12), 1, totalJobs);
+    const maxCeiling = clamp(state.config.slowMode ? 2 : Math.max(baseWorkers, 8), 1, totalJobs);
+    it.maxWorkers = maxCeiling;
     const inFlight = new Map();
     const commits = new Set();
-    let curMaxWorkers = maxWorkers;
+    let curMaxWorkers = baseWorkers;
     let consecutiveOk = 0;
 
     let lastTick = now(), lastBytes = it.received || 0;
@@ -1084,7 +1401,6 @@ async function downloadHls(it, gen) {
     }, 700);
 
     const worker = async (wid) => {
-      let backoffMs = 200;
       while (true) {
         if (it._paused || it._gen !== gen) throw abortError();
         let job = null;
@@ -1093,7 +1409,6 @@ async function downloadHls(it, gen) {
         if (pending.length > 0) {
           job = pending.shift();
         } else {
-          // Tail-Segment Racing for slow stragglers
           const unfinished = [];
           for (const [k, rec] of inFlight.entries()) {
             if (!commits.has(k) && !it.doneSegs[k] && rec.racers.size < 2) unfinished.push(rec.job);
@@ -1111,7 +1426,7 @@ async function downloadHls(it, gen) {
 
         if (wid >= curMaxWorkers && !isRace) {
           pending.unshift(job);
-          await sleep(250);
+          await sleepInterruptible(250, it, gen);
           continue;
         }
 
@@ -1123,9 +1438,11 @@ async function downloadHls(it, gen) {
 
         let succeeded = false;
         let lastErr = null;
-        for (let attempt = 0; attempt < 3; attempt++) {
+        for (let attempt = 0; attempt < 5; attempt++) {
           if (it._paused || it._gen !== gen || commits.has(jIdx)) break;
-          const lane = laneList[(jIdx + wid + attempt) % laneList.length];
+          const curLanes = buildWorkerLanes(job.url, !!it._bypassShield);
+          const lane = curLanes[(jIdx + wid + attempt) % curLanes.length];
+          await waitHostCooldown(job.url, it, gen);
           try {
             if (job.key) await keyFor(job.key);
             let buf = await fetchBuf(it, job.url, lane, 35000 + attempt * 15000, raceCtl);
@@ -1147,25 +1464,30 @@ async function downloadHls(it, gen) {
                 }
               }
               consecutiveOk++;
-              if (consecutiveOk >= 4 && curMaxWorkers < maxWorkers) {
-                curMaxWorkers = Math.min(maxWorkers, curMaxWorkers + 1);
+              if (consecutiveOk >= 8 && curMaxWorkers < maxCeiling) {
+                curMaxWorkers = Math.min(maxCeiling, curMaxWorkers + 1);
+                consecutiveOk = 0;
               }
               bus.emit('change', publicItem(it));
               persist(false);
             }
             succeeded = true;
-            backoffMs = 200;
             break;
           } catch (e) {
             lastErr = e;
-            if (it._paused || it._gen !== gen) throw abortError();
+            if (it._paused || it._gen !== gen || (e && e.code === 'PAUSED')) throw abortError();
             if (commits.has(jIdx)) { succeeded = true; break; }
             if (e && e.throttle) {
-              curMaxWorkers = Math.max(2, Math.floor(curMaxWorkers / 2));
+              markHostThrottle(job.url, e.lane || lane, e.status, e.retryAfterMs || 0, it);
+              curMaxWorkers = Math.max(1, Math.floor(curMaxWorkers / 2));
               consecutiveOk = 0;
+              if ((e.lane && e.lane.kind === 'shield') && curLanes.some((x) => x.kind !== 'shield')) {
+                continue;
+              }
+              await sleepInterruptible(throttleBackoffMs(attempt, e.retryAfterMs || 0), it, gen);
+              continue;
             }
-            await sleep(Math.min(4000, backoffMs));
-            backoffMs *= 2;
+            await sleepInterruptible(throttleBackoffMs(attempt, 0), it, gen);
           }
         }
 
@@ -1184,7 +1506,7 @@ async function downloadHls(it, gen) {
     };
 
     try {
-      const poolSize = clamp(maxWorkers, 1, totalJobs);
+      const poolSize = clamp(maxCeiling, 1, totalJobs);
       const pool = [];
       for (let w = 0; w < poolSize; w++) pool.push(worker(w));
       await Promise.all(pool);
@@ -1250,6 +1572,18 @@ async function downloadHls(it, gen) {
   it.total = it.received;
 }
 
+function pumpQueue() {
+  if (activeDownloads.size >= MAX_CONCURRENT_DOWNLOADS) return;
+  const queued = Array.from(state.items.values())
+    .filter((x) => x && x.status === 'queued' && !x._paused && !activeDownloads.has(x.id))
+    .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  for (const next of queued) {
+    if (activeDownloads.size >= MAX_CONCURRENT_DOWNLOADS) break;
+    activeDownloads.add(next.id);
+    run(next).catch(() => {});
+  }
+}
+
 /* ------------------------------------------------------------------ public */
 async function start(opts) {
   hydrate();
@@ -1261,25 +1595,36 @@ async function start(opts) {
   );
   if (existing) return publicItem(existing);
 
-  // Trigger non-blocking NIC probe in background / quick refresh
   probeInternetInterfaces(false).catch(() => {});
 
-  // Smart content & header inspection BEFORE queueing MP4 vs HLS
   const explicitKind = String((opts && opts.kind) || '').toLowerCase();
-  const inspected = await inspectStream(url, (opts && opts.ref) || '', explicitKind === 'mp4' ? 'video/mp4' : (explicitKind === 'hls' ? 'application/vnd.apple.mpegurl' : ''));
-  const resolvedKind = inspected.kind !== 'file' ? inspected.kind : (explicitKind && explicitKind !== 'file' ? explicitKind : guessKind(url, ''));
+  let inspected = await inspectStream(url, (opts && opts.ref) || '', explicitKind === 'mp4' ? 'video/mp4' : (explicitKind === 'hls' ? 'application/vnd.apple.mpegurl' : ''));
+  let targetUrl = inspected.url || url;
+  if ((inspected.throttled || inspected.status === 429 || inspected.status === 403) && opts && opts.meta && externalResolver) {
+    const tmp = { url: targetUrl, ref: (opts && opts.ref) || '', meta: opts.meta, kind: explicitKind };
+    const refreshed = await maybeReResolve(tmp);
+    if (refreshed) {
+      targetUrl = tmp.url;
+      inspected = await inspectStream(targetUrl, tmp.ref || (opts && opts.ref) || '', explicitKind);
+      targetUrl = inspected.url || targetUrl;
+    }
+  }
+  const resolvedKind = inspected.kind !== 'file' ? inspected.kind : (explicitKind && explicitKind !== 'file' ? explicitKind : guessKind(targetUrl, ''));
   if (resolvedKind === 'dash') throw new Error('DASH downloads are not supported yet - play it in SuperBox instead');
+
+  const safeOptSize = Number(opts && opts.size) || 0;
+  const initTotal = resolvedKind === 'hls' ? 0 : (inspected.total > 0 ? inspected.total : (safeOptSize >= 65536 ? safeOptSize : 0));
 
   const id = uid();
   const it = {
     id,
     title: safeName((opts && opts.title) || 'SuperBox download'),
-    url: inspected.url || url,
+    url: targetUrl,
     kind: resolvedKind === 'hls' ? 'hls' : (resolvedKind === 'audio' ? 'audio' : 'mp4'),
     type: inspected.type || '',
     ranges: !!inspected.ranges,
     status: 'queued',
-    total: inspected.kind === 'hls' ? 0 : (Number(inspected.total || (opts && opts.size) || 0) || 0),
+    total: initTotal,
     received: 0,
     speed: 0,
     eta: 0,
@@ -1290,8 +1635,9 @@ async function start(opts) {
     season: opts && opts.season !== undefined ? Number(opts.season) : undefined,
     episode: opts && opts.episode !== undefined ? Number(opts.episode) : undefined,
     seriesTitle: opts && opts.seriesTitle ? safeName(opts.seriesTitle) : undefined,
+    meta: (opts && opts.meta && typeof opts.meta === 'object') ? opts.meta : undefined,
     adult: !!(opts && opts.adult),
-    maxConnections: opts && opts.maxConnections ? clamp(Number(opts.maxConnections), 2, 12) : undefined,
+    maxConnections: opts && opts.maxConnections ? clamp(Number(opts.maxConnections), 1, 12) : undefined,
     page: String((opts && opts.page) || ''),
     ref: String((opts && opts.ref) || ''),
     activeWorkers: 0,
@@ -1304,11 +1650,12 @@ async function start(opts) {
   persist(true);
   saveMeta(it);
   bus.emit('change', publicItem(it));
-  run(it).catch(() => {});
+  pumpQueue();
   return publicItem(it);
 }
 
 async function run(it) {
+  activeDownloads.add(it.id);
   const gen = (it._gen = (it._gen || 0) + 1);
   try {
     await probeInternetInterfaces(false).catch(() => {});
@@ -1353,6 +1700,9 @@ async function run(it) {
       error: String((e && e.message) || e).slice(0, 300)
     }, true);
     saveMeta(it);
+  } finally {
+    activeDownloads.delete(it.id);
+    pumpQueue();
   }
 }
 
@@ -1362,9 +1712,11 @@ function pause(id) {
   if (it.status !== 'downloading' && it.status !== 'queued') return publicItem(it);
   it._paused = true;
   it.activeWorkers = 0;
+  activeDownloads.delete(it.id);
   try { if (it._ctls) for (const c of it._ctls) c.abort(); } catch (e) {}
   update(it, { status: 'paused', speed: 0, eta: 0, activeWorkers: 0 }, true);
   saveMeta(it);
+  pumpQueue();
   return publicItem(it);
 }
 function resume(id) {
@@ -1373,8 +1725,9 @@ function resume(id) {
   if (it.status === 'completed' || it.status === 'done') return publicItem(it);
   if (it.status === 'downloading') return publicItem(it);
   it._paused = false;
+  it._reResolvedOnce = false;
   update(it, { status: 'queued', error: '' }, true);
-  run(it).catch(() => {});
+  pumpQueue();
   return publicItem(it);
 }
 function pauseAll() {
@@ -1398,10 +1751,12 @@ function cancel(id) {
   if (!it) return null;
   it._paused = true;
   it.activeWorkers = 0;
+  activeDownloads.delete(it.id);
   try { if (it._ctls) for (const c of it._ctls) c.abort(); } catch (e) {}
   it.status = 'cancelled';
   update(it, { speed: 0, eta: 0, activeWorkers: 0 }, true);
   saveMeta(it);
+  pumpQueue();
   return publicItem(it);
 }
 function remove(id) {
@@ -1409,11 +1764,13 @@ function remove(id) {
   if (!it) return false;
   it._paused = true;
   it.activeWorkers = 0;
+  activeDownloads.delete(it.id);
   try { if (it._ctls) for (const c of it._ctls) c.abort(); } catch (e) {}
   state.items.delete(String(id));
   try { fs.rmSync(itemDir(id), { recursive: true, force: true }); } catch (e) {}
   persist(true);
   bus.emit('change', null);
+  pumpQueue();
   return true;
 }
 
@@ -1515,7 +1872,8 @@ hydrate();
 
 module.exports = {
   start, pause, resume, pauseAll, resumeAll, cancel, remove, list, get, publicItem,
-  sniff, sniffList, sniffClear, inspectStream, isSegmentUrl,
-  getConfig, setConfig, probeInternetInterfaces,
+  sniff, sniffList, sniffClear, inspectStream, probeStreamForPicker, isSegmentUrl,
+  isVirtualOrLanName, isDisallowedIp,
+  getConfig, setConfig, probeInternetInterfaces, setStreamResolver,
   serve, events, bus, ROOT, humanBytes, guessKind
 };

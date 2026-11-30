@@ -1071,7 +1071,7 @@
     var body = '<div class="wad-body">' +
       '<div class="wad-actions">' +
       '<button class="btn-primary" data-wad-play>' + iconPlay() + ' ' + (mt === 'tv' ? 'Play S1E1' : 'Play now') + '</button>' +
-      '<button class="btn-ghost" data-wad-dl>↓ Download</button>' +
+      '<button class="btn-ghost" data-wad-dl>' + (mt === 'tv' ? '↓ Download Episodes' : '↓ Download') + '</button>' +
       '<button class="btn-ghost" data-wad-src>Choose player</button>' +
       (it.anilist ? '<span class="wa-pill">AniList</span>' : '<span class="wa-pill">TMDB</span>') +
       '</div>' +
@@ -1164,11 +1164,14 @@
     var curRange = ranges[st.epChunk] || { start: 1, end: eps.length };
     var slice = eps.slice(curRange.start - 1, curRange.end);
     host.innerHTML = slice.map(function (e) {
-      return '<button class="wad-ep' + (e.episode_number === st.ep ? ' on' : '') + '" data-wad-ep="' + e.episode_number + '">' +
+      return '<div class="wad-ep-row">' +
+        '<button class="wad-ep' + (e.episode_number === st.ep ? ' on' : '') + '" data-wad-ep="' + e.episode_number + '">' +
         '<span class="wad-ep-n">' + e.episode_number + '</span>' +
         '<span class="wad-ep-tx"><b>' + esc(e.name || ('Episode ' + e.episode_number)) + '</b>' +
         '<em>' + esc([e.air_date, e.runtime ? e.runtime + 'm' : ''].filter(Boolean).join(' · ')) + '</em></span>' +
-        '<span class="wad-ep-play">▶</span></button>';
+        '<span class="wad-ep-play">▶</span></button>' +
+        '<button type="button" class="ep-dl-mini" data-wad-epdl="' + e.episode_number + '" title="Download Episode ' + e.episode_number + '" aria-label="Download Episode ' + e.episode_number + '">↓</button>' +
+        '</div>';
     }).join('');
   }
 
@@ -1286,7 +1289,7 @@
     var body = '<div class="wad-body">' +
       '<div class="wad-actions">' +
       '<button class="btn-primary" data-wad-play>' + iconPlay() + ' ' + (parts && parts.length ? 'Play E1' : 'Play now') + '</button>' +
-      '<button class="btn-ghost" data-wad-dl>↓ Download</button>' +
+      '<button class="btn-ghost" data-wad-dl>' + (series ? '↓ Download Episodes' : '↓ Download') + '</button>' +
       '<button class="btn-ghost" data-wad-src>' + (it.kind === 'yt' ? 'YouTube' : 'Source page') + '</button>' +
       (!timeBadge && badge ? '<span class="wa-pill">' + esc(badge) + '</span>' : '') +
       '</div>' +
@@ -1329,11 +1332,14 @@
     var slice = parts.slice(cur.start - 1, cur.end);
     return '<div class="wad-partshead">' + parts.length + ' episodes</div>' + tabs + slice.map(function (p, relIdx) {
       var i = (cur.start - 1) + relIdx;
-      return '<button class="wad-ep" data-wad-part="' + i + '">' +
+      return '<div class="wad-ep-row">' +
+        '<button class="wad-ep" data-wad-part="' + i + '">' +
         '<span class="wad-ep-n">' + (p.n || (i + 1)) + '</span>' +
         '<span class="wad-ep-tx"><b>' + esc(p.t || ('Episode ' + (p.n || (i + 1)))) + '</b>' +
         '<em>In-app episode</em></span>' +
-        '<span class="wad-ep-play">▶</span></button>';
+        '<span class="wad-ep-play">▶</span></button>' +
+        '<button type="button" class="ep-dl-mini" data-wad-partdl="' + i + '" title="Download Episode ' + (p.n || (i + 1)) + '" aria-label="Download Episode ' + (p.n || (i + 1)) + '">↓</button>' +
+        '</div>';
     }).join('');
   }
 
@@ -1510,6 +1516,133 @@
     }
   }
 
+  async function resolveCustomEpisodeDl(it, partUrl, epTitle, extraOpts) {
+    extraOpts = extraOpts || {};
+    var optsDl = { skipPicker: !!extraOpts.skipPicker, silent: !!extraOpts.silent };
+    var target = partUrl || it.page || it.url || '';
+    if (!target) { if (!extraOpts.silent) App.toast('Tap Play once to capture stream into Downloads.'); return; }
+    if (extraOpts.direct || /\.(?:mp4|m3u8|webm|mkv)(?:[?#]|$)/i.test(target)) {
+      window.SB_DL.start({
+        url: target, title: epTitle, poster: it.poster || '', ref: it.page || it.url || '',
+        quality: extraOpts.pickHeight ? (extraOpts.pickHeight + 'p') : 'Auto',
+        season: extraOpts.season, episode: extraOpts.episode, seriesTitle: extraOpts.seriesTitle,
+        meta: { page: target, title: epTitle },
+        adult: /^(jav|ep|ai|htv)$/.test(it.kind || '')
+      }, optsDl);
+      return;
+    }
+    try {
+      if (!extraOpts.silent) App.toast('Searching downloadable stream for ' + epTitle + '…');
+      var r = await fetch('/api/extract?url=' + encodeURIComponent(target) + '&title=' + encodeURIComponent(epTitle));
+      var j = await r.json();
+      if (j && j.ok && j.url && window.SB_DL && window.SB_DL.start) {
+        window.SB_DL.start({
+          url: j.url, title: epTitle, poster: it.poster || '', ref: target,
+          quality: extraOpts.pickHeight ? (extraOpts.pickHeight + 'p') : 'Auto',
+          season: extraOpts.season, episode: extraOpts.episode, seriesTitle: extraOpts.seriesTitle,
+          meta: { page: target, title: epTitle },
+          adult: /^(jav|ep|ai|htv)$/.test(it.kind || '')
+        }, optsDl);
+      } else if (!extraOpts.silent) {
+        App.toast('Tap Play once to capture stream into Downloads.');
+      }
+    } catch (e) {
+      if (!extraOpts.silent) App.toast('Tap Play once to capture stream into Downloads.');
+    }
+  }
+
+  async function lookupMbByTitle(title) {
+    try {
+      var r = await fetch('/api/search?keyword=' + encodeURIComponent(clean(title)) + '&page=1&perPage=6');
+      var j = await r.json();
+      var hits = (j && j.data && j.data.items) || (j && j.items) || [];
+      return hits[0] || null;
+    } catch (e) { return null; }
+  }
+
+  function openLibBatchPicker(it, dlTitle) {
+    if (!window.SBPick || !window.SB_DL) return;
+    if (it.kind === 'tmdb' || it.kind === 'country') {
+      var d = st.tmdb || {};
+      var mt = it.mt === 'tv' ? 'tv' : 'movie';
+      var baseTitle = clean(d.title || d.name || it.t || dlTitle);
+      if (mt !== 'tv') {
+        App.toast('Searching downloadable stream for ' + baseTitle + '…');
+        lookupMbByTitle(baseTitle).then(function (sub) {
+          if (sub && sub.subjectId && window.SB_DL.dlSubjectStream) {
+            window.SB_DL.dlSubjectStream(sub, it, 0, 0);
+          } else {
+            App.toast('No direct stream available — open player to capture stream.');
+          }
+        });
+        return;
+      }
+      var seasons = (d.seasons || []).filter(function (s2) { return Number(s2.season_number) > 0; }).map(function (s2) {
+        return { season: Number(s2.season_number), name: s2.name, maxEp: Number(s2.episode_count) || 0, episodes: null };
+      });
+      if (!seasons.length) seasons = [{ season: st.season || 1, name: 'Season 1', episodes: st.seasonEps || [], maxEp: (st.seasonEps || []).length }];
+      window.SBPick.openBatchEpisodePicker({
+        seriesTitle: baseTitle,
+        poster: it.poster || '',
+        seasons: seasons,
+        initialSeason: st.season || seasons[0].season,
+        existingDownloads: window.SB_DL.items ? window.SB_DL.items() : [],
+        fetchSeason: async function (se) {
+          var sd = await getJson('/tmdb/3/tv/' + enc(it.tmdb) + '/season/' + se);
+          return ((sd && sd.episodes) || []).map(function (ep) {
+            return { season: se, episode: Number(ep.episode_number) || 1, title: ep.name || ('Episode ' + ep.episode_number) };
+          });
+        },
+        onQueueEpisodes: async function (selectedList, chosenHeight) {
+          App.toast('Resolving ' + baseTitle + '…');
+          var sub = await lookupMbByTitle(baseTitle);
+          if (!sub || !sub.subjectId || !window.SB_DL.dlSubjectStream) {
+            App.toast('No downloadable source found for ' + baseTitle);
+            return;
+          }
+          var jobs = selectedList.map(function (ep) {
+            return function (qh) {
+              return window.SB_DL.dlSubjectStream(sub, it, ep.season, ep.episode, {
+                skipPicker: true, silent: true, pickHeight: qh
+              });
+            };
+          });
+          window.SB_DL.queueBatch(jobs, chosenHeight, baseTitle);
+        }
+      });
+      return;
+    }
+    var baseT = clean(it.t || dlTitle);
+    if (st.parts && st.parts.length > 1) {
+      var eps = st.parts.map(function (p, i) {
+        return { season: 1, episode: Number(p.n) || (i + 1), title: p.t || ('Episode ' + (p.n || (i + 1))), _part: p };
+      });
+      window.SBPick.openBatchEpisodePicker({
+        seriesTitle: baseT,
+        poster: it.poster || '',
+        seasons: [{ season: 1, name: 'Episodes', episodes: eps, maxEp: eps.length }],
+        initialSeason: 1,
+        existingDownloads: window.SB_DL.items ? window.SB_DL.items() : [],
+        onQueueEpisodes: function (selectedList, chosenHeight) {
+          var jobs = selectedList.map(function (ep) {
+            return function (qh) {
+              var p = ep._part || {};
+              return resolveCustomEpisodeDl(it, p.url, baseT + ' · E' + ep.episode, {
+                direct: !!p.direct, skipPicker: true, silent: true, pickHeight: qh,
+                season: 1, episode: ep.episode, seriesTitle: baseT
+              });
+            };
+          });
+          window.SB_DL.queueBatch(jobs, chosenHeight, baseT);
+        }
+      });
+      return;
+    }
+    resolveCustomEpisodeDl(it, (it.stream || it.videoUrl || (st.parts && st.parts[0] && st.parts[0].url) || ''), dlTitle, {
+      direct: !!(it.stream || it.videoUrl || (st.parts && st.parts[0] && st.parts[0].direct))
+    });
+  }
+
   function onDetailClick(e) {
     if (e.target.closest('[data-wad-back]')) { closeDetail(); return; }
     var it = st.current;
@@ -1526,35 +1659,37 @@
       }
       return;
     }
-    if (e.target.closest('[data-wad-dl]')) {
-      var dlTitle = clean(it.t || 'SuperBox') + ((it.mt === 'tv' || (st.parts && st.parts.length)) ? ' · S' + (st.season || 1) + 'E' + (st.ep || 1) : '');
-      var directUrl = it.stream || it.videoUrl || (st.parts && st.parts[0] && st.parts[0].direct ? st.parts[0].url : '');
-      if (directUrl && window.SB_DL && window.SB_DL.start) {
-        window.SB_DL.start({
-          url: directUrl,
-          title: dlTitle,
-          poster: it.poster || '',
-          ref: it.page || it.url || '',
-          adult: /^(jav|ep|ai|htv)$/.test(it.kind || '')
+    var epDlBtn = e.target.closest('[data-wad-epdl]');
+    if (epDlBtn) {
+      e.stopPropagation();
+      var epN = Number(epDlBtn.getAttribute('data-wad-epdl')) || 1;
+      var seN = st.season || 1;
+      var titleBase = clean((st.tmdb && (st.tmdb.name || st.tmdb.title)) || it.t || 'Series');
+      App.toast('Fetching stream for ' + titleBase + ' · S' + seN + 'E' + epN + '…');
+      lookupMbByTitle(titleBase).then(function (sub) {
+        if (sub && sub.subjectId && window.SB_DL && window.SB_DL.dlSubjectStream) {
+          window.SB_DL.dlSubjectStream(sub, it, seN, epN);
+        } else {
+          App.toast('No downloadable stream available right now.');
+        }
+      });
+      return;
+    }
+    var partDlBtn = e.target.closest('[data-wad-partdl]');
+    if (partDlBtn) {
+      e.stopPropagation();
+      var pidx = Number(partDlBtn.getAttribute('data-wad-partdl')) || 0;
+      var part = st.parts[pidx];
+      if (part) {
+        resolveCustomEpisodeDl(it, part.url, clean(it.t || 'Series') + ' · E' + (part.n || pidx + 1), {
+          direct: !!part.direct, season: 1, episode: Number(part.n) || (pidx + 1), seriesTitle: clean(it.t || '')
         });
-      } else {
-        App.toast('Searching downloadable stream for ' + dlTitle + '…');
-        fetch('/api/extract?url=' + encodeURIComponent(it.page || it.url || '') + '&title=' + encodeURIComponent(dlTitle))
-          .then(function (r) { return r.json(); })
-          .then(function (j) {
-            if (j && j.ok && j.url && window.SB_DL && window.SB_DL.start) {
-              window.SB_DL.start({
-                url: j.url,
-                title: dlTitle,
-                poster: it.poster || '',
-                ref: it.page || it.url || '',
-                adult: /^(jav|ep|ai|htv)$/.test(it.kind || '')
-              });
-            } else {
-              App.toast('Tap Play once to capture stream into Downloads.');
-            }
-          }).catch(function () { App.toast('Tap Play once to capture stream into Downloads.'); });
       }
+      return;
+    }
+    if (e.target.closest('[data-wad-dl]')) {
+      var dlTitle = clean(it.t || 'SuperBox') + ((it.mt === 'tv' || (st.parts && st.parts.length > 1)) ? ' · S' + (st.season || 1) + 'E' + (st.ep || 1) : '');
+      openLibBatchPicker(it, dlTitle);
       return;
     }
     if (e.target.closest('[data-wad-src]')) {

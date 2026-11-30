@@ -59,9 +59,31 @@ public class DownloadManager {
     private static final long MIN_SNIFF_BYTES = 2L * 1024 * 1024;
     private static final long MIN_PARALLEL_BYTES = 4L * 1024 * 1024;
     private static final int TAIL_RACE_THRESHOLD = 4;
+    private static final int MAX_CONCURRENT_DOWNLOADS = 2;
 
     public interface Net {
         HttpURLConnection open(String url, String referer, String range, boolean direct) throws IOException;
+    }
+
+    public interface Resolver {
+        JSONObject resolve(Item it) throws Exception;
+    }
+
+    private static class ThrottleException extends IOException {
+        final int code;
+        final long retryAfterMs;
+        final boolean fromProxy;
+        ThrottleException(int code, long retryAfterMs, boolean fromProxy) {
+            super("HTTP " + code);
+            this.code = code;
+            this.retryAfterMs = retryAfterMs;
+            this.fromProxy = fromProxy;
+        }
+    }
+
+    private static class HostThrottle {
+        volatile boolean bypassProxy = false;
+        volatile long cooldownUntil = 0L;
     }
 
     public static class Item {
@@ -99,6 +121,7 @@ public class DownloadManager {
         public int season = -1;
         public int episode = -1;
         public String seriesTitle = "";
+        public JSONObject meta = null;
         public final List<String> interfaces = new ArrayList<>();
 
         transient long lastSampleAt = 0;
@@ -107,6 +130,8 @@ public class DownloadManager {
         transient volatile long gen = 0;
         transient volatile boolean paused = false;
         transient volatile boolean cancelled = false;
+        transient volatile boolean bypassProxy = false;
+        transient volatile boolean reResolvedOnce = false;
         transient final List<HttpURLConnection> conns =
                 Collections.synchronizedList(new ArrayList<HttpURLConnection>());
 
@@ -127,6 +152,9 @@ public class DownloadManager {
         long total = 0;
         boolean ranges = false;
         String headText = "";
+        int status = 0;
+        long retryAfterMs = 0;
+        boolean throttled = false;
     }
 
     private static class MasterPlaylistInfo {
@@ -167,6 +195,7 @@ public class DownloadManager {
 
     private final Context context;
     private final Net net;
+    private volatile Resolver resolver = null;
     private final File root;
     private final File indexFile;
     private final File configFile;
@@ -174,11 +203,17 @@ public class DownloadManager {
     private final List<JSONObject> sniffed = new ArrayList<>();
     private final ExecutorService workers = Executors.newCachedThreadPool();
     private final Object lock = new Object();
+    private final Set<String> activeDownloads = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private final ConcurrentHashMap<String, HostThrottle> hostThrottles = new ConcurrentHashMap<>();
 
-    private volatile int configMaxConnections = 10;
+    private volatile int configMaxConnections = 4;
     private volatile boolean configSlowMode = false;
     private volatile long lastIfaceProbeAt = 0;
     private final List<String> cachedInterfaces = Collections.synchronizedList(new ArrayList<String>());
+
+    public void setResolver(Resolver resolver) {
+        this.resolver = resolver;
+    }
 
     public DownloadManager(Context context, Net net) {
         this.context = context.getApplicationContext();
@@ -199,7 +234,7 @@ public class DownloadManager {
             if (!configFile.exists()) return;
             JSONObject j = new JSONObject(readFile(configFile));
             configSlowMode = j.optBoolean("slowMode", false);
-            configMaxConnections = clampInt(j.optInt("maxConnections", 10), 2, 12);
+            configMaxConnections = clampInt(j.optInt("maxConnections", 4), 2, 12);
         } catch (Exception ignored) {}
     }
 
@@ -246,14 +281,23 @@ public class DownloadManager {
                 String name = ni.getName() == null ? "" : ni.getName();
                 if (!ni.isUp() || ni.isLoopback() || ni.isVirtual()) continue;
                 String low = name.toLowerCase(Locale.US);
-                if (low.contains("tun") || low.contains("wg") || low.contains("dummy")
-                        || low.contains("docker") || low.contains("veth") || low.contains("rmnet_r")) continue;
+                if (low.startsWith("ap") || low.startsWith("swlan") || low.startsWith("v4-")
+                        || low.contains("ccmni") || low.contains("clat") || low.startsWith("p2p")
+                        || low.equals("lo") || low.contains("tun") || low.contains("tap")
+                        || low.contains("wg") || low.contains("ipsec") || low.contains("dummy")
+                        || low.contains("docker") || low.contains("veth") || low.startsWith("br-")
+                        || low.contains("rmnet_r") || low.contains("r_rmnet") || low.contains("epdg")
+                        || (low.startsWith("wlan") && (low.contains("ap") || "wlan1".equals(low)))) {
+                    continue;
+                }
                 Enumeration<InetAddress> addrs = ni.getInetAddresses();
                 while (addrs.hasMoreElements()) {
                     InetAddress addr = addrs.nextElement();
                     if (addr instanceof Inet4Address && !addr.isLoopbackAddress() && !addr.isLinkLocalAddress()) {
                         String ip = addr.getHostAddress();
-                        if (ip != null && !ip.startsWith("192.168.50.")) {
+                        if (ip != null && !ip.startsWith("192.168.50.")
+                                && !ip.startsWith("192.168.43.") && !ip.startsWith("192.168.49.")
+                                && !ip.startsWith("192.168.137.") && !ip.startsWith("192.0.0.")) {
                             found.add(name + " (" + ip + ")");
                         }
                     }
@@ -322,6 +366,7 @@ public class DownloadManager {
         it.season = o.optInt("season", -1);
         it.episode = o.optInt("episode", -1);
         it.seriesTitle = o.optString("seriesTitle", "");
+        it.meta = o.optJSONObject("meta");
         JSONArray qs = o.optJSONArray("qualities");
         if (qs != null) {
             for (int i = 0; i < qs.length(); i++) {
@@ -390,6 +435,7 @@ public class DownloadManager {
             if (it.season >= 0) o.put("season", it.season);
             if (it.episode >= 0) o.put("episode", it.episode);
             if (!it.seriesTitle.isEmpty()) o.put("seriesTitle", it.seriesTitle);
+            if (it.meta != null) o.put("meta", it.meta);
             o.put("playUrl", isDone
                     ? "/offline/" + it.id + "/" + ("hls".equals(it.kind) ? "index.m3u8" : "media" + extFor(it))
                     : "");
@@ -615,6 +661,137 @@ public class DownloadManager {
         synchronized (lock) { sniffed.clear(); }
     }
 
+    private static String hostOf(String url) {
+        try { return new URL(url).getHost().toLowerCase(Locale.US); } catch (Exception e) { return ""; }
+    }
+
+    private HostThrottle throttleFor(String url) {
+        String h = hostOf(url);
+        if (h.isEmpty()) return null;
+        HostThrottle ht = hostThrottles.get(h);
+        if (ht == null) {
+            HostThrottle fresh = new HostThrottle();
+            ht = hostThrottles.putIfAbsent(h, fresh);
+            if (ht == null) ht = fresh;
+        }
+        return ht;
+    }
+
+    private void markThrottled(String url, Item it, boolean wasProxy, long retryAfterMs) {
+        HostThrottle ht = throttleFor(url);
+        long wait = retryAfterMs > 0 ? retryAfterMs : 1500L;
+        if (ht != null) {
+            if (wasProxy) ht.bypassProxy = true;
+            ht.cooldownUntil = Math.max(ht.cooldownUntil, System.currentTimeMillis() + wait);
+        }
+        if (wasProxy && it != null) it.bypassProxy = true;
+    }
+
+    private static long parseRetryAfterMs(HttpURLConnection c) {
+        if (c == null) return 0L;
+        String ra = c.getHeaderField("Retry-After");
+        if (ra == null || ra.trim().isEmpty()) return 0L;
+        try {
+            long sec = Long.parseLong(ra.trim());
+            if (sec > 0) return Math.min(15000L, Math.max(1500L, sec * 1000L));
+        } catch (Exception ignored) {}
+        return 0L;
+    }
+
+    private static long throttleBackoffMs(int attempt, long retryAfterMs) {
+        long jitter = (long) (Math.random() * 450.0);
+        if (retryAfterMs > 0) return retryAfterMs + jitter;
+        return Math.min(12000L, 1500L * (1L << Math.max(0, attempt))) + jitter;
+    }
+
+    private static boolean sleepInterruptible(long ms, Item it, long gen) {
+        if (ms <= 0) return true;
+        long end = System.currentTimeMillis() + ms;
+        while (System.currentTimeMillis() < end) {
+            if (it != null && (it.paused || it.cancelled || (gen >= 0 && it.gen != gen))) return false;
+            try { Thread.sleep(Math.min(100L, Math.max(10L, end - System.currentTimeMillis()))); }
+            catch (InterruptedException ignored) { return false; }
+        }
+        return it == null || (!it.paused && !it.cancelled && (gen < 0 || it.gen == gen));
+    }
+
+    private void waitHostCooldown(String url, Item it, long gen) {
+        HostThrottle ht = throttleFor(url);
+        if (ht == null) return;
+        long rem = ht.cooldownUntil - System.currentTimeMillis();
+        if (rem > 0) sleepInterruptible(Math.min(12000L, rem), it, gen);
+    }
+
+    private static boolean isErrorLikeBody(int code, String ct, String headText, long len) {
+        if (code < 200 || code >= 400) return true;
+        String h = headText == null ? "" : headText.replace("\uFEFF", "").trim();
+        if (h.startsWith("#EXTM3U") || h.startsWith("#extm3u") || h.contains("<MPD")) return false;
+        String lowCt = ct == null ? "" : ct.toLowerCase(Locale.US);
+        if ((lowCt.contains("text/html") || lowCt.contains("application/json") || lowCt.contains("text/plain"))
+                && (len <= 0 || len < 65536)) {
+            return true;
+        }
+        if (len > 0 && len < 4096) {
+            String lh = h.toLowerCase(Locale.US);
+            if (lh.startsWith("<!doctype") || lh.startsWith("<html") || lh.startsWith("{\"")
+                    || lh.contains("too many requests") || lh.contains("rate limit")
+                    || lh.contains("access denied") || lh.contains("forbidden")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean maybeReResolve(Item it) {
+        Resolver r = this.resolver;
+        if (r == null || it == null || it.meta == null || it.reResolvedOnce) return false;
+        it.reResolvedOnce = true;
+        try {
+            JSONObject fresh = r.resolve(it);
+            if (fresh != null) {
+                String nu = fresh.optString("url", "");
+                if (nu.startsWith("http://") || nu.startsWith("https://")) {
+                    it.url = nu;
+                    String nr = fresh.optString("ref", "");
+                    if (!nr.isEmpty()) it.ref = nr;
+                    String nk = fresh.optString("kind", "");
+                    if (!nk.isEmpty()) it.kind = nk;
+                    it.bypassProxy = true;
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {}
+        return false;
+    }
+
+    private void pumpQueue() {
+        List<Item> toRun = new ArrayList<>();
+        synchronized (lock) {
+            if (activeDownloads.size() >= MAX_CONCURRENT_DOWNLOADS) return;
+            List<Item> queued = new ArrayList<>();
+            for (Item it : items.values()) {
+                if ("queued".equals(it.status) && !it.paused && !it.cancelled && !activeDownloads.contains(it.id)) {
+                    queued.add(it);
+                }
+            }
+            Collections.sort(queued, new java.util.Comparator<Item>() {
+                @Override public int compare(Item a, Item b) {
+                    return Long.compare(a.createdAt, b.createdAt);
+                }
+            });
+            for (Item it : queued) {
+                if (activeDownloads.size() + toRun.size() >= MAX_CONCURRENT_DOWNLOADS) break;
+                activeDownloads.add(it.id);
+                toRun.add(it);
+            }
+        }
+        for (final Item task : toRun) {
+            workers.submit(new Runnable() {
+                @Override public void run() { DownloadManager.this.run(task); }
+            });
+        }
+    }
+
     // ---------------------------------------------------------------- start
 
     public JSONObject start(JSONObject p) throws Exception {
@@ -635,22 +812,43 @@ public class DownloadManager {
 
         // Probe headers + first 512 bytes BEFORE classifying/queueing!
         String explicitKind = p.optString("kind", "").toLowerCase(Locale.US);
-        ProbeResult pr = inspectStream(url, p.optString("ref", ""), explicitKind);
-        String resolvedKind = !"file".equals(pr.kind) ? pr.kind : (!explicitKind.isEmpty() ? explicitKind : guessKind(url, "", ""));
+        String ref = p.optString("ref", "");
+        ProbeResult pr = inspectStream(url, ref, explicitKind);
+        String resolvedUrl = (pr.url != null && !pr.url.isEmpty()) ? pr.url : url;
+        JSONObject meta = p.optJSONObject("meta");
+        if ((pr.throttled || pr.status == 429 || pr.status == 403) && meta != null && resolver != null) {
+            Item tmp = new Item();
+            tmp.url = resolvedUrl;
+            tmp.ref = ref;
+            tmp.kind = explicitKind;
+            tmp.quality = p.optString("quality", "Auto");
+            tmp.season = p.optInt("season", -1);
+            tmp.episode = p.optInt("episode", -1);
+            tmp.meta = meta;
+            if (maybeReResolve(tmp)) {
+                resolvedUrl = tmp.url;
+                ref = tmp.ref;
+                pr = inspectStream(resolvedUrl, ref, tmp.kind);
+                if (pr.url != null && !pr.url.isEmpty()) resolvedUrl = pr.url;
+            }
+        }
+        String resolvedKind = !"file".equals(pr.kind) ? pr.kind : (!explicitKind.isEmpty() ? explicitKind : guessKind(resolvedUrl, "", ""));
         if ("dash".equals(resolvedKind)) {
             throw new IllegalArgumentException("DASH downloads are not supported yet");
         }
+        long optSize = p.optLong("size", 0);
+        long safeTotal = "hls".equals(resolvedKind) ? 0L : (pr.total > 0 ? pr.total : (optSize >= 65536 ? optSize : 0L));
 
         synchronized (lock) {
             Item it = new Item();
             it.id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
             it.title = safeName(p.optString("title", "SuperBox download"));
-            it.url = (pr.url != null && !pr.url.isEmpty()) ? pr.url : url;
+            it.url = resolvedUrl;
             it.kind = "hls".equals(resolvedKind) ? "hls" : ("audio".equals(resolvedKind) ? "audio" : "mp4");
             it.type = pr.type;
             it.ranges = pr.ranges;
-            it.total = "hls".equals(it.kind) ? 0 : (pr.total > 0 ? pr.total : p.optLong("size", 0));
-            it.ref = p.optString("ref", "");
+            it.total = safeTotal;
+            it.ref = ref;
             it.page = p.optString("page", "");
             it.poster = p.optString("poster", "");
             it.quality = p.optString("quality", "Auto");
@@ -659,6 +857,7 @@ public class DownloadManager {
             it.season = p.optInt("season", -1);
             it.episode = p.optInt("episode", -1);
             it.seriesTitle = p.optString("seriesTitle", "");
+            it.meta = meta;
             JSONArray qa = p.optJSONArray("qualities");
             if (qa != null) {
                 for (int i = 0; i < qa.length(); i++) {
@@ -671,12 +870,95 @@ public class DownloadManager {
             it.updatedAt = it.createdAt;
             items.put(it.id, it);
             persist(true);
-            final Item task = it;
-            workers.submit(new Runnable() {
-                @Override public void run() { DownloadManager.this.run(task); }
-            });
-            return toJson(it);
+            JSONObject out = toJson(it);
+            pumpQueue();
+            return out;
         }
+    }
+
+    public JSONObject probeForPicker(JSONObject p) {
+        JSONObject out = new JSONObject();
+        try {
+            String url = p == null ? "" : p.optString("url", "").trim();
+            String ref = p == null ? "" : p.optString("ref", "").trim();
+            String hint = p == null ? "" : p.optString("kind", "").trim();
+            if (!url.startsWith("http://") && !url.startsWith("https://")) {
+                out.put("ok", false);
+                out.put("error", "A http(s) stream URL is required");
+                out.put("variants", new JSONArray());
+                return out;
+            }
+            ProbeResult pr = inspectStream(url, ref, hint);
+            JSONArray variants = new JSONArray();
+            int duration = 0;
+            String useUrl = (pr.url != null && !pr.url.isEmpty()) ? pr.url : url;
+            if ("hls".equals(pr.kind)) {
+                Item dummy = new Item();
+                dummy.url = useUrl;
+                dummy.ref = ref;
+                try {
+                    String body = trimBom(fetchText(dummy, useUrl, true));
+                    if (body.contains("#EXT-X-STREAM-INF")) {
+                        MasterPlaylistInfo master = parseMasterPlaylist(body, useUrl);
+                        if (!master.variants.isEmpty()) {
+                            try {
+                                String vBody = trimBom(fetchText(dummy, master.variants.get(0).url, true));
+                                duration = parseMediaPlaylist(vBody, master.variants.get(0).url).duration;
+                            } catch (Exception ignored) {}
+                            for (VariantInfo v : master.variants) {
+                                JSONObject vo = new JSONObject();
+                                vo.put("url", v.url);
+                                vo.put("label", v.label);
+                                vo.put("bandwidth", v.bw);
+                                vo.put("height", v.label.endsWith("p") ? parseLong(v.label.replace("p", ""), 0) : 0);
+                                vo.put("format", "HLS");
+                                vo.put("kind", "hls");
+                                vo.put("resolution", v.resolution == null ? "" : v.resolution);
+                                long estSize = (duration > 0 && v.bw > 0) ? (v.bw / 8L) * duration : 0L;
+                                vo.put("size", estSize);
+                                vo.put("sizeHuman", estSize > 0 ? "~" + human(estSize) : "");
+                                variants.put(vo);
+                            }
+                        }
+                    } else if (body.contains("#EXTM3U")) {
+                        duration = parseMediaPlaylist(body, useUrl).duration;
+                        JSONObject vo = new JSONObject();
+                        vo.put("url", useUrl);
+                        vo.put("label", "Auto");
+                        vo.put("format", "HLS");
+                        vo.put("kind", "hls");
+                        vo.put("size", 0L);
+                        vo.put("sizeHuman", "");
+                        variants.put(vo);
+                    }
+                } catch (Exception ignored) {}
+            } else if (pr.status >= 200 && pr.status < 400) {
+                JSONObject vo = new JSONObject();
+                vo.put("url", useUrl);
+                vo.put("label", p != null && !p.optString("quality", "").isEmpty() ? p.optString("quality") : "Original");
+                vo.put("format", pr.kind.toUpperCase(Locale.US));
+                vo.put("kind", "audio".equals(pr.kind) ? "audio" : "mp4");
+                vo.put("size", pr.total);
+                vo.put("sizeHuman", pr.total > 0 ? human(pr.total) : "");
+                variants.put(vo);
+            }
+            out.put("ok", pr.status >= 200 && pr.status < 400);
+            out.put("status", pr.status);
+            out.put("throttled", pr.throttled);
+            out.put("kind", pr.kind);
+            out.put("url", useUrl);
+            out.put("total", pr.total);
+            out.put("totalHuman", pr.total > 0 ? human(pr.total) : "");
+            out.put("duration", duration);
+            out.put("variants", variants);
+        } catch (Exception e) {
+            try {
+                out.put("ok", false);
+                out.put("error", String.valueOf(e.getMessage()));
+                out.put("variants", new JSONArray());
+            } catch (Exception ignored) {}
+        }
+        return out;
     }
 
     public JSONObject pause(String id) {
@@ -685,6 +967,7 @@ public class DownloadManager {
         it.paused = true;
         it.gen++;
         it.activeWorkers = 0;
+        activeDownloads.remove(it.id);
         it.abortAll();
         synchronized (lock) {
             if ("downloading".equals(it.status) || "queued".equals(it.status)) it.status = "paused";
@@ -692,7 +975,9 @@ public class DownloadManager {
             it.eta = 0;
             it.updatedAt = System.currentTimeMillis();
             persist(true);
-            return toJson(it);
+            JSONObject out = toJson(it);
+            pumpQueue();
+            return out;
         }
     }
 
@@ -704,12 +989,11 @@ public class DownloadManager {
         }
         it.paused = false;
         it.cancelled = false;
+        it.reResolvedOnce = false;
         it.error = "";
         it.status = "queued";
         synchronized (lock) { persist(true); }
-        workers.submit(new Runnable() {
-            @Override public void run() { DownloadManager.this.run(it); }
-        });
+        pumpQueue();
         return toJson(it);
     }
 
@@ -750,6 +1034,7 @@ public class DownloadManager {
         it.cancelled = true;
         it.gen++;
         it.activeWorkers = 0;
+        activeDownloads.remove(it.id);
         it.abortAll();
         synchronized (lock) {
             it.status = "cancelled";
@@ -757,7 +1042,9 @@ public class DownloadManager {
             it.eta = 0;
             it.updatedAt = System.currentTimeMillis();
             persist(true);
-            return toJson(it);
+            JSONObject out = toJson(it);
+            pumpQueue();
+            return out;
         }
     }
 
@@ -767,11 +1054,13 @@ public class DownloadManager {
         it.paused = true;
         it.cancelled = true;
         it.gen++;
+        activeDownloads.remove(it.id);
         it.abortAll();
         synchronized (lock) {
             items.remove(it.id);
             deleteTree(new File(root, it.id));
             persist(true);
+            pumpQueue();
         }
         return true;
     }
@@ -783,6 +1072,7 @@ public class DownloadManager {
     // ---------------------------------------------------------------- run
 
     private void run(Item it) {
+        activeDownloads.add(it.id);
         final long myGen = ++it.gen;
         try {
             refreshInterfaces(false);
@@ -839,6 +1129,9 @@ public class DownloadManager {
                 persist(true);
             }
             Log.w(TAG, "download " + it.id + " failed: " + msg);
+        } finally {
+            activeDownloads.remove(it.id);
+            pumpQueue();
         }
     }
 
@@ -867,48 +1160,87 @@ public class DownloadManager {
     }
 
     private int targetConcurrency(Item it, int minW, int maxW) {
-        if (configSlowMode) return Math.min(3, maxW);
+        if (configSlowMode) return Math.min(2, maxW);
         int pref = it.maxConnections > 0 ? it.maxConnections : configMaxConnections;
         return clampInt(pref, minW, maxW);
+    }
+
+    private boolean preferDirect(String url, Item it) {
+        HostThrottle ht = throttleFor(url);
+        return (it != null && it.bypassProxy) || (ht != null && ht.bypassProxy);
     }
 
     private ProbeResult inspectStream(String url, String ref, String hint) {
         ProbeResult res = new ProbeResult();
         res.url = url;
-        for (int lane = 0; lane < 2; lane++) {
-            HttpURLConnection c = null;
-            try {
-                c = net.open(url, ref, "bytes=0-511", lane == 1);
-                c.setRequestProperty("Accept", "*/*");
-                int code = c.getResponseCode();
-                if (c.getURL() != null) res.url = c.getURL().toString();
-                String ct = c.getHeaderField("Content-Type");
-                if (ct != null) res.type = ct;
-                String ar = c.getHeaderField("Accept-Ranges");
-                String cr = c.getHeaderField("Content-Range");
-                if (cr != null) {
-                    int slash = cr.lastIndexOf('/');
-                    if (slash >= 0) res.total = parseLong(cr.substring(slash + 1), 0);
-                    res.ranges = true;
-                }
-                if (ar != null && ar.toLowerCase(Locale.US).contains("bytes")) res.ranges = true;
-                if (code == 206) res.ranges = true;
-                if (res.total <= 0) {
-                    long cl = parseLong(c.getHeaderField("Content-Length"), 0);
-                    if (cl > 0) res.total = cl;
-                }
-                InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
-                if (is != null) {
-                    byte[] head = readStreamPrefix(c, is, 512);
-                    if (head.length > 0) {
-                        res.headText = new String(head, StandardCharsets.UTF_8);
-                        if (res.total <= 0 && code == 200 && head.length < 512) res.total = head.length;
+        boolean skipProxy = preferDirect(url, null);
+        boolean[] lanes = skipProxy ? new boolean[]{true} : new boolean[]{true, false};
+        for (boolean direct : lanes) {
+            for (int retry = 0; retry < 2; retry++) {
+                HttpURLConnection c = null;
+                try {
+                    c = net.open(url, ref, "bytes=0-511", direct);
+                    c.setRequestProperty("Accept", "*/*");
+                    int code = c.getResponseCode();
+                    res.status = code;
+                    if (c.getURL() != null) res.url = c.getURL().toString();
+                    String ct = c.getHeaderField("Content-Type");
+                    long ra = parseRetryAfterMs(c);
+                    if (ra > res.retryAfterMs) res.retryAfterMs = ra;
+                    if (code == 429 || code == 503 || code == 403) {
+                        res.throttled = true;
+                        markThrottled(url, null, !direct, ra);
+                        if (!direct) break; // Immediately try direct
+                        if (retry == 0 && code != 403) {
+                            sleepInterruptible(throttleBackoffMs(0, ra > 0 ? ra : 1500L), null, -1);
+                            continue;
+                        }
+                        break;
                     }
+                    if (code < 200 || code >= 400) break;
+                    long hdrTotal = 0L;
+                    boolean hdrRanges = false;
+                    String ar = c.getHeaderField("Accept-Ranges");
+                    String cr = c.getHeaderField("Content-Range");
+                    if (cr != null) {
+                        int slash = cr.lastIndexOf('/');
+                        if (slash >= 0) hdrTotal = parseLong(cr.substring(slash + 1), 0);
+                        hdrRanges = true;
+                    }
+                    if (ar != null && ar.toLowerCase(Locale.US).contains("bytes")) hdrRanges = true;
+                    if (code == 206) hdrRanges = true;
+                    if (hdrTotal <= 0) {
+                        long cl = parseLong(c.getHeaderField("Content-Length"), 0);
+                        if (cl > 0) hdrTotal = cl;
+                    }
+                    String preview = "";
+                    InputStream is = c.getInputStream();
+                    if (is != null) {
+                        byte[] head = readStreamPrefix(c, is, 512);
+                        if (head.length > 0) {
+                            preview = new String(head, StandardCharsets.UTF_8);
+                        }
+                    }
+                    if (isErrorLikeBody(code, ct, preview, hdrTotal)) {
+                        break;
+                    }
+                    if (ct != null) res.type = ct;
+                    res.headText = preview;
+                    res.ranges = hdrRanges;
+                    if (hdrTotal > 0 && !(code == 200 && hdrTotal < 4096 && !preview.trim().startsWith("#EXTM3U"))) {
+                        res.total = hdrTotal;
+                    }
+                    res.throttled = false;
+                    res.kind = guessKind(res.url, res.type, res.headText);
+                    if ("file".equals(res.kind) && hint != null && !hint.isEmpty() && !"file".equals(hint)) {
+                        res.kind = hint;
+                    }
+                    return res;
+                } catch (Exception ignored) {
+                    if (retry == 0) continue;
+                } finally {
+                    if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
                 }
-                if (code >= 200 && code < 400) break;
-            } catch (Exception ignored) {
-            } finally {
-                if (c != null) try { c.disconnect(); } catch (Exception ignored) {}
             }
         }
         res.kind = guessKind(res.url, res.type, res.headText);
@@ -921,34 +1253,63 @@ public class DownloadManager {
     // ---------------------------------------------------------- MP4 / Direct
 
     private void downloadSingleStream(Item it, File out, final long gen) throws Exception {
-        HttpURLConnection c = net.open(it.url, it.ref, null, false);
-        it.conns.add(c);
         it.maxWorkers = 1;
         it.activeWorkers = 1;
+        Exception lastErr = null;
         try {
-            int code = c.getResponseCode();
-            if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
-            long cl = parseLong(c.getHeaderField("Content-Length"), 0);
-            if (cl > 0 && it.total <= 0) it.total = cl;
-            it.received = 0;
-            try (InputStream raw = c.getInputStream();
-                 InputStream in = wrapEncoding(c, raw);
-                 FileOutputStream fo = new FileOutputStream(out)) {
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = in.read(buf)) >= 0) {
-                    if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
-                    fo.write(buf, 0, n);
-                    it.received += n;
-                    persist(false);
+            for (int attempt = 0; attempt < 5; attempt++) {
+                if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
+                boolean direct = preferDirect(it.url, it) || (attempt % 2 == 0);
+                waitHostCooldown(it.url, it, gen);
+                HttpURLConnection c = net.open(it.url, it.ref, null, direct);
+                it.conns.add(c);
+                try {
+                    int code = c.getResponseCode();
+                    long ra = parseRetryAfterMs(c);
+                    if (code == 429 || code == 503 || code == 403) {
+                        markThrottled(it.url, it, !direct, ra);
+                        lastErr = new ThrottleException(code, ra, !direct);
+                        if (!direct) continue;
+                        if (code == 403 || attempt >= 2) maybeReResolve(it);
+                        sleepInterruptible(throttleBackoffMs(attempt, ra), it, gen);
+                        continue;
+                    }
+                    if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+                    String ct = c.getHeaderField("Content-Type");
+                    long cl = parseLong(c.getHeaderField("Content-Length"), 0);
+                    if (ct != null && (ct.toLowerCase(Locale.US).contains("text/html") || ct.toLowerCase(Locale.US).contains("application/json"))
+                            && (cl <= 0 || cl < 65536)) {
+                        throw new IOException("Upstream returned non-video response");
+                    }
+                    if (cl > 0 && it.total <= 0 && cl >= 4096) it.total = cl;
+                    it.received = 0;
+                    try (InputStream raw = c.getInputStream();
+                         InputStream in = wrapEncoding(c, raw);
+                         FileOutputStream fo = new FileOutputStream(out)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) >= 0) {
+                            if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
+                            fo.write(buf, 0, n);
+                            it.received += n;
+                            persist(false);
+                        }
+                        fo.getFD().sync();
+                    }
+                    if (it.total <= 0 || it.total < it.received) it.total = it.received;
+                    return;
+                } catch (Exception e) {
+                    lastErr = e;
+                    if (it.paused || it.cancelled || it.gen != gen) throw e;
+                    if (attempt < 4) sleepInterruptible(throttleBackoffMs(attempt, 0L), it, gen);
+                } finally {
+                    it.conns.remove(c);
+                    try { c.disconnect(); } catch (Exception ignored) {}
                 }
-                fo.getFD().sync();
             }
-            if (it.total <= 0 || it.total < it.received) it.total = it.received;
+            if (lastErr != null) throw lastErr;
         } finally {
             it.activeWorkers = 0;
-            it.conns.remove(c);
-            try { c.disconnect(); } catch (Exception ignored) {}
         }
     }
 
@@ -992,9 +1353,10 @@ public class DownloadManager {
         try {
             try { raf.setLength(it.total); } catch (Exception ignored) {}
 
-            final int maxWorkers = clampInt(targetConcurrency(it, 6, 12), 1, count);
-            it.maxWorkers = maxWorkers;
-            final AtomicInteger curMax = new AtomicInteger(maxWorkers);
+            final int baseWorkers = clampInt(targetConcurrency(it, 1, 12), 1, count);
+            final int maxCeiling = clampInt(configSlowMode ? 2 : Math.max(baseWorkers, 8), 1, count);
+            it.maxWorkers = maxCeiling;
+            final AtomicInteger curMax = new AtomicInteger(baseWorkers);
             final AtomicInteger consecOk = new AtomicInteger(0);
             final ConcurrentHashMap<Integer, Map<Integer, HttpURLConnection>> inFlight = new ConcurrentHashMap<>();
             final Set<Integer> commits = Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
@@ -1003,18 +1365,16 @@ public class DownloadManager {
             final Exception[] firstErr = new Exception[1];
             final AtomicInteger activeWorkers = new AtomicInteger(0);
 
-            int poolSize = Math.min(maxWorkers, count);
+            int poolSize = Math.min(maxCeiling, count);
             List<Future<?>> futures = new ArrayList<>();
             for (int w = 0; w < poolSize; w++) {
                 final int wid = w;
                 futures.add(workers.submit(new Runnable() {
                     @Override public void run() {
-                        long backoff = 200L;
                         while (!failed.get() && !fallBackToSingle.get() && !it.paused && !it.cancelled && it.gen == gen) {
                             Integer idxObj = pending.poll();
                             boolean isRace = false;
                             if (idxObj == null) {
-                                // Tail-chunk racing
                                 List<Integer> stragglers = new ArrayList<>();
                                 for (Map.Entry<Integer, Map<Integer, HttpURLConnection>> en : inFlight.entrySet()) {
                                     int k = en.getKey();
@@ -1033,7 +1393,7 @@ public class DownloadManager {
 
                             if (wid >= curMax.get() && !isRace) {
                                 pending.add(idx);
-                                try { Thread.sleep(250); } catch (InterruptedException ignored) { break; }
+                                if (!sleepInterruptible(250L, it, gen)) break;
                                 continue;
                             }
 
@@ -1048,11 +1408,12 @@ public class DownloadManager {
 
                             boolean ok = false;
                             Exception lastEx = null;
-                            for (int attempt = 0; attempt < 3; attempt++) {
+                            for (int attempt = 0; attempt < 5; attempt++) {
                                 if (failed.get() || fallBackToSingle.get() || it.paused || it.cancelled || it.gen != gen || commits.contains(idx)) {
                                     break;
                                 }
-                                boolean direct = ((idx + wid + attempt) % 2) == 0;
+                                boolean direct = preferDirect(it.url, it) || attempt != 1;
+                                waitHostCooldown(it.url, it, gen);
                                 try {
                                     byte[] buf = fetchChunk(it, idx, chunkSize, direct, wid, raceMap);
                                     if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
@@ -1072,13 +1433,13 @@ public class DownloadManager {
                                                 try { rEn.getValue().disconnect(); } catch (Exception ignored) {}
                                             }
                                         }
-                                        if (consecOk.incrementAndGet() >= 4 && curMax.get() < maxWorkers) {
+                                        if (consecOk.incrementAndGet() >= 8 && curMax.get() < maxCeiling) {
                                             curMax.incrementAndGet();
+                                            consecOk.set(0);
                                         }
                                         persist(false);
                                     }
                                     ok = true;
-                                    backoff = 200L;
                                     break;
                                 } catch (Exception e) {
                                     lastEx = e;
@@ -1087,13 +1448,17 @@ public class DownloadManager {
                                         fallBackToSingle.set(true);
                                         break;
                                     }
-                                    String m = String.valueOf(e.getMessage());
-                                    if (m.contains("HTTP 429") || m.contains("HTTP 503")) {
-                                        curMax.set(Math.max(2, curMax.get() / 2));
+                                    if (e instanceof ThrottleException) {
+                                        ThrottleException te = (ThrottleException) e;
+                                        markThrottled(it.url, it, te.fromProxy, te.retryAfterMs);
+                                        curMax.set(Math.max(1, curMax.get() / 2));
                                         consecOk.set(0);
+                                        if (te.fromProxy) continue;
+                                        if (te.code == 403 || attempt >= 2) maybeReResolve(it);
+                                        if (!sleepInterruptible(throttleBackoffMs(attempt, te.retryAfterMs), it, gen)) break;
+                                        continue;
                                     }
-                                    try { Thread.sleep(Math.min(4000L, backoff)); } catch (InterruptedException ignored) { break; }
-                                    backoff *= 2;
+                                    if (!sleepInterruptible(throttleBackoffMs(attempt, 0L), it, gen)) break;
                                 }
                             }
 
@@ -1140,6 +1505,9 @@ public class DownloadManager {
             int code = c.getResponseCode();
             if (code == 200 && it.total > want) {
                 throw new IOException("SERVER_IGNORED_RANGE");
+            }
+            if (code == 429 || code == 503 || code == 403) {
+                throw new ThrottleException(code, parseRetryAfterMs(c), !direct);
             }
             if (code != 200 && code != 206) throw new IOException("HTTP " + code);
             try (InputStream raw = new BufferedInputStream(c.getInputStream(), 65536);
@@ -1367,9 +1735,10 @@ public class DownloadManager {
         for (SegmentJob j : jobs) if (!it.doneSegs[j.jobIdx]) pending.add(j);
 
         if (!pending.isEmpty()) {
-            final int maxWorkers = clampInt(targetConcurrency(it, 6, 12), 1, totalJobs);
-            it.maxWorkers = maxWorkers;
-            final AtomicInteger curMax = new AtomicInteger(maxWorkers);
+            final int baseWorkers = clampInt(targetConcurrency(it, 1, 12), 1, totalJobs);
+            final int maxCeiling = clampInt(configSlowMode ? 2 : Math.max(baseWorkers, 8), 1, totalJobs);
+            it.maxWorkers = maxCeiling;
+            final AtomicInteger curMax = new AtomicInteger(baseWorkers);
             final AtomicInteger consecOk = new AtomicInteger(0);
             final ConcurrentHashMap<Integer, Map<Integer, HttpURLConnection>> inFlight = new ConcurrentHashMap<>();
             final Set<Integer> commits = Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
@@ -1377,13 +1746,12 @@ public class DownloadManager {
             final Exception[] firstErr = new Exception[1];
             final AtomicInteger activeWorkers = new AtomicInteger(0);
 
-            int poolSize = Math.min(maxWorkers, totalJobs);
+            int poolSize = Math.min(maxCeiling, totalJobs);
             List<Future<?>> futures = new ArrayList<>();
             for (int w = 0; w < poolSize; w++) {
                 final int wid = w;
                 futures.add(workers.submit(new Runnable() {
                     @Override public void run() {
-                        long backoff = 200L;
                         while (!failed.get() && !it.paused && !it.cancelled && it.gen == gen) {
                             SegmentJob job = pending.poll();
                             boolean isRace = false;
@@ -1405,7 +1773,7 @@ public class DownloadManager {
 
                             if (wid >= curMax.get() && !isRace) {
                                 pending.add(job);
-                                try { Thread.sleep(250); } catch (InterruptedException ignored) { break; }
+                                if (!sleepInterruptible(250L, it, gen)) break;
                                 continue;
                             }
 
@@ -1420,11 +1788,12 @@ public class DownloadManager {
 
                             boolean ok = false;
                             Exception lastEx = null;
-                            for (int attempt = 0; attempt < 3; attempt++) {
+                            for (int attempt = 0; attempt < 5; attempt++) {
                                 if (failed.get() || it.paused || it.cancelled || it.gen != gen || commits.contains(jIdx)) {
                                     break;
                                 }
-                                boolean direct = ((jIdx + wid + attempt) % 2) == 0;
+                                boolean direct = preferDirect(job.url, it) || attempt != 1;
+                                waitHostCooldown(job.url, it, gen);
                                 try {
                                     byte[] buf = fetchSegmentBytes(it, job.url, direct, 64 * 1024 * 1024, wid, raceMap);
                                     if (job.keyUri != null && keyCache.get(job.keyUri) != null) {
@@ -1445,24 +1814,27 @@ public class DownloadManager {
                                                 try { rEn.getValue().disconnect(); } catch (Exception ignored) {}
                                             }
                                         }
-                                        if (consecOk.incrementAndGet() >= 4 && curMax.get() < maxWorkers) {
+                                        if (consecOk.incrementAndGet() >= 8 && curMax.get() < maxCeiling) {
                                             curMax.incrementAndGet();
+                                            consecOk.set(0);
                                         }
                                         persist(false);
                                     }
                                     ok = true;
-                                    backoff = 200L;
                                     break;
                                 } catch (Exception e) {
                                     lastEx = e;
                                     if (commits.contains(jIdx)) { ok = true; break; }
-                                    String m = String.valueOf(e.getMessage());
-                                    if (m.contains("HTTP 429") || m.contains("HTTP 503")) {
-                                        curMax.set(Math.max(2, curMax.get() / 2));
+                                    if (e instanceof ThrottleException) {
+                                        ThrottleException te = (ThrottleException) e;
+                                        markThrottled(job.url, it, te.fromProxy, te.retryAfterMs);
+                                        curMax.set(Math.max(1, curMax.get() / 2));
                                         consecOk.set(0);
+                                        if (te.fromProxy) continue;
+                                        if (!sleepInterruptible(throttleBackoffMs(attempt, te.retryAfterMs), it, gen)) break;
+                                        continue;
                                     }
-                                    try { Thread.sleep(Math.min(4000L, backoff)); } catch (InterruptedException ignored) { break; }
-                                    backoff *= 2;
+                                    if (!sleepInterruptible(throttleBackoffMs(attempt, 0L), it, gen)) break;
                                 }
                             }
 
@@ -1558,8 +1930,24 @@ public class DownloadManager {
     }
 
     private String fetchText(Item it, String url, boolean direct) throws IOException {
-        byte[] b = fetchBytes(it, url, direct, 8 * 1024 * 1024);
-        return new String(b, StandardCharsets.UTF_8);
+        IOException last = null;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            boolean useDirect = direct || preferDirect(url, it) || attempt != 1;
+            waitHostCooldown(url, it, it != null ? it.gen : -1);
+            try {
+                byte[] b = fetchBytes(it, url, useDirect, 8 * 1024 * 1024);
+                return new String(b, StandardCharsets.UTF_8);
+            } catch (ThrottleException te) {
+                last = te;
+                markThrottled(url, it, te.fromProxy, te.retryAfterMs);
+                if (te.fromProxy) continue;
+                sleepInterruptible(throttleBackoffMs(attempt, te.retryAfterMs), it, it != null ? it.gen : -1);
+            } catch (IOException ioe) {
+                last = ioe;
+                if (it != null && (it.paused || it.cancelled)) throw ioe;
+            }
+        }
+        throw last != null ? last : new IOException("playlist fetch failed");
     }
 
     private byte[] fetchBytes(Item it, String url, boolean direct, int max) throws IOException {
@@ -1573,6 +1961,9 @@ public class DownloadManager {
         if (raceMap != null && wid >= 0) raceMap.put(wid, c);
         try {
             int code = c.getResponseCode();
+            if (code == 429 || code == 503 || code == 403) {
+                throw new ThrottleException(code, parseRetryAfterMs(c), !direct);
+            }
             if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
             try (InputStream raw = c.getInputStream();
                  InputStream in = wrapEncoding(c, raw)) {

@@ -2744,7 +2744,39 @@ function shield() {
 
 /* Offline downloads + Soul-style media sniffer (shared engine for the UI). */
 let downloads = null;
-try { downloads = require('./downloads'); } catch (e) {
+try {
+  downloads = require('./downloads');
+  if (downloads && typeof downloads.setStreamResolver === 'function') {
+    downloads.setStreamResolver(async function (it) {
+      const m = (it && it.meta) || {};
+      if (m.subjectId && m.detailPath) {
+        const se = m.se != null ? m.se : (it.season || 0);
+        const ep = m.ep != null ? m.ep : (it.episode || 0);
+        const ref = mbDetailUrl(m.detailPath);
+        const j = await mbGet('/subject/play?subjectId=' + encodeURIComponent(m.subjectId) +
+          '&detailPath=' + encodeURIComponent(m.detailPath) + '&se=' + encodeURIComponent(se) + '&ep=' + encodeURIComponent(ep), ref);
+        const sb = mbNormalizePlay(j, null, m.subjectId, m.detailPath, se, ep);
+        const qs = (sb && sb.qualities) || [];
+        const wantH = Number(String(it.quality || '').replace(/[^\d]/g, '')) || 0;
+        const pick = (wantH && qs.find((q) => q.height === wantH)) || qs[0];
+        if (pick && pick.url) {
+          const u = /^\/\//.test(pick.url) ? 'https:' + pick.url : pick.url;
+          return { url: u, ref: ref, kind: /hls/i.test(pick.format || '') || /\.m3u8/i.test(u) ? 'hls' : 'mp4' };
+        }
+      }
+      if (m.page && LIVE_PORT) {
+        const r = await fetch('http://127.0.0.1:' + LIVE_PORT + '/extract?url=' + encodeURIComponent(m.page) + (m.title ? '&title=' + encodeURIComponent(m.title) : ''));
+        if (r && r.ok) {
+          const j = await r.json();
+          if (j && j.ok && j.url) {
+            return { url: j.url, ref: m.page, kind: /\.m3u8/i.test(j.url) ? 'hls' : 'mp4' };
+          }
+        }
+      }
+      return null;
+    });
+  }
+} catch (e) {
   try { if (global.__superboxLog) global.__superboxLog('ERROR', 'downloads module: ' + e.message); } catch (e2) {}
 }
 function dl() { return downloads; }
@@ -2793,6 +2825,11 @@ async function handle(req, res){
         try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) { return sendJSON(res, 400, { ok: false, error: 'bad json' }); }
         const item = await dl().start(p);
         return sendJSON(res, 200, { ok: true, item });
+      }
+      if (path === '/api/dl/probe' && req.method === 'POST') {
+        const raw = await reqBody(req, 128 * 1024, 8000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        return sendJSON(res, 200, await dl().probeStreamForPicker(p));
       }
       if (path === '/api/dl/pause' && req.method === 'POST') {
         const raw = await reqBody(req, 64 * 1024, 5000);

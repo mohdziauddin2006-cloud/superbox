@@ -51,6 +51,8 @@
   }
 
   function scope() {
+    var picker = document.getElementById("dlPickerBackdrop");
+    if (shown(picker)) return picker;
     if (shown(ageGate)) return ageGate;
     if (shown(dlDelModal)) return dlDelModal;
     if (shown(drawer)) return drawer;
@@ -249,7 +251,7 @@
     var name = map[e.key];
     if (!name) return;
     var S = state();
-    if (S.playerOpen && !S.sheetOpen) return;      /* app.js player handler */
+    if (S.playerOpen && !S.sheetOpen && !shown(document.getElementById("dlPickerBackdrop"))) return;      /* app.js player handler */
     if (e.key === "Enter" && inTextField(document.activeElement)) return;
     if (e.key === " " && document.activeElement && document.activeElement.tagName === "BUTTON") return;
     e.preventDefault();

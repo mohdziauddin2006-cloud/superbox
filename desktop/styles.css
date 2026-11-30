@@ -3118,7 +3118,8 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 .dl-del-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .dl-del-confirm { background: #dc2626 !important; color: #fff !important; }
 .mb-ep-cell { display: flex; align-items: stretch; gap: 5px; }
-.mb-ep-cell .mb-ep { flex: 1 1 auto; }
+.mb-ep-cell .mb-ep, .mb-ep-cell > button:first-child { flex: 1 1 auto; }
+.ep-dl-batch-btn { margin-left: auto; font-size: 12px; padding: 7px 12px; }
 .ep-dl-mini {
   flex: 0 0 36px; border-radius: 12px; border: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.05); color: var(--accent); font-size: 14px; font-weight: 900;

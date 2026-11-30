@@ -30,6 +30,9 @@ android/src/com/superbox/mobile/BuildSecrets.java
 tmp_*.json
 *.tmp
 *.bak
+.archify/
+architecture.html
+architecture.*.json
 .DS_Store
 Thumbs.db
 

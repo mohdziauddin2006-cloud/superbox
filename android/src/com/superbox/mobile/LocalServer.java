@@ -127,6 +127,12 @@ public class LocalServer {
                 return openLane(url, referer, range, direct);
             }
         });
+        this.downloads.setResolver(new DownloadManager.Resolver() {
+            @Override
+            public JSONObject resolve(DownloadManager.Item it) throws Exception {
+                return resolveFreshStream(it);
+            }
+        });
     }
 
     /** Session token injected into index.html; every privileged route needs it. */
@@ -559,6 +565,10 @@ public class LocalServer {
             if ("/api/dl/start".equals(path)) {
                 sendJson(out, 200, new JSONObject().put("ok", true)
                         .put("item", downloads.start(p)).toString());
+                return;
+            }
+            if ("/api/dl/probe".equals(path)) {
+                sendJson(out, 200, downloads.probeForPicker(p).toString());
                 return;
             }
             if ("/api/dl/pause".equals(path)) {
@@ -2198,6 +2208,64 @@ public class LocalServer {
         if (ref != null && !ref.isEmpty()) c.setRequestProperty("Referer", ref);
         if (range != null) c.setRequestProperty("Range", range);
         return c;
+    }
+
+    private JSONObject resolveFreshStream(DownloadManager.Item it) throws Exception {
+        if (it == null || it.meta == null) return null;
+        String sid = it.meta.optString("subjectId", "");
+        String dp = it.meta.optString("detailPath", "");
+        if (!sid.isEmpty()) {
+            if (dp.isEmpty()) dp = resolveDetailPath(sid, it.meta.optString("title", it.title));
+            String se = String.valueOf(it.meta.optInt("se", it.season >= 0 ? it.season : 0));
+            String ep = String.valueOf(it.meta.optInt("ep", it.episode >= 0 ? it.episode : 0));
+            String ref = detailUrl(dp);
+            String pq = buildPairQuery("subjectId", sid, "detailPath", dp, "se", se, "ep", ep);
+            byte[] body = httpGetJsonBytes(API_BASE + "/subject/play?" + pq, ref, 22000);
+            if (body != null && body.length > 0 && isValidJson(body)) {
+                byte[] enriched = enrichPlayPayload(body, null, sid, dp, se, ep);
+                JSONObject root = new JSONObject(new String(enriched, "UTF-8"));
+                JSONObject sb = root.optJSONObject("sb");
+                JSONArray qs = sb != null ? sb.optJSONArray("qualities") : null;
+                if (qs != null && qs.length() > 0) {
+                    int wantH = 0;
+                    try { wantH = Integer.parseInt(it.quality.replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
+                    JSONObject chosen = qs.optJSONObject(0);
+                    if (wantH > 0) {
+                        for (int i = 0; i < qs.length(); i++) {
+                            JSONObject q = qs.optJSONObject(i);
+                            if (q != null && q.optInt("height", 0) == wantH) { chosen = q; break; }
+                        }
+                    }
+                    if (chosen != null) {
+                        String u = chosen.optString("url", "");
+                        if (u.startsWith("//")) u = "https:" + u;
+                        if (u.startsWith("http://") || u.startsWith("https://")) {
+                            JSONObject out = new JSONObject();
+                            out.put("url", u);
+                            out.put("ref", ref);
+                            String fmt = chosen.optString("format", "");
+                            out.put("kind", fmt.toUpperCase(Locale.US).contains("HLS") || u.contains(".m3u8") ? "hls" : "mp4");
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+        String page = it.meta.optString("page", "");
+        if (!page.isEmpty() && isSafeUrl(page)) {
+            JSONObject hit = sniff(page, null, 0);
+            if (hit != null && hit.optBoolean("ok", false)) {
+                String u = hit.optString("url", "");
+                if (!u.isEmpty()) {
+                    JSONObject out = new JSONObject();
+                    out.put("url", u);
+                    out.put("ref", page);
+                    out.put("kind", u.contains(".m3u8") ? "hls" : "mp4");
+                    return out;
+                }
+            }
+        }
+        return null;
     }
 
     private HttpURLConnection open(String url, String ref, String range,
