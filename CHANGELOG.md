@@ -1,9 +1,9 @@
 <div align="center">
-  <img src="assets/hero-banner.svg" alt="SuperBox 1.4.2" width="640">
+  <img src="assets/hero-banner.svg" alt="SuperBox 1.4.4" width="640">
   <h1>CHANGELOG</h1>
   <p><b>One box. Every screen.</b></p>
   <p>
-    <img alt="Version 1.4.2" src="https://img.shields.io/badge/release-v1.4.2-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Version 1.4.4" src="https://img.shields.io/badge/release-v1.4.4-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Windows and Linux" src="https://img.shields.io/badge/desktop-Windows%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Android and Android TV" src="https://img.shields.io/badge/mobile-Android%20%7C%20TV-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Offline ONNX AI" src="https://img.shields.io/badge/AI-offline%20ONNX-FFC105?style=flat-square&labelColor=0B0B0F">
@@ -14,6 +14,26 @@
 All notable changes to SuperBox are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
+
+## [1.4.4] - 2026-11-30
+
+### Added
+
+- **Quality Selector & Season Batch Episode Downloader** (`dl-pickers.js`, `/api/dl/probe`): Pre-download sheet offering `1080p Full HD`, `720p HD`, `480p SD`, `360p Data Saver`, and `Auto (Best)` with variant size estimation and optional preference saving; season tabs with `Select All` and `Select Unwatched` batch queuing across Desktop, Android Phone, and Android TV.
+- **Show-grouped Offline Library & Download Settings**: Series downloads organize into expandable show folders sorted by season and episode; global queue controls, connection limits, preferred-quality reset, and 18+ Vault toggling live cleanly inside a compact Download Settings modal.
+- **PLAYit-class internal player** (`player-playit.js`): Full-bleed `#000` cinema stage, auto-hiding vignette HUD (`3s`), buffered progress track, clickable elapsed/remaining timer, floating edge Lock / Screenshot / Rotate controls, `2.0x` long-press speed hold, double-tap `10s` seek accumulation ripples, vertical left brightness gesture (`MainActivity.setScreenBrightness` + software dimmer fallback), vertical right `0–200%` AudioContext GainNode volume boost HUD, two-finger pinch zoom (`100%–300%`) with pan & reset pill, and a right-side slide-over utility drawer (`0.25x–3.0x` speed, `.srt`/`.vtt` loader + size + delay sync, aspect framing, Repeat One, Background Play, PiP, Sleep Timer, A–B loop, Night filter, stream details).
+- **Android bridge enhancements** (`MainActivity.java`): Window screen brightness control (`setScreenBrightness`), live battery percentage readout (`getBatteryPct`), and background audio playback guard when minimized.
+
+### Changed
+
+- Redesigned Downloads header to a sleek hairline storage bar without diagnostic banners, raw CDN URLs, or boxed KPI grids; audited Light & Dark contrast (`>= 4.5:1`) across `360px–1920px`.
+- Bumped Android `versionCode=9` (`versionName=1.4.4`) and desktop/updater manifests to `1.4.4`.
+
+### Fixed
+
+- **Fixed `HTTP 429 · 0 B / 587 B` download failures**: `inspectStream()` in both `desktop/downloads.js` and `DownloadManager.java` now rejects non-2xx/HTML/JSON error responses instead of persisting error payload lengths as media sizes; honors `Retry-After` cooldowns, scales connections cleanly (`4` default, scaling up on healthy runs or halving on `429`/`503`), bypasses local tunnel on CDN throttles, and re-resolves fresh stream URLs automatically.
+- **Filtered virtual hotspot/tethering interfaces**: Excluded `ap*`, `swlan*`, `wlan1`, `v4-*`, `ccmni*`, `192.168.50.*`, `192.168.43.*`, `192.168.49.*`, and `192.0.0.*` from interface binding in both Desktop and Android downloaders.
+- Fixed background audio pausing unintentionally on Android when switching apps with Background Play enabled.
 
 ## [1.4.2] - 2026-11-29
 
