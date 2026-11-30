@@ -1072,7 +1072,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception e) {
-                return "1.4.2";
+                return "1.4.3";
             }
         }
 
