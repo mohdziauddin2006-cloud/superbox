@@ -256,21 +256,25 @@
   function normSubject(x) {
     if (!x) return null;
     var s = x.subject || x;
-    var id = s.subjectId || s.id;
-    var dp = s.detailPath;
-    if (!id || !dp) return null;
-    var poster = mediaUrl(s.cover) || mediaUrl(s.poster) || mediaUrl(x.image);
+    var id = s.subjectId || s.id || x.subjectId || x.id;
+    var dp = s.detailPath || x.detailPath || "";
+    if (!dp && (s.url || x.url)) {
+      var m = String(s.url || x.url).match(/\/movies\/([^?#]+)/i);
+      if (m && m[1]) dp = m[1].replace(/^\/+/, "");
+    }
+    if (!id) return null;
+    var poster = mediaUrl(s.cover) || mediaUrl(s.poster) || mediaUrl(x.image) || mediaUrl(x.poster);
     var still = mediaUrl(s.stills) || poster;
     var genre = s.genre;
     if (Array.isArray(genre)) genre = genre.join(", ");
     return {
       id: String(id),
-      dp: String(dp),
-      t: s.title || s.name || x.title || "",
+      dp: String(dp || ""),
+      t: s.title || s.name || x.title || x.t || "",
       poster: poster,
       bg: still,
-      year: String(s.releaseDate || "").slice(0, 4),
-      rating: num(s.imdbRatingValue, 0) > 0 ? num(s.imdbRatingValue, 0).toFixed(1) : "",
+      year: String(s.releaseDate || x.year || "").slice(0, 4),
+      rating: num(s.imdbRatingValue, 0) > 0 ? num(s.imdbRatingValue, 0).toFixed(1) : (x.rating ? String(x.rating) : ""),
       genre: String(genre || ""),
       country: String(s.countryName || ""),
       stype: num(s.subjectType, 0),
@@ -458,8 +462,15 @@
     return "SERIES";
   }
 
+  function isLibraryItem(it) {
+    return !!(it && !it.dp && (it.tmdb || it.kind || it.arc || it.vid || it.page || it.u));
+  }
+
   function card(it, opts) {
     if (!it) return "";
+    if (isLibraryItem(it) && window.LIB && window.LIB.cards) {
+      return window.LIB.cards([it], opts);
+    }
     opts = opts || {};
     var tag = tagFor(it);
     var gold = it.stype === 1 ? "" : " gold";
@@ -1570,7 +1581,7 @@
   }
 
   function getDetailCache(item) {
-    var key = item.id + "|" + item.dp;
+    var key = (item.id || "") + "|" + (item.dp || "");
     var hit = S.detailCache.get(key);
     if (hit && Date.now() - hit.at < 300000) return hit.data;
     return null;
@@ -1579,16 +1590,57 @@
   async function fetchDetail(item) {
     var cached = getDetailCache(item);
     if (cached) return cached;
-    var j = await api("detail?subjectId=" + enc(item.id) + "&detailPath=" + enc(item.dp) + "&se=0");
+    var q = "subjectId=" + enc(item.id || "") + "&detailPath=" + enc(item.dp || "") +
+      "&se=0" + (item.t ? "&title=" + enc(item.t) : "");
+    var j = null;
+    try {
+      j = await api("detail?" + q);
+    } catch (e1) {
+      await new Promise(function (r) { setTimeout(r, 380); });
+      try {
+        j = await api("detail?" + q);
+      } catch (e2) {
+        j = await api("episodes?" + q).catch(function () { return null; });
+      }
+    }
     var d = j && j.data;
+    if (!d || !d.subject) {
+      if (item.id && item.t) {
+        var pj = await api("play?subjectId=" + enc(item.id) + "&detailPath=" + enc(item.dp || "") +
+          "&se=" + (item.stype && item.stype !== 1 ? 1 : 0) + "&ep=" + (item.stype && item.stype !== 1 ? 1 : 0))
+          .catch(function () { return null; });
+        var pd = (pj && pj.data) || {};
+        if (qualityList(pd).length || (pj && pj.sb && pj.sb.playable)) {
+          d = {
+            subject: {
+              subjectId: String(item.id),
+              detailPath: String(item.dp || ""),
+              title: item.t,
+              description: item.desc || "",
+              cover: item.poster || "",
+              stills: item.bg || item.poster || "",
+              genre: item.genre || "",
+              releaseDate: item.year || "",
+              countryName: item.country || "",
+              imdbRatingValue: item.rating || "",
+              subjectType: item.stype || 1
+            },
+            resource: { seasons: [] }
+          };
+        }
+      }
+    }
     if (!d || !d.subject) throw new Error("detail unavailable");
     var s = d.subject;
-    s.__seasons = (d.resource && d.resource.seasons) || [];
+    if ((!s.staffList || !s.staffList.length) && Array.isArray(d.stars) && d.stars.length) {
+      s.staffList = d.stars;
+    }
+    s.__seasons = (d.resource && d.resource.seasons) || (j && j.seasons) || [];
     var seasons = seasonsOf(s);
     var isSeries = isSeriesSubject(s, seasons);
     if (isSeries && !seasons.length) seasons = [{ se: 1, maxEp: 1 }];
     var data = { s: s, d: d, item: item, seasons: seasons, isSeries: isSeries };
-    S.detailCache.set(item.id + "|" + item.dp, { at: Date.now(), data: data });
+    S.detailCache.set((item.id || "") + "|" + (item.dp || ""), { at: Date.now(), data: data });
     return data;
   }
 
@@ -1693,7 +1745,13 @@
 
   async function openDetail(item, opts) {
     if (!item) return;
+    if (isLibraryItem(item) && window.LIB && window.LIB.openItem) {
+      closeDetail(true);
+      window.LIB.openItem(item);
+      return;
+    }
     var fresh = getItem(item.id) || item;
+    S.detailLastItem = fresh;
     S.detailOpen = true;
     S.detailToken++;
     var token = S.detailToken;
@@ -1721,7 +1779,8 @@
     } catch (e) {
       if (!S.detailOpen || S.detailToken !== token) return;
       detail.innerHTML = '<button class="detail-back" data-dback="1" aria-label="Back">' + ICON.back + "</button>" +
-        '<div class="empty" style="padding-top:120px"><b>Title unavailable</b>This title could not be loaded right now.</div>';
+        '<div class="empty" style="padding-top:120px"><b>Title unavailable</b>This title could not be loaded right now.' +
+        '<div style="margin-top:16px"><button class="btn-primary" type="button" data-dretry="1">Try again</button></div></div>';
     }
   }
 
@@ -2255,6 +2314,12 @@
         }
       };
     });
+    $$(".card[data-lib]", track).forEach(function (b) {
+      b.addEventListener("click", function () {
+        closeSimilarTray();
+        closePlayer();
+      }, true);
+    });
   }
 
   async function loadPlayerSimilar(pb) {
@@ -2387,6 +2452,9 @@
       if (S.playback !== pb) return;
       var d = (j && j.data) || {};
       var qs = qualityList(d);
+      if (!qs.length && j && j.sb && Array.isArray(j.sb.qualities)) {
+        qs = qualityList({ streams: j.sb.qualities });
+      }
       if (!qs.length && isSeries && ep === 1 && !opts.noFallback) {
         var sn = seasons.filter(function (x) { return x.se === se; })[0];
         if (sn && sn.maxEp >= 2) {
@@ -3025,6 +3093,10 @@
       return;
     }
     if (e.target.closest("[data-dback]")) { closeDetail(); return; }
+    if (e.target.closest("[data-dretry]")) {
+      if (S.detailLastItem) openDetail(S.detailLastItem);
+      return;
+    }
     var data = S.detailData;
     if (!data) return;
     if (e.target.closest("[data-dplay]")) {

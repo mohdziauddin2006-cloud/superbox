@@ -276,6 +276,19 @@ public final class VpnManager {
         return "on".equals(state) && (warp || relayOn);
     }
 
+    /** True when the local WARP HTTP CONNECT port is accepting connections. */
+    public boolean isTunnelPortOpen() {
+        Socket s = new Socket();
+        try {
+            s.connect(new InetSocketAddress(HOST, PORT), 250);
+            return true;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            try { s.close(); } catch (Exception ignored) {}
+        }
+    }
+
     /** Route for LocalServer: the verified country relay when one is active,
         otherwise null so the caller keeps using the local WARP proxy. */
     public Proxy proxyRoute() {
@@ -1096,8 +1109,8 @@ public final class VpnManager {
                 ? relayProxy
                 : new Proxy(Proxy.Type.HTTP, new InetSocketAddress(HOST, PORT));
         HttpURLConnection c = (HttpURLConnection) new URL(TRACE).openConnection(proxy);
-        c.setConnectTimeout(6000);
-        c.setReadTimeout(8000);
+        c.setConnectTimeout(7500);
+        c.setReadTimeout(11000);
         c.setUseCaches(false);
         c.setRequestProperty("User-Agent", "SuperBox/1.3");
         c.setRequestProperty("Accept", "text/plain");

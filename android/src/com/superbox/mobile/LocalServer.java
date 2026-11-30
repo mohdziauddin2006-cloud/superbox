@@ -13,12 +13,14 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.PushbackInputStream;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketAddress;
 import java.net.URL;
 import java.net.URLDecoder;
 import java.net.URLEncoder;
@@ -37,10 +39,14 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLSocketFactory;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -93,6 +99,8 @@ public class LocalServer {
     private final Map<String, byte[]> assetCache = new HashMap<>();
     private final LinkedHashMap<String, byte[]> chunkCache =
             new LinkedHashMap<>(64, 0.75f, true);
+    private final Map<String, String[]> dohCache = new HashMap<>();
+    private static final long DOH_CACHE_MS = 15L * 60L * 1000L;
     private final String token;
     private final File diskDir;
     private final SecureRandom random = new SecureRandom();
@@ -172,8 +180,8 @@ public class LocalServer {
         try {
             String cacheKey = "api:/api/home?|" + SITE + "/";
             if (diskGet(cacheKey, API_CACHE_MS) == null && apiCacheGet(cacheKey, API_CACHE_MS) == null) {
-                byte[] body = httpGetBytes(API_BASE + "/home", SITE + "/", 12000);
-                if (body != null && body.length > 0) {
+                byte[] body = httpGetJsonBytes(API_BASE + "/home", SITE + "/", 12000);
+                if (body != null && body.length > 0 && isValidApiSuccess(body)) {
                     apiCachePut(cacheKey, body);
                     Log.i(TAG, "warm-up cached home (" + body.length + " bytes)");
                 }
@@ -307,26 +315,9 @@ public class LocalServer {
                 return;
             }
 
-            /* Kill switch: every upstream route is closed until WARP is up.
-               Local assets (HTML/JS/CSS) keep loading so the gate can paint. */
-            boolean upstream = "/img".equals(path) || "/page".equals(path)
-                    || "/reading/net".equals(path) || "/extract".equals(path)
-                    || path.startsWith("/tmdb/3/")
-                    || path.startsWith("/api/home") || path.startsWith("/api/trending")
-                    || path.startsWith("/api/detail") || path.startsWith("/api/play")
-                    || path.startsWith("/api/rec") || path.startsWith("/api/search")
-                    || "/stream".equals(path) || "/raw".equals(path)
-                    || "/hls".equals(path) || "/hlsseg".equals(path)
-                    || "/dash".equals(path) || "/dashseg".equals(path);
-            /* A manual OFF is an explicit direct route, not an offline state.
-               Every other upstream route still waits for the tunnel. */
-            boolean bypass = vpn != null && vpn.isBypassed();
-            if (upstream && (vpn == null || (!vpn.isOn() && !bypass))) {
-                send(out, 503, "application/json; charset=utf-8",
-                        bytes("{\"error\":\"vpn_offline\",\"message\":\"SuperBox Shield is not connected. Upstream routes stay closed until the tunnel is up.\"}"),
-                        "Cache-Control: no-store\r\nRetry-After: 4\r\n");
-                return;
-            }
+            /* Shield routing: prefer the active WARP / regional relay when
+               ready, and gracefully fall back to direct instead of failing
+               with 503 while connecting, switching regions, or repairing. */
 
             if ("/reading/net".equals(path)) {
                 byte[] body = readRequestBody(in, headers);
@@ -440,79 +431,79 @@ public class LocalServer {
             sendJson(out, 400, "{\"ok\":false,\"error\":\"method not allowed\"}");
             return;
         }
-        HttpURLConnection c = null;
-        try {
-            c = (HttpURLConnection) new URL(netUrl).openConnection(routeFor(netUrl));
-            c.setConnectTimeout(12000);
-            c.setReadTimeout(24000);
-            c.setInstanceFollowRedirects(true);
-            c.setUseCaches(false);
-            c.setRequestMethod(method);
-            boolean mangadex = "api.mangadex.org".equalsIgnoreCase(host);
-            c.setRequestProperty("User-Agent", mangadex
-                    ? "SuperBox/1.3 (+https://github.com/mohdziauddin2006-cloud/superbox)" : UA);
-            c.setRequestProperty("Accept", "application/json,text/plain;q=0.9,*/*;q=0.8");
-            c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
-            c.setRequestProperty("Cache-Control", "no-cache");
-            c.setRequestProperty("Connection", "close");
-            JSONObject wanted = p.optJSONObject("headers");
-            if (wanted != null) {
-                java.util.Iterator<String> keys = wanted.keys();
-                while (keys.hasNext()) {
-                    String k = keys.next();
-                    if (!k.matches("(?i)accept|accept-language|authorization|auth|os|user-agent|content-type|x-[a-z0-9-]{1,60}")) continue;
-                    String v = wanted.optString(k, "");
-                    if (v.isEmpty() || v.length() > 4096 || v.indexOf('\r') >= 0 || v.indexOf('\n') >= 0) continue;
-                    c.setRequestProperty(k, v);
-                }
-            }
-            String origin = "https://www.toonsutra.com/";
-            if (host.endsWith("allanime.day") || host.endsWith("allmanga.to")) origin = "https://allmanga.to/";
-            else if (host.endsWith("mangadex.org")) origin = "https://mangadex.org/";
-            else if (host.equals("tapas.io") || host.endsWith(".tapas.io")) origin = "https://tapas.io/";
-            else {
-                try { origin = new URL(netUrl).getProtocol() + "://" + host + "/"; } catch (Exception ignored) {}
-            }
-            c.setRequestProperty("Referer", origin);
-            c.setRequestProperty("Origin", origin.replaceAll("/$", ""));
-            if ("POST".equals(method)) {
-                c.setDoOutput(true);
-                byte[] body = p.optString("body", "").getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                c.setFixedLengthStreamingMode(body.length);
-                OutputStream os = c.getOutputStream();
-                os.write(body);
-                os.close();
-            }
-            int code = c.getResponseCode();
-            InputStream is = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
-            ByteArrayOutputStream buf = new ByteArrayOutputStream();
-            if (is != null) {
-                byte[] chunk = new byte[8192];
-                int n;
-                while ((n = is.read(chunk)) > 0) {
-                    buf.write(chunk, 0, n);
-                    if (buf.size() > 8 * 1024 * 1024) break;
-                }
-                is.close();
-            }
-            JSONObject j = new JSONObject();
-            j.put("ok", code >= 200 && code < 300);
-            j.put("status", code);
-            j.put("url", netUrl);
-            j.put("contentType", String.valueOf(c.getContentType()));
-            j.put("body", new String(buf.toByteArray(), java.nio.charset.StandardCharsets.UTF_8));
-            sendJson(out, 200, j.toString());
-        } catch (Exception e) {
-            Log.w(TAG, "reading net " + host + ": " + e.getMessage());
-            JSONObject j = new JSONObject();
+        List<Proxy> chain = buildRouteChain(netUrl);
+        Exception lastErr = null;
+        for (int ri = 0; ri < chain.size(); ri++) {
+            Proxy px = chain.get(ri);
+            HttpURLConnection c = null;
             try {
-                j.put("ok", false);
-                j.put("error", String.valueOf(e.getMessage()));
-            } catch (Exception ignored) {}
-            sendJson(out, 502, j.toString());
-        } finally {
-            if (c != null) c.disconnect();
+                c = (HttpURLConnection) new URL(netUrl).openConnection(px);
+                c.setConnectTimeout(px == Proxy.NO_PROXY ? 10000 : 12000);
+                c.setReadTimeout(24000);
+                c.setInstanceFollowRedirects(true);
+                c.setUseCaches(false);
+                c.setRequestMethod(method);
+                boolean mangadex = "api.mangadex.org".equalsIgnoreCase(host);
+                c.setRequestProperty("User-Agent", mangadex
+                        ? "SuperBox/1.3 (+https://github.com/mohdziauddin2006-cloud/superbox)" : UA);
+                c.setRequestProperty("Accept", "application/json,text/plain;q=0.9,*/*;q=0.8");
+                c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+                c.setRequestProperty("Accept-Encoding", "gzip, identity");
+                c.setRequestProperty("Cache-Control", "no-cache");
+                c.setRequestProperty("Connection", "close");
+                JSONObject wanted = p.optJSONObject("headers");
+                if (wanted != null) {
+                    java.util.Iterator<String> keys = wanted.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        if (!k.matches("(?i)accept|accept-language|authorization|auth|os|user-agent|content-type|x-[a-z0-9-]{1,60}")) continue;
+                        String v = wanted.optString(k, "");
+                        if (v.isEmpty() || v.length() > 4096 || v.indexOf('\r') >= 0 || v.indexOf('\n') >= 0) continue;
+                        c.setRequestProperty(k, v);
+                    }
+                }
+                String origin = "https://www.toonsutra.com/";
+                if (host.endsWith("allanime.day") || host.endsWith("allmanga.to")) origin = "https://allmanga.to/";
+                else if (host.endsWith("mangadex.org")) origin = "https://mangadex.org/";
+                else if (host.equals("tapas.io") || host.endsWith(".tapas.io")) origin = "https://tapas.io/";
+                else {
+                    try { origin = new URL(netUrl).getProtocol() + "://" + host + "/"; } catch (Exception ignored) {}
+                }
+                c.setRequestProperty("Referer", origin);
+                c.setRequestProperty("Origin", origin.replaceAll("/$", ""));
+                if ("POST".equals(method)) {
+                    c.setDoOutput(true);
+                    byte[] body = p.optString("body", "").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    c.setFixedLengthStreamingMode(body.length);
+                    OutputStream os = c.getOutputStream();
+                    os.write(body);
+                    os.close();
+                }
+                int code = c.getResponseCode();
+                InputStream is = code >= 200 && code < 300 ? c.getInputStream() : c.getErrorStream();
+                byte[] bodyBytes = is == null ? new byte[0] : readHttpBody(c, is, 8 * 1024 * 1024);
+                if (code >= 500 && ri + 1 < chain.size()) continue;
+                JSONObject j = new JSONObject();
+                j.put("ok", code >= 200 && code < 300);
+                j.put("status", code);
+                j.put("url", netUrl);
+                j.put("contentType", String.valueOf(c.getContentType()));
+                j.put("body", new String(bodyBytes, java.nio.charset.StandardCharsets.UTF_8));
+                sendJson(out, 200, j.toString());
+                return;
+            } catch (Exception e) {
+                lastErr = e;
+            } finally {
+                if (c != null) c.disconnect();
+            }
         }
+        Log.w(TAG, "reading net " + host + ": " + (lastErr == null ? "failed" : lastErr.getMessage()));
+        JSONObject j = new JSONObject();
+        try {
+            j.put("ok", false);
+            j.put("error", lastErr == null ? "failed" : String.valueOf(lastErr.getMessage()));
+        } catch (Exception ignored) {}
+        sendJson(out, 502, j.toString());
     }
 
     // ---------------------------------------------------------------- VPN
@@ -626,27 +617,100 @@ public class LocalServer {
 
     // ---------------------------------------------------------------- API
 
+    private static String cleanParam(String v) {
+        if (v == null) return "";
+        String t = v.trim();
+        if ("undefined".equalsIgnoreCase(t) || "null".equalsIgnoreCase(t)) return "";
+        return t;
+    }
+
+    private static String param(Map<String, String> qs, String a, String b) {
+        String v = cleanParam(qs.get(a));
+        if (!v.isEmpty()) return v;
+        return b == null ? "" : cleanParam(qs.get(b));
+    }
+
     private void handleApi(OutputStream out, String path, Map<String, String> qs) throws IOException {
         String upstreamPath;
         String ref = SITE + "/";
         String keyQuery = "";
+
+        String sid = param(qs, "subjectId", "id");
+        String dp = param(qs, "detailPath", "dp");
+        String titleHint = cleanParam(qs.get("title"));
+        String seParam = cleanParam(qs.get("se"));
+        String epParam = cleanParam(qs.get("ep"));
 
         if ("/api/home".equals(path)) {
             upstreamPath = "/home";
         } else if ("/api/trending".equals(path)) {
             upstreamPath = "/subject/trending";
             keyQuery = buildQuery(qs, "page", "perPage", "tabId");
-        } else if ("/api/detail".equals(path)) {
-            upstreamPath = "/detail";
-            keyQuery = buildQuery(qs, "subjectId", "detailPath", "se");
-            ref = detailUrl(qs.get("detailPath"));
+        } else if ("/api/detail".equals(path) || "/api/episodes".equals(path)) {
+            if (sid.isEmpty() && dp.isEmpty() && titleHint.isEmpty()) {
+                sendJson(out, 400, "{\"code\":400,\"message\":\"missing subjectId\",\"data\":null}");
+                return;
+            }
+            byte[] detailBody = resolveDetailBytes(sid, dp, seParam.isEmpty() ? "0" : seParam, titleHint);
+            if (detailBody == null || !hasDetailSubject(detailBody)) {
+                sendJson(out, 502, "{\"code\":502,\"message\":\"title detail unavailable\",\"data\":null}");
+                return;
+            }
+            detailBody = enrichDetailPayload(detailBody);
+            if ("/api/episodes".equals(path)) {
+                byte[] epBody = buildEpisodesPayload(detailBody, sid, dp);
+                send(out, 200, "application/json; charset=utf-8", epBody,
+                        "Cache-Control: private, max-age=60\r\nX-SuperBox-Cache: MISS\r\n");
+                return;
+            }
+            send(out, 200, "application/json; charset=utf-8", detailBody,
+                    "Cache-Control: private, max-age=60\r\nX-SuperBox-Cache: MISS\r\n");
+            return;
         } else if ("/api/play".equals(path)) {
-            upstreamPath = "/subject/play";
-            keyQuery = buildQuery(qs, "subjectId", "detailPath", "se", "ep");
-            ref = detailUrl(qs.get("detailPath"));
+            if (sid.isEmpty() && dp.isEmpty()) {
+                sendJson(out, 400, "{\"code\":400,\"message\":\"missing subjectId/detailPath\",\"data\":null}");
+                return;
+            }
+            if (dp.isEmpty() && !sid.isEmpty()) {
+                dp = resolveDetailPath(sid, titleHint);
+            }
+            String se = seParam.isEmpty() ? "0" : seParam;
+            String ep = epParam.isEmpty() ? "0" : epParam;
+            ref = detailUrl(dp);
+            String playQuery = buildPairQuery("subjectId", sid, "detailPath", dp, "se", se, "ep", ep);
+            String playCacheKey = "api:/api/play?" + playQuery + "|" + ref;
+            CacheEntry playHit = apiCacheGet(playCacheKey, 45000L);
+            if (playHit != null) {
+                send(out, 200, "application/json; charset=utf-8", playHit.body,
+                        "Cache-Control: private, max-age=30\r\nX-SuperBox-Cache: HIT\r\n");
+                return;
+            }
+            byte[] body = httpGetJsonBytes(API_BASE + "/subject/play?" + playQuery, ref, 22000);
+            if (!isPlayable(body)) {
+                String altSe = ("0".equals(se) && "0".equals(ep)) ? "1" : "0";
+                String altEp = ("0".equals(se) && "0".equals(ep)) ? "1" : "0";
+                if (("0".equals(se) && "0".equals(ep)) || ("1".equals(se) && "1".equals(ep))) {
+                    String altQuery = buildPairQuery("subjectId", sid, "detailPath", dp, "se", altSe, "ep", altEp);
+                    byte[] altBody = httpGetJsonBytes(API_BASE + "/subject/play?" + altQuery, ref, 22000);
+                    if (altBody != null && isPlayable(altBody)) body = altBody;
+                }
+            }
+            if (body == null || body.length == 0 || !isValidJson(body)) {
+                sendJson(out, 502, "{\"code\":502,\"message\":\"stream unavailable\",\"data\":null}");
+                return;
+            }
+            byte[] detForPlay = (!sid.isEmpty()) ? resolveDetailBytes(sid, dp, "0", titleHint) : null;
+            body = enrichPlayPayload(body, detForPlay, sid, dp, se, ep);
+            if (isPlayable(body)) {
+                apiCachePut(playCacheKey, body);
+            }
+            send(out, 200, "application/json; charset=utf-8", body,
+                    "Cache-Control: private, max-age=30\r\nX-SuperBox-Cache: MISS\r\n");
+            return;
         } else if ("/api/rec".equals(path)) {
             upstreamPath = "/subject/detail-rec";
-            keyQuery = buildQuery(qs, "subjectId", "page", "perPage");
+            keyQuery = buildPairQuery("subjectId", sid, "page", cleanParam(qs.get("page")),
+                    "perPage", cleanParam(qs.get("perPage")));
         } else if ("/api/search".equals(path)) {
             upstreamPath = "/search";
             keyQuery = buildQuery(qs, "keyword", "page", "perPage");
@@ -659,7 +723,7 @@ public class LocalServer {
         CacheEntry hit = apiCacheGet(cacheKey, API_CACHE_MS);
         if (hit == null) {
             byte[] disk = diskGet(cacheKey, API_CACHE_MS);
-            if (disk != null) hit = new CacheEntry(disk, "application/json; charset=utf-8");
+            if (disk != null && isValidApiSuccess(disk)) hit = new CacheEntry(disk, "application/json; charset=utf-8");
         }
         if (hit != null) {
             send(out, 200, "application/json; charset=utf-8", hit.body,
@@ -668,35 +732,250 @@ public class LocalServer {
         }
 
         String url = API_BASE + upstreamPath + (keyQuery.isEmpty() ? "" : "?" + keyQuery);
-        byte[] body = httpGetBytes(url, ref, 22000);
-        if (body == null || body.length == 0) {
+        byte[] body = httpGetJsonBytes(url, ref, 22000);
+        if (body == null || body.length == 0 || !isValidApiSuccess(body)) {
+            byte[] stale = diskGet(cacheKey, Long.MAX_VALUE);
+            if (stale != null && isValidApiSuccess(stale)) {
+                send(out, 200, "application/json; charset=utf-8", stale,
+                        "Cache-Control: private, max-age=60\r\nX-SuperBox-Cache: STALE\r\n");
+                return;
+            }
             sendJson(out, 502, "{\"code\":502,\"message\":\"catalogue unavailable\",\"data\":null}");
             return;
-        }
-        // Some catalogue rows report a film as se=0/ep=0 while the signed
-        // play endpoint only answers for se=1/ep=1 (and vice versa). Only an
-        // EMPTY ladder triggers the alternate call, never a real episode.
-        if ("/api/play".equals(path) && !isPlayable(body)) {
-            String se = qs.get("se");
-            String ep = qs.get("ep");
-            if ("0".equals(se) && "0".equals(ep)) {
-                String alt = "subjectId=" + enc(qs.get("subjectId"))
-                        + "&detailPath=" + enc(qs.get("detailPath"))
-                        + "&se=1&ep=1";
-                byte[] altBody = httpGetBytes(API_BASE + upstreamPath + "?" + alt, ref, 22000);
-                if (altBody != null && isPlayable(altBody)) body = altBody;
-            }
         }
         apiCachePut(cacheKey, body);
         send(out, 200, "application/json; charset=utf-8", body,
                 "Cache-Control: private, max-age=60\r\nX-SuperBox-Cache: MISS\r\n");
     }
 
+    private byte[] resolveDetailBytes(String sid, String dp, String se, String titleHint) {
+        String keyQuery = buildPairQuery("subjectId", sid, "detailPath", dp, "se", se.isEmpty() ? "0" : se);
+        String ref = detailUrl(dp);
+        String cacheKey = "api:/api/detail?" + keyQuery + "|" + ref;
+        CacheEntry hit = apiCacheGet(cacheKey, API_CACHE_MS);
+        if (hit != null && hasDetailSubject(hit.body)) return hit.body;
+        byte[] disk = diskGet(cacheKey, API_CACHE_MS);
+        if (disk != null && hasDetailSubject(disk)) {
+            apiCachePut(cacheKey, disk);
+            return disk;
+        }
+        if (!sid.isEmpty()) {
+            byte[] body = httpGetJsonBytes(API_BASE + "/detail?" + keyQuery, ref, 22000);
+            if (hasDetailSubject(body)) {
+                apiCachePut(cacheKey, body);
+                return body;
+            }
+            if (!"1".equals(se)) {
+                String altQuery = buildPairQuery("subjectId", sid, "detailPath", dp, "se", "1");
+                byte[] altBody = httpGetJsonBytes(API_BASE + "/detail?" + altQuery, ref, 22000);
+                if (hasDetailSubject(altBody)) {
+                    apiCachePut(cacheKey, altBody);
+                    return altBody;
+                }
+            }
+        }
+        if (!titleHint.isEmpty()) {
+            try {
+                byte[] searchRaw = httpGetJsonBytes(
+                        API_BASE + "/search?keyword=" + enc(titleHint) + "&page=1&perPage=10",
+                        SITE + "/", 18000);
+                if (searchRaw != null) {
+                    JSONObject sr = new JSONObject(new String(searchRaw, "UTF-8"));
+                    JSONObject sd = sr.optJSONObject("data");
+                    JSONArray items = sd == null ? null : sd.optJSONArray("items");
+                    if (items == null && sd != null) items = sd.optJSONArray("subjectList");
+                    if (items != null && items.length() > 0) {
+                        JSONObject pick = null;
+                        for (int i = 0; i < items.length(); i++) {
+                            JSONObject cand = items.optJSONObject(i);
+                            if (cand == null) continue;
+                            if (!sid.isEmpty() && sid.equals(cand.optString("subjectId"))) { pick = cand; break; }
+                            if (pick == null && !cand.optString("subjectId").isEmpty()) pick = cand;
+                        }
+                        if (pick != null) {
+                            String rSid = pick.optString("subjectId", sid);
+                            String rDp = cleanParam(pick.optString("detailPath", dp));
+                            String rq = buildPairQuery("subjectId", rSid, "detailPath", rDp, "se", "0");
+                            byte[] recovered = httpGetJsonBytes(API_BASE + "/detail?" + rq, detailUrl(rDp), 22000);
+                            if (hasDetailSubject(recovered)) {
+                                apiCachePut(cacheKey, recovered);
+                                return recovered;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        byte[] stale = diskGet(cacheKey, Long.MAX_VALUE);
+        return hasDetailSubject(stale) ? stale : null;
+    }
+
+    private String resolveDetailPath(String sid, String titleHint) {
+        byte[] det = resolveDetailBytes(sid, "", "0", titleHint);
+        if (det == null) return "";
+        try {
+            JSONObject root = new JSONObject(new String(det, "UTF-8"));
+            JSONObject data = root.optJSONObject("data");
+            JSONObject sub = data == null ? null : data.optJSONObject("subject");
+            return sub == null ? "" : cleanParam(sub.optString("detailPath", ""));
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private static byte[] enrichDetailPayload(byte[] raw) {
+        try {
+            JSONObject root = new JSONObject(new String(raw, "UTF-8"));
+            JSONObject data = root.optJSONObject("data");
+            if (data == null) return raw;
+            JSONObject sub = data.optJSONObject("subject");
+            if (sub == null) return raw;
+            JSONArray staff = sub.optJSONArray("staffList");
+            if ((staff == null || staff.length() == 0) && data.optJSONArray("stars") != null) {
+                sub.put("staffList", data.optJSONArray("stars"));
+            }
+            return root.toString().getBytes("UTF-8");
+        } catch (Exception e) {
+            return raw;
+        }
+    }
+
+    private static byte[] buildEpisodesPayload(byte[] detailRaw, String sid, String dp) {
+        try {
+            JSONObject root = new JSONObject(new String(detailRaw, "UTF-8"));
+            JSONObject data = root.optJSONObject("data");
+            JSONObject sub = data == null ? new JSONObject() : data.optJSONObject("subject");
+            JSONObject res = data == null ? new JSONObject() : data.optJSONObject("resource");
+            JSONArray rawSeasons = res == null ? new JSONArray() : res.optJSONArray("seasons");
+            if (rawSeasons == null) rawSeasons = new JSONArray();
+            JSONArray normSeasons = new JSONArray();
+            int totalEps = 0;
+            for (int i = 0; i < rawSeasons.length(); i++) {
+                JSONObject sn = rawSeasons.optJSONObject(i);
+                if (sn == null) continue;
+                int se = sn.optInt("se", 0);
+                int maxEp = Math.min(2000, Math.max(0, sn.optInt("maxEp", 0)));
+                if (maxEp <= 0) continue;
+                JSONArray eps = new JSONArray();
+                for (int e = 1; e <= maxEp; e++) eps.put(e);
+                JSONObject ns = new JSONObject();
+                ns.put("se", se);
+                ns.put("maxEp", maxEp);
+                ns.put("episodes", eps);
+                normSeasons.put(ns);
+                totalEps += maxEp;
+            }
+            int st = sub == null ? 0 : sub.optInt("subjectType", 0);
+            boolean isSeries = st != 1 && (st == 2 || st == 3 || st == 7
+                    || normSeasons.length() > 1
+                    || (normSeasons.length() == 1 && normSeasons.optJSONObject(0).optInt("maxEp", 0) > 1));
+            JSONObject out = new JSONObject();
+            out.put("code", 0);
+            out.put("ok", true);
+            out.put("subjectId", sub != null && !sub.optString("subjectId").isEmpty() ? sub.optString("subjectId") : sid);
+            out.put("detailPath", sub != null && !sub.optString("detailPath").isEmpty() ? sub.optString("detailPath") : dp);
+            out.put("title", sub != null ? sub.optString("title", "") : "");
+            out.put("isSeries", isSeries);
+            out.put("totalEpisodes", totalEps);
+            out.put("seasons", normSeasons);
+            out.put("data", data);
+            return out.toString().getBytes("UTF-8");
+        } catch (Exception e) {
+            return detailRaw;
+        }
+    }
+
+    private static byte[] enrichPlayPayload(byte[] playRaw, byte[] detailRaw, String sid, String dp, String se, String ep) {
+        try {
+            JSONObject root = new JSONObject(new String(playRaw, "UTF-8"));
+            JSONObject d = root.optJSONObject("data");
+            if (d == null) return playRaw;
+            JSONObject sub = null;
+            if (detailRaw != null) {
+                try {
+                    JSONObject dr = new JSONObject(new String(detailRaw, "UTF-8"));
+                    JSONObject dd = dr.optJSONObject("data");
+                    if (dd != null) sub = dd.optJSONObject("subject");
+                } catch (Exception ignored) {}
+            }
+            JSONArray qualities = new JSONArray();
+            collectQualities(d.optJSONArray("streams"), "MP4", d.optDouble("videoDuration", 0), qualities);
+            collectQualities(d.optJSONArray("hls"), "HLS", d.optDouble("videoDuration", 0), qualities);
+            collectQualities(d.optJSONArray("dash"), "DASH", d.optDouble("videoDuration", 0), qualities);
+            JSONObject sb = new JSONObject();
+            sb.put("subjectId", sid);
+            sb.put("detailPath", dp);
+            sb.put("title", sub != null ? sub.optString("title", "") : "");
+            sb.put("se", parseLong(se, 0));
+            sb.put("ep", parseLong(ep, 0));
+            sb.put("playable", qualities.length() > 0);
+            sb.put("qualities", qualities);
+            root.put("sb", sb);
+            return root.toString().getBytes("UTF-8");
+        } catch (Exception e) {
+            return playRaw;
+        }
+    }
+
+    private static void collectQualities(JSONArray arr, String fallbackFormat, double fallbackDur, JSONArray out) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            Object o = arr.opt(i);
+            try {
+                if (o instanceof String) {
+                    String u = (String) o;
+                    if (u.isEmpty()) continue;
+                    JSONObject q = new JSONObject();
+                    q.put("id", u);
+                    q.put("url", u);
+                    q.put("height", 0);
+                    q.put("format", u.toLowerCase(Locale.US).contains(".m3u8") ? "HLS" : fallbackFormat);
+                    q.put("size", 0);
+                    q.put("duration", fallbackDur);
+                    out.put(q);
+                } else if (o instanceof JSONObject) {
+                    JSONObject x = (JSONObject) o;
+                    String u = x.optString("url", "");
+                    if (u.isEmpty() || x.optBoolean("vipLocked", false)) continue;
+                    String f = x.optString("format", fallbackFormat);
+                    if (f.isEmpty()) f = u.toLowerCase(Locale.US).contains(".m3u8") ? "HLS" : fallbackFormat;
+                    String rawRes = String.valueOf(x.opt("resolutions"));
+                    if (rawRes == null || "null".equals(rawRes) || rawRes.isEmpty()) {
+                        rawRes = String.valueOf(x.opt("resolution"));
+                    }
+                    int h = 0;
+                    try { h = Integer.parseInt(rawRes.split(",")[0].replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
+                    JSONObject q = new JSONObject();
+                    q.put("id", !x.optString("id").isEmpty() ? x.optString("id") : (!x.optString("streamId").isEmpty() ? x.optString("streamId") : u));
+                    q.put("url", u);
+                    q.put("height", h);
+                    q.put("format", f.toUpperCase(Locale.US));
+                    q.put("size", x.optLong("size", 0));
+                    q.put("duration", x.optDouble("duration", fallbackDur));
+                    q.put("codec", x.optString("codecName", ""));
+                    out.put(q);
+                }
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private String buildPairQuery(String... kv) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            String k = kv[i];
+            String v = kv[i + 1];
+            if (k == null || v == null || v.isEmpty()) continue;
+            if (sb.length() > 0) sb.append('&');
+            sb.append(enc(k)).append('=').append(enc(v));
+        }
+        return sb.toString();
+    }
+
     private String buildQuery(Map<String, String> qs, String... keys) {
         StringBuilder sb = new StringBuilder();
         for (String k : keys) {
-            String v = qs.get(k);
-            if (v == null || v.isEmpty()) continue;
+            String v = cleanParam(qs.get(k));
+            if (v.isEmpty()) continue;
             if (sb.length() > 0) sb.append('&');
             sb.append(enc(k)).append('=').append(enc(v));
         }
@@ -704,8 +983,41 @@ public class LocalServer {
     }
 
     private static String detailUrl(String detailPath) {
-        String dp = detailPath == null ? "" : detailPath.replaceAll("^/+", "");
-        return SITE + "/movies/" + dp;
+        String dp = cleanParam(detailPath).replaceAll("^/+", "");
+        return dp.isEmpty() ? (SITE + "/") : (SITE + "/movies/" + dp);
+    }
+
+    private static boolean isValidJson(byte[] body) {
+        if (body == null || body.length < 2) return false;
+        try {
+            String s = new String(body, "UTF-8").trim();
+            if (s.startsWith("{")) { new JSONObject(s); return true; }
+            if (s.startsWith("[")) { new JSONArray(s); return true; }
+            return false;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean isValidApiSuccess(byte[] body) {
+        if (!isValidJson(body)) return false;
+        try {
+            JSONObject root = new JSONObject(new String(body, "UTF-8"));
+            return root.opt("data") != null && root.opt("data") != JSONObject.NULL;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static boolean hasDetailSubject(byte[] body) {
+        if (!isValidJson(body)) return false;
+        try {
+            JSONObject root = new JSONObject(new String(body, "UTF-8"));
+            JSONObject data = root.optJSONObject("data");
+            return data != null && data.optJSONObject("subject") != null;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     private static boolean isPlayable(byte[] body) {
@@ -738,24 +1050,46 @@ public class LocalServer {
         return false;
     }
 
+    private byte[] httpGetJsonBytes(String url, String ref, int timeoutMs) {
+        return httpGetWithFallback(url, ref, timeoutMs, true);
+    }
+
     private byte[] httpGetBytes(String url, String ref, int timeoutMs) {
-        for (int attempt = 0; attempt < 2; attempt++) {
-            HttpURLConnection c = null;
-            try {
-                c = open(url, ref, null, 9000, timeoutMs);
-                int code = c.getResponseCode();
-                InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
-                if (is == null) return null;
-                byte[] body = readAll(is, 12 * 1024 * 1024);
-                if (code >= 200 && code < 300) return body;
-                if (attempt == 1) return body;
-            } catch (IOException e) {
-                if (attempt == 1) {
-                    Log.w(TAG, "api " + url + ": " + e.getMessage());
-                    return null;
+        return httpGetWithFallback(url, ref, timeoutMs, false);
+    }
+
+    private byte[] httpGetWithFallback(String url, String ref, int timeoutMs, boolean requireJson) {
+        List<Proxy> chain = buildRouteChain(url);
+        for (int ri = 0; ri < chain.size(); ri++) {
+            Proxy px = chain.get(ri);
+            int maxAttempts = px == Proxy.NO_PROXY ? 2 : 1;
+            for (int attempt = 0; attempt < maxAttempts; attempt++) {
+                HttpURLConnection c = null;
+                try {
+                    int connectMs = px == Proxy.NO_PROXY ? 10000 : 12000;
+                    boolean useDoh = (px == Proxy.NO_PROXY && attempt == 1);
+                    c = useDoh
+                            ? openWithDoh(url, ref, null, connectMs, timeoutMs)
+                            : openWithRedirects(url, ref, null, px, connectMs, timeoutMs);
+                    if (c == null) continue;
+                    int code = c.getResponseCode();
+                    InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                    if (is == null) continue;
+                    byte[] body = readHttpBody(c, is, 12 * 1024 * 1024);
+                    if (code >= 200 && code < 300 && body.length > 0) {
+                        if (!requireJson || isValidJson(body)) return body;
+                        Log.w(TAG, "non-json 2xx from " + (px == Proxy.NO_PROXY ? "direct" : "proxy") + " " + url);
+                        break;
+                    }
+                    Log.w(TAG, "HTTP " + code + " via " + (px == Proxy.NO_PROXY ? "direct" : "proxy") + " " + url);
+                    if (code >= 400 && code < 500 && code != 403 && code != 407 && code != 408 && code != 429) {
+                        break;
+                    }
+                } catch (IOException e) {
+                    Log.w(TAG, "api " + (px == Proxy.NO_PROXY ? "direct" : "proxy") + " " + url + ": " + e.getMessage());
+                } finally {
+                    if (c != null) c.disconnect();
                 }
-            } finally {
-                if (c != null) c.disconnect();
             }
         }
         return null;
@@ -1014,32 +1348,41 @@ public class LocalServer {
             send(out, 200, hit.type, hit.body, "Cache-Control: private, max-age=120\r\nX-SuperBox-Cache: HIT\r\n");
             return;
         }
-        HttpURLConnection c = null;
-        try {
-            c = openWeb(url, ref);
-            int code = c.getResponseCode();
-            InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
-            byte[] body = is == null ? new byte[0] : readAll(is, 12 * 1024 * 1024);
-            String type = c.getContentType();
-            if (code < 200 || code >= 300) {
-                send(out, code >= 400 ? code : 502, "text/plain", bytes("PROXY_ERROR " + code), null);
-                return;
+        List<Proxy> chain = buildRouteChain(url);
+        int lastCode = 502;
+        String lastErr = "unavailable";
+        for (int ri = 0; ri < chain.size(); ri++) {
+            Proxy px = chain.get(ri);
+            HttpURLConnection c = null;
+            try {
+                c = openWithRedirects(url, ref, null, px, px == Proxy.NO_PROXY ? 10000 : 12000, 22000);
+                int code = c.getResponseCode();
+                lastCode = code;
+                InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                byte[] body = is == null ? new byte[0] : readHttpBody(c, is, 12 * 1024 * 1024);
+                String type = c.getContentType();
+                if (code >= 200 && code < 300) {
+                    if (type == null) type = "text/html; charset=utf-8";
+                    if (body.length < 8 * 1024 * 1024) apiCachePut(key, body, type);
+                    send(out, 200, type, body, "Cache-Control: private, max-age=120\r\nX-SuperBox-Cache: MISS\r\n");
+                    return;
+                }
+                lastErr = "HTTP " + code;
+                if (code >= 400 && code < 500 && code != 403 && code != 407 && code != 408 && code != 429) break;
+            } catch (Exception e) {
+                lastErr = String.valueOf(e.getMessage());
+            } finally {
+                if (c != null) c.disconnect();
             }
-            if (type == null) type = "text/html; charset=utf-8";
-            if (body.length < 8 * 1024 * 1024) apiCachePut(key, body, type);
-            send(out, 200, type, body, "Cache-Control: private, max-age=120\r\nX-SuperBox-Cache: MISS\r\n");
-        } catch (Exception e) {
-            Log.w(TAG, "page " + url + ": " + e.getMessage());
-            send(out, 502, "text/plain", bytes("PROXY_ERROR " + e.getMessage()), null);
-        } finally {
-            if (c != null) c.disconnect();
         }
+        Log.w(TAG, "page " + url + ": " + lastErr);
+        send(out, lastCode >= 400 ? lastCode : 502, "text/plain", bytes("PROXY_ERROR " + lastErr), null);
     }
 
     /* Non-blocking TMDB key-injecting proxy: /tmdb/3/<path>?<query>.
-       Uses short connect/read timeouts, retry-with-backoff, stale disk cache
-       fallback, and clean empty fallback payloads so TMDB failures never stall
-       Android page loads or search. */
+       Uses short connect/read timeouts across active Shield + direct fallback,
+       stale disk cache fallback, and clean empty fallback payloads so TMDB
+       failures never stall Android page loads or search. */
     private void handleTmdb(OutputStream out, String path, String query) throws IOException {
         String rest = path.substring("/tmdb/3/".length());
         StringBuilder u = new StringBuilder("https://api.themoviedb.org/3/").append(rest);
@@ -1050,40 +1393,41 @@ public class LocalServer {
         CacheEntry hit = apiCacheGet(key, TMDB_CACHE_MS);
         if (hit == null) {
             byte[] disk = diskGet(key, TMDB_CACHE_MS);
-            if (disk != null) hit = new CacheEntry(disk, "application/json; charset=utf-8");
+            if (disk != null && isValidJson(disk)) hit = new CacheEntry(disk, "application/json; charset=utf-8");
         }
         if (hit != null) {
             send(out, 200, "application/json; charset=utf-8", hit.body,
                     "Cache-Control: private, max-age=3600\r\nX-SuperBox-Cache: HIT\r\n");
             return;
         }
-        int[] backoffs = new int[]{250, 600};
-        for (int attempt = 0; attempt <= 2; attempt++) {
+        List<Proxy> chain = buildRouteChain(u.toString());
+        for (int ri = 0; ri < chain.size() + 1; ri++) {
+            boolean useDoh = (ri == chain.size());
+            Proxy px = useDoh ? Proxy.NO_PROXY : chain.get(ri);
             HttpURLConnection c = null;
             try {
-                c = openWeb(u.toString(), "https://www.themoviedb.org/");
-                c.setConnectTimeout(3500);
-                c.setReadTimeout(4500);
+                c = useDoh
+                        ? openWithDoh(u.toString(), "https://www.themoviedb.org/", null, 6000, 8000)
+                        : openWithRedirects(u.toString(), "https://www.themoviedb.org/", null, px,
+                                px == Proxy.NO_PROXY ? 5500 : 4500, px == Proxy.NO_PROXY ? 8000 : 6000);
+                if (c == null) continue;
                 int code = c.getResponseCode();
                 InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
-                byte[] body = is == null ? new byte[0] : readAll(is, 12 * 1024 * 1024);
-                if (code >= 200 && code < 300 && body.length > 0) {
+                byte[] body = is == null ? new byte[0] : readHttpBody(c, is, 12 * 1024 * 1024);
+                if (code >= 200 && code < 300 && body.length > 0 && isValidJson(body)) {
                     apiCachePut(key, body, "application/json; charset=utf-8");
                     send(out, 200, "application/json; charset=utf-8", body,
                             "Cache-Control: private, max-age=3600\r\nX-SuperBox-Cache: MISS\r\n");
                     return;
                 }
-                if (code >= 400 && code < 500 && code != 429) break;
+                if (code >= 400 && code < 500 && code != 403 && code != 429) break;
             } catch (Exception ignored) {
             } finally {
                 if (c != null) c.disconnect();
             }
-            if (attempt < 2) {
-                try { Thread.sleep(backoffs[attempt]); } catch (InterruptedException ignored) { break; }
-            }
         }
         byte[] stale = diskGet(key, Long.MAX_VALUE);
-        if (stale != null && stale.length > 0) {
+        if (stale != null && stale.length > 0 && isValidJson(stale)) {
             send(out, 200, "application/json; charset=utf-8", stale,
                     "Cache-Control: private, max-age=300\r\nX-SuperBox-Cache: STALE\r\n");
             return;
@@ -1119,21 +1463,26 @@ public class LocalServer {
 
     private JSONObject sniff(String url, String ref, int depth) {
         if (depth > 2 || !isSafeUrl(url)) return null;
-        String html;
-        String type;
-        HttpURLConnection c = null;
-        try {
-            c = openWeb(url, ref);
-            int code = c.getResponseCode();
-            if (code < 200 || code >= 400) return null;
-            InputStream is = c.getInputStream();
-            byte[] body = readAll(is, 10 * 1024 * 1024);
-            type = c.getContentType();
-            html = new String(body, "UTF-8");
-        } catch (Exception e) {
-            return null;
-        } finally {
-            if (c != null) c.disconnect();
+        String html = null;
+        String type = null;
+        List<Proxy> chain = buildRouteChain(url);
+        for (int ri = 0; ri < chain.size(); ri++) {
+            Proxy px = chain.get(ri);
+            HttpURLConnection c = null;
+            try {
+                c = openWithRedirects(url, ref, null, px, 10000, 18000);
+                int code = c.getResponseCode();
+                if (code < 200 || code >= 400) continue;
+                InputStream is = c.getInputStream();
+                byte[] body = readHttpBody(c, is, 10 * 1024 * 1024);
+                type = c.getContentType();
+                html = new String(body, "UTF-8");
+                if (!html.isEmpty()) break;
+            } catch (Exception e) {
+                html = null;
+            } finally {
+                if (c != null) c.disconnect();
+            }
         }
         if (html == null || html.isEmpty()) return null;
         if (type != null && type.contains("json")) {
@@ -1360,60 +1709,70 @@ public class LocalServer {
     }
 
     private void passthrough(OutputStream out, String url, String ref, String range) throws IOException {
-        HttpURLConnection c = null;
-        try {
-            c = open(url, ref, range, 10000, 45000);
-            int code = c.getResponseCode();
-            if (code < 200 || code >= 400) {
-                Log.w(TAG, "passthrough HTTP " + code + " route=" + routeName(url));
-                send(out, 502, "text/plain", bytes("stream unavailable"), null);
+        List<Proxy> chain = buildRouteChain(url);
+        for (int ri = 0; ri < chain.size(); ri++) {
+            HttpURLConnection c = null;
+            try {
+                c = openWithRedirects(url, ref, range, chain.get(ri), 10000, 45000);
+                int code = c.getResponseCode();
+                if (code < 200 || code >= 400) {
+                    Log.w(TAG, "passthrough HTTP " + code + " route=" + routeName(url));
+                    continue;
+                }
+                long len = parseLong(c.getHeaderField("Content-Length"), -1);
+                String type = c.getContentType();
+                if (type == null) type = "video/mp4";
+                StringBuilder h = new StringBuilder();
+                String cr = c.getHeaderField("Content-Range");
+                if (cr != null) h.append("Content-Range: ").append(cr).append("\r\n");
+                h.append("Accept-Ranges: bytes\r\nCache-Control: no-store\r\n");
+                writeHeaders(out, code, type, len, h.toString());
+                InputStream is = c.getInputStream();
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
+                out.flush();
                 return;
+            } catch (IOException e) {
+                if (ri + 1 >= chain.size()) throw e;
+            } finally {
+                if (c != null) c.disconnect();
             }
-            long len = parseLong(c.getHeaderField("Content-Length"), -1);
-            String type = c.getContentType();
-            if (type == null) type = "video/mp4";
-            StringBuilder h = new StringBuilder();
-            String cr = c.getHeaderField("Content-Range");
-            if (cr != null) h.append("Content-Range: ").append(cr).append("\r\n");
-            h.append("Accept-Ranges: bytes\r\nCache-Control: no-store\r\n");
-            writeHeaders(out, code, type, len, h.toString());
-            InputStream is = c.getInputStream();
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
-            out.flush();
-        } finally {
-            if (c != null) c.disconnect();
         }
+        send(out, 502, "text/plain", bytes("stream unavailable"), null);
     }
 
     private byte[] fetchRange(String url, String ref, long start, long end) throws IOException {
         int len = (int) (end - start + 1);
-        for (int attempt = 0; attempt < 2; attempt++) {
-            HttpURLConnection c = null;
-            try {
-                c = open(url, ref, "bytes=" + start + "-" + end, 10000, 45000);
-                int code = c.getResponseCode();
-                // A 200 here means the CDN ignored the Range header. Skipping
-                // the prefix would re-download the whole file for every chunk,
-                // so reject it and retry instead.
-                if (code != 206) {
-                    throw new IOException("upstream range HTTP " + code);
+        List<Proxy> chain = buildRouteChain(url);
+        for (int ri = 0; ri < chain.size(); ri++) {
+            Proxy px = chain.get(ri);
+            for (int attempt = 0; attempt < 2; attempt++) {
+                HttpURLConnection c = null;
+                try {
+                    c = openWithRedirects(url, ref, "bytes=" + start + "-" + end, px, 10000, 45000);
+                    int code = c.getResponseCode();
+                    // A 200 here means the CDN ignored the Range header. Skipping
+                    // the prefix would re-download the whole file for every chunk,
+                    // so reject it and retry instead.
+                    if (code != 206) {
+                        throw new IOException("upstream range HTTP " + code);
+                    }
+                    InputStream is = c.getInputStream();
+                    byte[] data = new byte[len];
+                    int off = 0;
+                    while (off < len) {
+                        int n = is.read(data, off, len - off);
+                        if (n < 0) break;
+                        off += n;
+                    }
+                    if (off == len) return data;
+                    throw new IOException("short range read " + off + "/" + len);
+                } catch (IOException e) {
+                    if (attempt == 1 && ri + 1 >= chain.size()) throw e;
+                } finally {
+                    if (c != null) c.disconnect();
                 }
-                InputStream is = c.getInputStream();
-                byte[] data = new byte[len];
-                int off = 0;
-                while (off < len) {
-                    int n = is.read(data, off, len - off);
-                    if (n < 0) break;
-                    off += n;
-                }
-                if (off == len) return data;
-                throw new IOException("short range read " + off + "/" + len);
-            } catch (IOException e) {
-                if (attempt == 1) throw e;
-            } finally {
-                if (c != null) c.disconnect();
             }
         }
         throw new IOException("range failed");
@@ -1432,31 +1791,35 @@ public class LocalServer {
         boolean ranges = false;
         // A HEAD is often blocked by the media CDN and costs a full timeout
         // before the real range probe. Learn the size from a 1-byte range.
-        HttpURLConnection c = null;
-        try {
-            c = open(url, ref, "bytes=0-1", 9000, 12000);
-            int code = c.getResponseCode();
-            if (code != 206 && code != 200) {
-                Log.w(TAG, "meta HTTP " + code + " route=" + routeName(url));
-            }
-            if (code == 206 || code == 200) {
-                String cr = c.getHeaderField("Content-Range");
-                if (cr != null) {
-                    int slash = cr.lastIndexOf('/');
-                    if (slash >= 0) total = parseLong(cr.substring(slash + 1), -1);
+        List<Proxy> chain = buildRouteChain(url);
+        for (int ri = 0; ri < chain.size(); ri++) {
+            HttpURLConnection c = null;
+            try {
+                c = openWithRedirects(url, ref, "bytes=0-1", chain.get(ri), 9000, 12000);
+                int code = c.getResponseCode();
+                if (code != 206 && code != 200) {
+                    Log.w(TAG, "meta HTTP " + code + " route=" + routeName(url));
                 }
-                if (total <= 0 && code == 200) {
-                    total = parseLong(c.getHeaderField("Content-Length"), -1);
+                if (code == 206 || code == 200) {
+                    String cr = c.getHeaderField("Content-Range");
+                    if (cr != null) {
+                        int slash = cr.lastIndexOf('/');
+                        if (slash >= 0) total = parseLong(cr.substring(slash + 1), -1);
+                    }
+                    if (total <= 0 && code == 200) {
+                        total = parseLong(c.getHeaderField("Content-Length"), -1);
+                    }
+                    String t = c.getContentType();
+                    if (t != null) type = t;
+                    ranges = code == 206 || "bytes".equalsIgnoreCase(c.getHeaderField("Accept-Ranges"));
+                    try { c.getInputStream().read(); } catch (Exception ignored) {}
+                    if (total > 0 || code == 206) break;
                 }
-                String t = c.getContentType();
-                if (t != null) type = t;
-                ranges = code == 206 || "bytes".equalsIgnoreCase(c.getHeaderField("Accept-Ranges"));
-                try { c.getInputStream().read(); } catch (Exception ignored) {}
+            } catch (Exception e) {
+                Log.w(TAG, "meta " + routeName(url) + ": " + e);
+            } finally {
+                if (c != null) c.disconnect();
             }
-        } catch (Exception e) {
-            Log.w(TAG, "meta " + routeName(url) + ": " + e);
-        } finally {
-            if (c != null) c.disconnect();
         }
         Meta m = new Meta(total, type, ranges);
         synchronized (metaCache) {
@@ -1495,8 +1858,8 @@ public class LocalServer {
             send(out, 502, "text/plain", bytes("playlist unavailable"), null);
             return;
         }
-        String text = new String(body, "UTF-8");
-        if (!text.startsWith("#EXTM3U")) {
+        String text = new String(body, "UTF-8").replace("\uFEFF", "");
+        if (!text.trim().startsWith("#EXTM3U")) {
             send(out, 200, "application/octet-stream", body, "Cache-Control: no-store\r\n");
             return;
         }
@@ -1535,30 +1898,34 @@ public class LocalServer {
             return;
         }
         String referer = ref == null || ref.isEmpty() ? null : ref;
-        HttpURLConnection c = null;
-        try {
-            c = open(url, referer, headers.get("range"), 9000, 45000);
-            int code = c.getResponseCode();
-            if (code < 200 || code >= 400) {
-                send(out, 502, "text/plain", bytes("segment unavailable"), null);
+        List<Proxy> chain = buildRouteChain(url);
+        for (int ri = 0; ri < chain.size(); ri++) {
+            HttpURLConnection c = null;
+            try {
+                c = openWithRedirects(url, referer, headers.get("range"), chain.get(ri), 9000, 45000);
+                int code = c.getResponseCode();
+                if (code < 200 || code >= 400) continue;
+                long len = parseLong(c.getHeaderField("Content-Length"), -1);
+                String type = c.getContentType();
+                if (type == null || type.contains("octet-stream")) type = defaultType == null ? "application/octet-stream" : defaultType;
+                StringBuilder h = new StringBuilder();
+                String cr = c.getHeaderField("Content-Range");
+                if (cr != null) h.append("Content-Range: ").append(cr).append("\r\n");
+                h.append("Accept-Ranges: bytes\r\nCache-Control: private, max-age=60\r\n");
+                writeHeaders(out, code, type, len, h.toString());
+                InputStream is = c.getInputStream();
+                byte[] buf = new byte[65536];
+                int n;
+                while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
+                out.flush();
                 return;
+            } catch (IOException e) {
+                if (ri + 1 >= chain.size()) throw e;
+            } finally {
+                if (c != null) c.disconnect();
             }
-            long len = parseLong(c.getHeaderField("Content-Length"), -1);
-            String type = c.getContentType();
-            if (type == null || type.contains("octet-stream")) type = defaultType == null ? "application/octet-stream" : defaultType;
-            StringBuilder h = new StringBuilder();
-            String cr = c.getHeaderField("Content-Range");
-            if (cr != null) h.append("Content-Range: ").append(cr).append("\r\n");
-            h.append("Accept-Ranges: bytes\r\nCache-Control: private, max-age=60\r\n");
-            writeHeaders(out, code, type, len, h.toString());
-            InputStream is = c.getInputStream();
-            byte[] buf = new byte[65536];
-            int n;
-            while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
-            out.flush();
-        } finally {
-            if (c != null) c.disconnect();
         }
+        send(out, 502, "text/plain", bytes("segment unavailable"), null);
     }
 
     private String rewriteUriAttributes(String line, String base, String ref) {
@@ -1809,17 +2176,174 @@ public class LocalServer {
 
     private HttpURLConnection open(String url, String ref, String range,
                                    int connectMs, int readMs) throws IOException {
-        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(routeFor(url));
+        return openWithProxy(url, ref, range, routeFor(url), connectMs, readMs);
+    }
+
+    private HttpURLConnection openWithRedirects(String url, String ref, String range,
+                                                Proxy proxy, int connectMs, int readMs) throws IOException {
+        String cur = url;
+        for (int hop = 0; hop < 5; hop++) {
+            HttpURLConnection c = openWithProxy(cur, ref, range, proxy, connectMs, readMs);
+            c.setInstanceFollowRedirects(false);
+            int code = c.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = c.getHeaderField("Location");
+                c.disconnect();
+                if (loc == null || loc.isEmpty()) throw new IOException("redirect without Location");
+                URL next = new URL(new URL(cur), loc);
+                cur = next.toString();
+                if (!isSafeUrl(cur)) throw new IOException("unsafe redirect target");
+                continue;
+            }
+            return c;
+        }
+        throw new IOException("too many redirects");
+    }
+
+    private HttpURLConnection openWithProxy(String url, String ref, String range,
+                                            Proxy proxy, int connectMs, int readMs) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection(proxy == null ? Proxy.NO_PROXY : proxy);
         c.setConnectTimeout(connectMs);
         c.setReadTimeout(readMs);
         c.setInstanceFollowRedirects(true);
         c.setUseCaches(false);
         c.setRequestProperty("User-Agent", UA);
-        c.setRequestProperty("Accept", "*/*");
-        c.setRequestProperty("Accept-Encoding", "identity");
+        String h = hostOf(url);
+        boolean isMb = h != null && (h.contains("aoneroom") || h.contains("moviebox"));
+        boolean isMdApi = "api.mangadex.org".equals(h);
+        if (isMdApi) {
+            c.setRequestProperty("User-Agent", "SuperBox/1.3 (+https://github.com/mohdziauddin2006-cloud/superbox)");
+        }
+        c.setRequestProperty("Accept", isMb ? "application/json, text/plain, */*" : "*/*");
+        c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
+        c.setRequestProperty("Accept-Encoding", range != null ? "identity" : "gzip, deflate, identity");
         c.setRequestProperty("Connection", "close");
         if (ref != null && !ref.isEmpty()) c.setRequestProperty("Referer", ref);
         if (range != null) c.setRequestProperty("Range", range);
+        if (isMb) {
+            c.setRequestProperty("Content-Type", "application/json");
+            c.setRequestProperty("Origin", SITE);
+            c.setRequestProperty("X-Client-Info", "{\"timezone\":\"Asia/Calcutta\"}");
+            c.setRequestProperty("X-Request-Lang", "en");
+            c.setRequestProperty("X-Client-Token", mbToken());
+        }
+        return c;
+    }
+
+    private List<Proxy> buildRouteChain(String url) {
+        List<Proxy> chain = new ArrayList<>(3);
+        Proxy preferred = routeFor(url);
+        if (preferred != null && preferred != Proxy.NO_PROXY) {
+            chain.add(preferred);
+            Proxy warpProxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress(VpnManager.HOST, VpnManager.PORT));
+            if (vpn != null && !vpn.isBypassed() && vpn.isRelayOn() && vpn.isTunnelPortOpen()) {
+                chain.add(warpProxy);
+            }
+        }
+        chain.add(Proxy.NO_PROXY);
+        return chain;
+    }
+
+    /** Resolve an IPv4 address via public DoH (Google / Cloudflare) so ISP DNS
+        sinkholes (such as hijacked api.themoviedb.org) cannot break fallback. */
+    private String resolveDohIp(String host) {
+        if (host == null || host.isEmpty()) return null;
+        long now = System.currentTimeMillis();
+        synchronized (dohCache) {
+            String[] e = dohCache.get(host);
+            if (e != null && now - parseLong(e[1], 0L) < DOH_CACHE_MS) return e[0];
+        }
+        String[] endpoints = {
+            "https://dns.google/resolve?name=" + enc(host) + "&type=A",
+            "https://1.1.1.1/dns-query?name=" + enc(host) + "&type=A"
+        };
+        for (String ep : endpoints) {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(ep).openConnection(Proxy.NO_PROXY);
+                c.setConnectTimeout(4500);
+                c.setReadTimeout(5500);
+                c.setRequestProperty("Accept", "application/dns-json, application/json");
+                c.setRequestProperty("Connection", "close");
+                if (c.getResponseCode() != 200) continue;
+                byte[] b = readHttpBody(c, c.getInputStream(), 65536);
+                JSONObject j = new JSONObject(new String(b, "UTF-8"));
+                JSONArray ans = j.optJSONArray("Answer");
+                if (ans == null) continue;
+                for (int i = 0; i < ans.length(); i++) {
+                    JSONObject rec = ans.optJSONObject(i);
+                    if (rec != null && rec.optInt("type", 0) == 1) {
+                        String ip = rec.optString("data", "").trim();
+                        if (ip.matches("^\\d+\\.\\d+\\.\\d+\\.\\d+$")) {
+                            synchronized (dohCache) {
+                                dohCache.put(host, new String[]{ip, String.valueOf(now)});
+                            }
+                            return ip;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }
+        return null;
+    }
+
+    private HttpURLConnection openWithDoh(String url, String ref, String range,
+                                          int connectMs, int readMs) throws IOException {
+        URL u = new URL(url);
+        if (!"https".equalsIgnoreCase(u.getProtocol())) {
+            return openWithRedirects(url, ref, range, Proxy.NO_PROXY, connectMs, readMs);
+        }
+        final String host = u.getHost();
+        final String ip = resolveDohIp(host);
+        if (ip == null || ip.isEmpty()) return null;
+        HttpURLConnection c = openWithProxy(url, ref, range, Proxy.NO_PROXY, connectMs, readMs);
+        if (c instanceof HttpsURLConnection) {
+            final SSLSocketFactory base = (SSLSocketFactory) SSLSocketFactory.getDefault();
+            final int cm = connectMs;
+            ((HttpsURLConnection) c).setSSLSocketFactory(new SSLSocketFactory() {
+                @Override public String[] getDefaultCipherSuites() { return base.getDefaultCipherSuites(); }
+                @Override public String[] getSupportedCipherSuites() { return base.getSupportedCipherSuites(); }
+                @Override public Socket createSocket() throws IOException {
+                    return new Socket() {
+                        @Override public void connect(SocketAddress ep, int to) throws IOException {
+                            int p = (ep instanceof InetSocketAddress) ? ((InetSocketAddress) ep).getPort() : 443;
+                            super.connect(new InetSocketAddress(ip, p), to > 0 ? to : cm);
+                        }
+                    };
+                }
+                @Override public Socket createSocket(Socket s, String h, int p, boolean autoClose) throws IOException {
+                    // Android OkHttp may open raw TCP via system DNS before handing it to SSLSocketFactory;
+                    // swap in a fresh socket wired to the DoH IP if the remote IP doesn't match.
+                    Socket target = s;
+                    boolean swapped = false;
+                    if (s == null || s.getInetAddress() == null
+                            || !ip.equals(s.getInetAddress().getHostAddress())) {
+                        try { if (s != null && autoClose) s.close(); } catch (Exception ignored) {}
+                        target = new Socket();
+                        target.connect(new InetSocketAddress(ip, p), cm);
+                        swapped = true;
+                    }
+                    return base.createSocket(target, host, p, autoClose || swapped);
+                }
+                @Override public Socket createSocket(String h, int p) throws IOException {
+                    Socket raw = new Socket();
+                    raw.connect(new InetSocketAddress(ip, p), cm);
+                    return base.createSocket(raw, host, p, true);
+                }
+                @Override public Socket createSocket(String h, int p, InetAddress la, int lp) throws IOException {
+                    return createSocket(h, p);
+                }
+                @Override public Socket createSocket(InetAddress a, int p) throws IOException {
+                    return createSocket(host, p);
+                }
+                @Override public Socket createSocket(InetAddress a, int p, InetAddress la, int lp) throws IOException {
+                    return createSocket(host, p);
+                }
+            });
+        }
         return c;
     }
 
@@ -1840,16 +2364,19 @@ public class LocalServer {
         return sec + "," + md5;
     }
 
-    /** Every upstream connection rides the embedded tunnel unless the user
-        explicitly turned the Shield off. */
+    /** Every upstream connection rides the embedded tunnel when ready, or falls
+        back cleanly instead of spinning on an unstarted local proxy socket. */
     private Proxy proxy() {
         if (vpn != null && vpn.isBypassed()) return Proxy.NO_PROXY;
         if (vpn != null) {
             Proxy regional = vpn.proxyRoute();
             if (regional != null) return regional;
+            if (vpn.isOn() || vpn.isTunnelPortOpen()) {
+                return new Proxy(Proxy.Type.HTTP,
+                        new InetSocketAddress(VpnManager.HOST, VpnManager.PORT));
+            }
         }
-        return new Proxy(Proxy.Type.HTTP,
-                new InetSocketAddress(VpnManager.HOST, VpnManager.PORT));
+        return Proxy.NO_PROXY;
     }
 
     /* Moviebox's media CDN rejects WARP egress with 427, exactly like the
@@ -1938,12 +2465,21 @@ public class LocalServer {
             return s;
         }
         if (vpn != null && vpn.isRelayOn()) {
-            String rh = vpn.relayHost();
-            int rp = vpn.relayPort();
-            if ("socks5".equals(vpn.relayProto())) return socksTunnel(rh, rp, host, port);
-            return httpTunnel(rh, rp, host, port);
+            try {
+                String rh = vpn.relayHost();
+                int rp = vpn.relayPort();
+                if ("socks5".equals(vpn.relayProto())) return socksTunnel(rh, rp, host, port);
+                return httpTunnel(rh, rp, host, port);
+            } catch (IOException ignored) {}
         }
-        return httpTunnel(VpnManager.HOST, VpnManager.PORT, host, port);
+        if (vpn != null && (vpn.isOn() || vpn.isTunnelPortOpen())) {
+            try {
+                return httpTunnel(VpnManager.HOST, VpnManager.PORT, host, port);
+            } catch (IOException ignored) {}
+        }
+        Socket direct = new Socket();
+        direct.connect(new InetSocketAddress(host, port), 12000);
+        return direct;
     }
 
     private void tunnel(Socket client, BufferedInputStream in, OutputStream out, String target)
@@ -2128,6 +2664,24 @@ public class LocalServer {
         return b.toString("UTF-8");
     }
 
+    private static byte[] readHttpBody(HttpURLConnection c, InputStream in, int max) throws IOException {
+        if (in == null) return new byte[0];
+        String enc = c.getContentEncoding();
+        String encLow = enc == null ? "" : enc.toLowerCase(Locale.US);
+        PushbackInputStream pb = new PushbackInputStream(in, 2);
+        byte[] head = new byte[2];
+        int n = pb.read(head, 0, 2);
+        if (n > 0) pb.unread(head, 0, n);
+        boolean gzipMagic = n == 2 && (head[0] & 0xff) == 0x1f && (head[1] & 0xff) == 0x8b;
+        InputStream stream = pb;
+        if (gzipMagic || encLow.contains("gzip")) {
+            stream = new GZIPInputStream(pb);
+        } else if (encLow.contains("deflate")) {
+            stream = new InflaterInputStream(pb);
+        }
+        return readAll(stream, max);
+    }
+
     private static byte[] readAll(InputStream in, int max) throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream(16384);
         byte[] buf = new byte[16384];
@@ -2166,14 +2720,15 @@ public class LocalServer {
         Map<String, String> out = new HashMap<>();
         if (q == null || q.isEmpty()) return out;
         for (String part : q.split("&")) {
+            if (part.isEmpty()) continue;
             int eq = part.indexOf('=');
             String k = eq >= 0 ? part.substring(0, eq) : part;
             String v = eq >= 0 ? part.substring(eq + 1) : "";
-            try {
-                out.put(URLDecoder.decode(k, "UTF-8"),
-                        URLDecoder.decode(v.replace("+", "%2B"), "UTF-8"));
-            } catch (Exception ignored) {
-            }
+            String dk = k;
+            String dv = v;
+            try { dk = URLDecoder.decode(k, "UTF-8"); } catch (Exception ignored) {}
+            try { dv = URLDecoder.decode(v.replace("+", "%2B"), "UTF-8"); } catch (Exception ignored) {}
+            out.put(dk, dv);
         }
         return out;
     }

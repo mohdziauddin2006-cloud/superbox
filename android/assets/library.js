@@ -1035,6 +1035,10 @@
     try {
       var j = await getJson('/tmdb/3/' + mt + '/' + enc(it.tmdb) + '?append_to_response=external_ids');
       if (st.current !== it) return;
+      if (!j || (!j.id && j.fallback)) {
+        renderCustomDetail(it, null);
+        return;
+      }
       st.tmdb = j;
       renderTmdbDetail(it, j);
     } catch (e) {
