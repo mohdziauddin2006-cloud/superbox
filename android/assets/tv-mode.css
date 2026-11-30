@@ -571,7 +571,11 @@ html.tv-mode .tab:focus,
 html.tv-mode .icon-btn:focus,
 html.tv-mode .chip:focus,
 html.tv-mode .btn-primary:focus,
-html.tv-mode .btn-ghost:focus {
+html.tv-mode .btn-ghost:focus,
+html.tv-mode .dl-gear-btn:focus,
+html.tv-mode .dl-ctrl-btn:focus,
+html.tv-mode .dl-tab:focus,
+html.tv-mode .dl-act:focus {
   outline-offset: 4px;
   box-shadow: 0 0 0 7px rgba(255, 193, 5, 0.24);
 }

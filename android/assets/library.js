@@ -726,7 +726,7 @@
     var isKids = sec === 'kids';
     view.innerHTML = '<div class="page-head">' +
       '<button class="lib-back" data-lib-home aria-label="Back to Home">‹ Home</button>' +
-      '<div class="page-kicker">' + (isKids ? '✦ STRICTLY KID-SAFE' : 'SuperBox catalogue') + '</div>' +
+      (isKids ? '<div class="page-kicker">Kid-Safe</div>' : '') +
       '<h1 class="page-title">' + esc(meta.t) + '</h1>' +
       '<div class="page-sub">' + esc(meta.s) + '</div>' +
       scopedSearchMarkup(sec, 'Search ' + meta.t + '...', false) +
@@ -750,7 +750,6 @@
     if (!view) return;
     view.innerHTML = '<div class="page-head">' +
       '<button class="lib-back" data-lib-home aria-label="Back to Home">‹ Home</button>' +
-      '<div class="page-kicker">SuperBox Live</div>' +
       '<h1 class="page-title">Live TV</h1>' +
       '<div class="page-sub">Free global channels routed through SuperBox Shield</div></div>' +
       '<div id="libLiveBody"></div>';
@@ -776,7 +775,7 @@
     if (!view) return;
     view.innerHTML = '<div class="page-head adult-head">' +
       '<button class="lib-back" data-lib-home aria-label="Back to Home">‹ Home</button>' +
-      '<div class="page-kicker" style="color:#fb7185">18+ ISOLATED VAULT · VIDEO</div>' +
+      '<div class="page-kicker" style="color:#fb7185">18+ Isolated Vault</div>' +
       '<h1 class="page-title">18+ Video</h1>' +
       '<div class="page-sub">Age-gated adult video vault — isolated from standard tabs &amp; Reading</div>' +
       scopedSearchMarkup('adult-video', 'Search 18+ Video vault...', true) +

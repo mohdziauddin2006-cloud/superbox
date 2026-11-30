@@ -1558,25 +1558,25 @@
 
   /* Per-page header bar with dedicated scoped search on EVERY section */
   var PAGE_META = {
-    moviebox:  { k: 'SPOTLIGHT',  t: 'Spotlight',  sub: 'Curated blockbuster movies & series \u00B7 Ad-free', ph: 'Search Spotlight catalogue...' },
-    movie:     { k: 'CINEMA',     t: 'Movies',     sub: 'Trending films, classics & box-office hits',        ph: 'Search Movies...' },
-    tv:        { k: 'TELEVISION', t: 'Series',     sub: 'Binge-worthy seasons & full episode ladders',       ph: 'Search Series...' },
-    webseries: { k: 'ORIGINALS',  t: 'Web Series', sub: 'Multi-part streaming web series & originals',       ph: 'Search Web Series...' },
-    kdrama:    { k: 'SEOUL',      t: 'K-Drama',    sub: 'Korean dramas, romance, thrillers & variety',       ph: 'Search K-Drama...' },
-    anime:     { k: 'OTAKU',      t: 'Anime',      sub: 'Seasonal simulcasts, subbed & dubbed classics',     ph: 'Search Anime...' },
-    kids:      { k: 'FAMILY',     t: 'Kids',       sub: 'Strictly kid-safe shows & family favorites',        ph: 'Search Kids...' },
-    cartoons:  { k: 'ANIMATION',  t: 'Cartoons',   sub: 'Classic & modern animated series',                  ph: 'Search Cartoons...' },
-    livetv:    { k: 'BROADCAST',  t: 'Live TV',    sub: 'Live international channels & news streams',        ph: 'Filter or search Live TV channels...' },
-    tube:      { k: 'VIDEO',      t: 'Tube',       sub: 'Ad-free video streams & trending channels',         ph: 'Search Tube...' },
-    adult:     { k: '18+ VAULT',  t: '18+ Video',  sub: 'Isolated adult video vault \u00B7 Zero history',    ph: 'Search 18+ Video...' }
+    moviebox:  { k: '',           t: 'Spotlight',  sub: 'Featured movies & series \u00B7 Ad-free',          ph: 'Search Spotlight catalogue...' },
+    movie:     { k: '',           t: 'Movies',     sub: 'Trending films, classics & box-office hits',       ph: 'Search Movies...' },
+    tv:        { k: '',           t: 'Series',     sub: 'Seasons & full episode collections',               ph: 'Search Series...' },
+    webseries: { k: '',           t: 'Web Series', sub: 'Multi-part streaming web series & originals',      ph: 'Search Web Series...' },
+    kdrama:    { k: '',           t: 'K-Drama',    sub: 'Korean dramas, romance, thrillers & variety',      ph: 'Search K-Drama...' },
+    anime:     { k: '',           t: 'Anime',      sub: 'Seasonal simulcasts, subbed & dubbed classics',    ph: 'Search Anime...' },
+    kids:      { k: 'Kid-Safe',   t: 'Kids',       sub: 'Family-friendly shows & animated favorites',       ph: 'Search Kids...' },
+    cartoons:  { k: '',           t: 'Cartoons',   sub: 'Classic & modern animated series',                 ph: 'Search Cartoons...' },
+    livetv:    { k: '',           t: 'Live TV',    sub: 'Live international channels & news streams',       ph: 'Filter or search Live TV channels...' },
+    tube:      { k: '',           t: 'Tube',       sub: 'Ad-free video streams & trending channels',        ph: 'Search Tube...' },
+    adult:     { k: '18+ Isolated Vault', t: '18+ Video', sub: 'Age-gated adult vault \u00B7 Zero history', ph: 'Search 18+ Video...' }
   };
 
   function pageHeaderBar(sec, phOverride) {
-    var meta = PAGE_META[sec] || { k: 'SUPERBOX', t: sec, sub: '', ph: 'Search ' + sec + '...' };
+    var meta = PAGE_META[sec] || { k: '', t: sec, sub: '', ph: 'Search ' + sec + '...' };
     var bar = el('div', 'page-header-bar' + (sec === 'adult' ? ' adult-theme' : ''));
     bar.setAttribute('data-page-header', sec);
     var copy = el('div', 'page-header-copy');
-    copy.appendChild(el('span', 'page-header-kicker', meta.k));
+    if (meta.k) copy.appendChild(el('span', 'page-header-kicker', meta.k));
     copy.appendChild(el('h2', null, meta.t));
     if (meta.sub) copy.appendChild(el('p', null, meta.sub));
     bar.appendChild(copy);
@@ -5513,6 +5513,7 @@
     window.addEventListener('resize', updateNavIndicator);
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
+        if ($('#dlSettingsBackdrop')) { closeDlSettings(); return; }
         if ($('#ageGateModal') && !$('#ageGateModal').classList.contains('hidden')) { closeAgeGate(); return; }
         if ($('#dlDelModal') && !$('#dlDelModal').classList.contains('hidden')) { closeDlConfirm(); return; }
         if ($('#sourcesOverlay') && !$('#sourcesOverlay').classList.contains('hidden')) { closeSourcesDirectory(); return; }
@@ -5527,6 +5528,7 @@
     wireSettings();
     startVpnGate();
     window.sbBack = function () {
+      if ($('#dlSettingsBackdrop')) { closeDlSettings(); return true; }
       if ($('#ageGateModal') && !$('#ageGateModal').classList.contains('hidden')) { closeAgeGate(); return true; }
       if ($('#dlDelModal') && !$('#dlDelModal').classList.contains('hidden')) { closeDlConfirm(); return true; }
       if ($('#vpnPanel') && $('#vpnPanel').classList.contains('open')) { closeVpnPanel(); return true; }
@@ -5588,16 +5590,16 @@
   }
 
   /* ==========================================================================
-     FULL-SCREEN DOWNLOADS PAGE + PLEXO SNIFFER INTERFACE
-     Replaces the small popup modal with a rich dedicated #viewDownloads view.
+     FULL-SCREEN DOWNLOADS PAGE
      ========================================================================== */
   var DL = {
     open: false,
     filter: 'all',
     showAdult: false,
+    openFolder: null,
     items: [],
     sniff: [],
-    config: { maxConnections: 10, slowMode: false, interfaces: [] },
+    config: { maxConnections: 4, slowMode: false, interfaces: [] },
     poll: null,
     latest: null,
     busy: {},
@@ -5686,6 +5688,42 @@
     }
     return box;
   }
+  function dlSeriesName(it) {
+    if (it && it.seriesTitle && String(it.seriesTitle).trim()) return String(it.seriesTitle).trim();
+    if (it && Number(it.season) > 0 && Number(it.episode) > 0) {
+      var clean = String(it.title || 'Series')
+        .replace(/\s*[-\u2014\u00B7|]\s*S\d+\s*[.\u00B7]?\s*E\d+.*$/i, '')
+        .replace(/\s*S\d+\s*E\d+.*$/i, '')
+        .replace(/\s*[-\u2014\u00B7|]\s*Episode\s*\d+.*$/i, '')
+        .trim();
+      return clean || String(it.title || 'Series').trim();
+    }
+    return '';
+  }
+  function dlSeriesKey(it) {
+    var name = dlSeriesName(it);
+    return name ? name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() : '';
+  }
+  function humanDlError(err) {
+    var raw = String(err || '');
+    if (!raw) return 'Download interrupted';
+    if (/429|rate|busy|throttle|limit/i.test(raw)) return 'Server busy — tap Resume to retry';
+    if (/403|expired|forbidden/i.test(raw)) return 'Link expired — tap Resume to refresh';
+    if (/network|timeout|connect|reset|socket/i.test(raw)) return 'Connection interrupted — tap Resume';
+    return raw.length > 64 ? raw.slice(0, 62) + '\u2026' : raw;
+  }
+  function cleanFormatLabel(it, omitKind) {
+    var parts = [];
+    if (it.quality && it.quality !== 'Auto') parts.push(it.quality);
+    if (!omitKind && it.kind) {
+      parts.push(it.kind === 'hls' ? 'HLS' : (it.kind === 'dash' ? 'DASH' : String(it.kind).toUpperCase()));
+    }
+    var sz = it.totalHuman || (Number(it.total || it.received || it.size) > 0 ? dlBytes(it.total || it.received || it.size) : '');
+    if (sz) parts.push(sz);
+    var dTxt = dlDur(it.duration);
+    if (dTxt) parts.push(dTxt);
+    return parts.join(' \u00B7 ') || 'Ready to play';
+  }
   function activeQueueCard(item) {
     var card = el('div', 'dl-item-card ' + (item.status || ''));
     card.appendChild(posterBoxNode(item, String(item.kind || 'MP4').toUpperCase().slice(0, 4)));
@@ -5693,27 +5731,25 @@
     var top = el('div', 'dl-item-top');
     top.appendChild(el('span', 'dl-item-title', item.title || 'Download'));
     if (item.season > 0 && item.episode > 0) top.appendChild(el('span', 'dl-badge-tag', 'S' + item.season + '\u00B7E' + item.episode));
-    top.appendChild(el('span', 'dl-badge-tag gold', (item.quality && item.quality !== 'Auto' ? item.quality + ' \u00B7 ' : '') + String(item.kind || 'mp4').toUpperCase()));
     if (item.adult) top.appendChild(el('span', 'dl-badge-tag adult', '18+'));
     meta.appendChild(top);
 
     var metrics = el('div', 'dl-item-metrics');
     var pct = Math.round(item.percent || 0);
+    var recTxt = item.receivedHuman || dlBytes(item.received);
+    var totTxt = (item.totalHuman && Number(item.total) > 0) ? item.totalHuman : '';
     var stateTxt = item.status === 'downloading'
-      ? pct + '% \u00B7 ' + dlSpeed(item.speed)
+      ? (pct > 0 ? pct + '% \u00B7 ' : '') + dlSpeed(item.speed)
       : item.status === 'paused' ? 'Paused \u00B7 ' + pct + '%'
-      : item.status === 'error' ? (item.error || 'Failed')
-      : 'Queued';
+      : item.status === 'error' ? humanDlError(item.error)
+      : 'Waiting in queue';
     metrics.appendChild(el('b', '', stateTxt));
-    if (item.kind === 'hls' && item.segments) {
-      metrics.appendChild(el('span', '', (item.segmentsDone || 0) + ' / ' + item.segments + ' segments'));
-    }
-    metrics.appendChild(el('span', '', (item.receivedHuman || dlBytes(item.received)) + (item.totalHuman && item.total > 0 ? ' / ' + item.totalHuman : '')));
-    if (item.status === 'downloading' && item.activeWorkers) {
-      metrics.appendChild(el('span', '', item.activeWorkers + ' workers'));
+    if (item.status !== 'queued') {
+      metrics.appendChild(el('span', '', totTxt ? (recTxt + ' of ' + totTxt) : recTxt));
     }
     var etaTxt = item.status === 'downloading' ? dlEta(item.eta) : '';
     if (etaTxt) metrics.appendChild(el('span', '', etaTxt));
+    if (item.quality && item.quality !== 'Auto') metrics.appendChild(el('span', '', item.quality));
     meta.appendChild(metrics);
 
     var prog = el('div', 'dl-progress');
@@ -5744,19 +5780,13 @@
     var top = el('div', 'dl-item-top');
     top.appendChild(el('span', 'dl-item-title', item.title || 'Offline Title'));
     if (item.season > 0 && item.episode > 0) top.appendChild(el('span', 'dl-badge-tag', 'S' + item.season + '\u00B7E' + item.episode));
+    if (item.adult) top.appendChild(el('span', 'dl-badge-tag adult', '18+'));
     meta.appendChild(top);
-    var badges = el('div', 'dl-item-top');
-    badges.appendChild(el('span', 'dl-badge-tag green', 'Completed'));
-    badges.appendChild(el('span', 'dl-badge-tag gold', (item.quality && item.quality !== 'Auto' ? item.quality + ' \u00B7 ' : '') + String(item.kind || 'mp4').toUpperCase()));
-    if (item.totalHuman) badges.appendChild(el('span', 'dl-badge-tag', item.totalHuman));
-    var dTxt = dlDur(item.duration);
-    if (dTxt) badges.appendChild(el('span', 'dl-badge-tag', dTxt));
-    if (item.adult) badges.appendChild(el('span', 'dl-badge-tag adult', '18+'));
-    meta.appendChild(badges);
+    meta.appendChild(el('div', 'dl-meta-line', cleanFormatLabel(item, false)));
     body.appendChild(meta);
 
     var acts = el('div', 'dl-done-actions');
-    var play = el('button', 'dl-act go', '\u25B6 Watch Offline');
+    var play = el('button', 'dl-act go', '\u25B6 Play');
     play.type = 'button'; play.onclick = function () { playOffline(item); };
     var del = el('button', 'dl-act danger', 'Delete');
     del.type = 'button'; del.onclick = function () { openDlConfirm(item); };
@@ -5765,17 +5795,67 @@
     card.appendChild(body);
     return card;
   }
+  function completedFolderCard(folder, host) {
+    var card = el('div', 'dl-done-card dl-folder-card');
+    var lead = folder.items[0] || {};
+    card.appendChild(posterBoxNode(lead, String(folder.title || 'TV').slice(0, 2).toUpperCase()));
+    var body = el('div', 'dl-done-body');
+    var meta = el('div', 'dl-item-meta');
+    var top = el('div', 'dl-item-top');
+    top.appendChild(el('span', 'dl-item-title', folder.title));
+    if (folder.adult) top.appendChild(el('span', 'dl-badge-tag adult', '18+'));
+    meta.appendChild(top);
+    var epCount = folder.items.length;
+    meta.appendChild(el('div', 'dl-meta-line', epCount + (epCount === 1 ? ' episode' : ' episodes') + ' \u00B7 ' + dlBytes(folder.totalBytes) + ' \u00B7 Ready'));
+    body.appendChild(meta);
+
+    var acts = el('div', 'dl-done-actions');
+    var openBtn = el('button', 'dl-act go', 'Open Folder');
+    openBtn.type = 'button';
+    openBtn.onclick = function (e) { e.stopPropagation(); DL.openFolder = folder.key; renderDownloadsBody(host); };
+    var playFirst = el('button', 'dl-act', '\u25B6 Play E1');
+    playFirst.type = 'button';
+    playFirst.onclick = function (e) { e.stopPropagation(); playOffline(folder.items[0]); };
+    acts.appendChild(openBtn);
+    acts.appendChild(playFirst);
+    body.appendChild(acts);
+    card.appendChild(body);
+    card.onclick = function () { DL.openFolder = folder.key; renderDownloadsBody(host); };
+    return card;
+  }
+  function groupDoneLibrary(items) {
+    var movies = [];
+    var folderMap = {};
+    var folders = [];
+    (items || []).forEach(function (it) {
+      var k = dlSeriesKey(it);
+      if (!k) { movies.push(it); return; }
+      if (!folderMap[k]) {
+        folderMap[k] = { key: k, title: dlSeriesName(it), adult: !!it.adult, items: [], totalBytes: 0 };
+        folders.push(folderMap[k]);
+      }
+      folderMap[k].items.push(it);
+      folderMap[k].totalBytes += (Number(it.total) || Number(it.received) || 0);
+      if (it.adult) folderMap[k].adult = true;
+    });
+    folders.forEach(function (f) {
+      f.items.sort(function (a, b) {
+        return ((Number(a.season) || 0) - (Number(b.season) || 0)) || ((Number(a.episode) || 0) - (Number(b.episode) || 0));
+      });
+    });
+    return { movies: movies, folders: folders };
+  }
   function sniffRow(item) {
     var row = el('div', 'dl-item-card');
     row.appendChild(posterBoxNode(item, String(item.kind || 'MP4').toUpperCase().slice(0, 4)));
     var meta = el('div', 'dl-item-meta');
     var top = el('div', 'dl-item-top');
-    top.appendChild(el('span', 'dl-item-title', item.title || 'Detected stream'));
-    top.appendChild(el('span', 'dl-badge-tag gold', item.kind === 'hls' ? 'HLS Full Video' : (item.kind === 'dash' ? 'DASH' : 'Full Video')));
-    if (item.quality && item.quality !== 'Auto') top.appendChild(el('span', 'dl-badge-tag', item.quality));
-    if (item.sizeHuman || item.size) top.appendChild(el('span', 'dl-badge-tag', item.sizeHuman || dlBytes(item.size)));
+    top.appendChild(el('span', 'dl-item-title', item.title || 'Stream ready'));
     meta.appendChild(top);
-    meta.appendChild(el('div', 'dl-url', item.url || ''));
+    var parts = [item.kind === 'hls' ? 'HLS Stream' : (item.kind === 'dash' ? 'DASH Stream' : 'Video')];
+    if (item.quality && item.quality !== 'Auto') parts.push(item.quality);
+    if (item.sizeHuman || item.size) parts.push(item.sizeHuman || dlBytes(item.size));
+    meta.appendChild(el('div', 'dl-meta-line', parts.join(' \u00B7 ')));
     var acts = el('div', 'dl-actions');
     if (item.kind !== 'dash') {
       var go = el('button', 'dl-act go', '\u2193 Download');
@@ -5789,6 +5869,130 @@
     return row;
   }
 
+  function closeDlSettings() {
+    var b = $('#dlSettingsBackdrop');
+    if (b) { try { b.remove(); } catch (e) {} }
+  }
+  function openDlSettings(host, allowAdult) {
+    closeDlSettings();
+    var backdrop = el('div', 'dl-del-modal dl-settings-backdrop');
+    backdrop.id = 'dlSettingsBackdrop';
+    backdrop.setAttribute('role', 'dialog');
+    backdrop.setAttribute('aria-modal', 'true');
+    backdrop.setAttribute('aria-label', 'Download Settings');
+
+    var card = el('div', 'dl-del-card dl-settings-card');
+    var xBtn = el('button', 'modal-x dl-del-x', '\u00D7');
+    xBtn.type = 'button';
+    xBtn.setAttribute('aria-label', 'Close settings');
+    xBtn.onclick = closeDlSettings;
+    card.appendChild(xBtn);
+    card.appendChild(el('h3', '', 'Download Settings'));
+
+    var list = el('div', 'dl-settings-list');
+
+    // Queue actions row
+    var qRow = el('div', 'dl-set-row');
+    qRow.appendChild(el('div', 'dl-set-copy', 'Queue Control'));
+    var qActs = el('div', 'dl-set-btns');
+    var pAll = el('button', 'dl-ctrl-btn', 'Pause All'); pAll.type = 'button';
+    pAll.onclick = function () { dlJson('/api/dl/pause-all', {}).then(function () { closeDlSettings(); dlRefresh(); }).catch(function (e) { toast(e.message); }); };
+    var rAll = el('button', 'dl-ctrl-btn go', 'Resume All'); rAll.type = 'button';
+    rAll.onclick = function () { dlJson('/api/dl/resume-all', {}).then(function () { closeDlSettings(); dlRefresh(); }).catch(function (e) { toast(e.message); }); };
+    qActs.appendChild(pAll); qActs.appendChild(rAll);
+    qRow.appendChild(qActs);
+    list.appendChild(qRow);
+
+    // Slow Mode
+    var sRow = el('div', 'dl-set-row');
+    var sCopy = el('div', 'dl-set-copy');
+    sCopy.appendChild(el('b', '', 'Bandwidth Saver'));
+    sCopy.appendChild(el('span', '', 'Throttle speed so browsing stays responsive'));
+    sRow.appendChild(sCopy);
+    var slowBtn = el('button', 'dl-ctrl-btn' + (DL.config.slowMode ? ' on' : ''), DL.config.slowMode ? 'On' : 'Off');
+    slowBtn.type = 'button';
+    slowBtn.onclick = function () {
+      dlJson('/api/dl/config', { slowMode: !DL.config.slowMode }).then(function (r) {
+        if (r && r.config) DL.config = r.config;
+        openDlSettings(host, allowAdult);
+        renderDownloadsBody(host);
+      }).catch(function () {});
+    };
+    sRow.appendChild(slowBtn);
+    list.appendChild(sRow);
+
+    // Parallel Connections
+    var cRow = el('div', 'dl-set-row');
+    var cCopy = el('div', 'dl-set-copy');
+    cCopy.appendChild(el('b', '', 'Concurrent Streams'));
+    cCopy.appendChild(el('span', '', 'Parallel connections per file'));
+    cRow.appendChild(cCopy);
+    var connSel = document.createElement('select');
+    connSel.className = 'dl-conn-sel';
+    connSel.setAttribute('aria-label', 'Max connections');
+    [4, 6, 8, 10, 12].forEach(function (n) {
+      var o = document.createElement('option');
+      o.value = String(n);
+      o.textContent = n + ' streams';
+      if (Number(DL.config.maxConnections) === n) o.selected = true;
+      connSel.appendChild(o);
+    });
+    connSel.onchange = function () {
+      dlJson('/api/dl/config', { maxConnections: Number(connSel.value) || 4 }).then(function (r) {
+        if (r && r.config) DL.config = r.config;
+        renderDownloadsBody(host);
+      }).catch(function () {});
+    };
+    cRow.appendChild(connSel);
+    list.appendChild(cRow);
+
+    // Quality Preference
+    if (window.SBPick && window.SBPick.getSavedQuality) {
+      var pref = window.SBPick.getSavedQuality();
+      var pqRow = el('div', 'dl-set-row');
+      var pqCopy = el('div', 'dl-set-copy');
+      pqCopy.appendChild(el('b', '', 'Preferred Quality'));
+      pqCopy.appendChild(el('span', '', pref.remember && pref.quality ? ('Remembered: ' + window.SBPick.friendlyQualityLabel(pref.quality)) : 'Ask before each download'));
+      pqRow.appendChild(pqCopy);
+      var resetQ = el('button', 'dl-ctrl-btn', 'Reset Prompt');
+      resetQ.type = 'button';
+      resetQ.onclick = function () {
+        window.SBPick.resetQualityPref();
+        toast('Quality picker will ask on next download');
+        openDlSettings(host, allowAdult);
+      };
+      pqRow.appendChild(resetQ);
+      list.appendChild(pqRow);
+    }
+
+    // 18+ Vault visibility
+    var vRow = el('div', 'dl-set-row');
+    var vCopy = el('div', 'dl-set-copy');
+    vCopy.appendChild(el('b', '', '18+ Offline Vault'));
+    vCopy.appendChild(el('span', '', 'Keep age-verified downloads hidden by default'));
+    vRow.appendChild(vCopy);
+    var vaultBtn = el('button', 'dl-ctrl-btn' + (allowAdult ? ' on' : ''), allowAdult ? 'Visible' : 'Hidden');
+    vaultBtn.type = 'button';
+    vaultBtn.onclick = function () {
+      closeDlSettings();
+      if (allowAdult) { DL.showAdult = false; renderDownloadsBody(host); return; }
+      requireAge18({ title: 'Show 18+ Offline Downloads', desc: '18+ offline downloads stay isolated behind Age Verification.' }, function () {
+        DL.showAdult = true;
+        renderDownloadsBody(host);
+      });
+    };
+    vRow.appendChild(vaultBtn);
+    list.appendChild(vRow);
+
+    card.appendChild(list);
+    var ifaces = (DL.config && DL.config.interfaces && DL.config.interfaces.length) ? DL.config.interfaces.join(', ') : 'Default route';
+    card.appendChild(el('div', 'dl-set-foot', 'Network path: ' + ifaces));
+
+    backdrop.appendChild(card);
+    backdrop.onclick = function (e) { if (e.target === backdrop) closeDlSettings(); };
+    document.body.appendChild(backdrop);
+  }
+
   function renderDownloadsBody(host) {
     if (!host) return;
     var allowAdult = DL.showAdult && hasAge18();
@@ -5800,111 +6004,135 @@
     var totalStorage = visible.reduce(function (s, x) { return s + (Number(x.received) || Number(x.total) || 0); }, 0);
     var aggSpeed = visible.reduce(function (s, x) { return s + (x.status === 'downloading' ? (Number(x.speed) || 0) : 0); }, 0);
     var runningCount = visible.filter(function (x) { return x.status === 'downloading' || x.status === 'queued'; }).length;
-    var ifaces = (DL.config && DL.config.interfaces && DL.config.interfaces.length) ? DL.config.interfaces.join(', ') : 'Default route';
+
+    if (DL.filter === 'sniff' && !visibleSniff.length) DL.filter = 'all';
+    var grouped = groupDoneLibrary(doneItems);
+    var openedFolderObj = null;
+    if (DL.openFolder) {
+      openedFolderObj = grouped.folders.filter(function (f) { return f.key === DL.openFolder; })[0] || null;
+      if (!openedFolderObj) DL.openFolder = null;
+    }
 
     host.innerHTML = '';
 
-    // 1. Summary Header Card
-    var sum = el('section', 'dl-summary-card');
-    var top = el('div', 'dl-summary-top');
-    var left = el('div');
-    left.appendChild(el('span', 'dl-kicker', 'OFFLINE LIBRARY & QUEUE'));
-    left.appendChild(el('h1', null, 'Downloads'));
-    left.appendChild(el('p', 'dl-summary-sub', 'Plexo parallel segmented engine \u00B7 Active interfaces: ' + ifaces));
-    top.appendChild(left);
+    // 1. Sleek Hairline Header + Filter Strip
+    var headBar = el('section', 'dl-bar-top');
+    var titleRow = el('div', 'dl-headbar');
+    var titleWrap = el('div', 'dl-title-wrap');
+    titleWrap.appendChild(el('h1', null, 'Downloads'));
+    var summaryParts = [
+      dlBytes(totalStorage) + ' used',
+      doneItems.length + ' offline'
+    ];
+    if (runningCount > 0) summaryParts.push(runningCount + ' active \u00B7 ' + dlSpeed(aggSpeed));
+    titleWrap.appendChild(el('p', 'dl-sub-line', summaryParts.join(' \u00B7 ')));
+    titleRow.appendChild(titleWrap);
 
-    var ctrls = el('div', 'dl-controls-bar');
-    var pAll = el('button', 'dl-ctrl-btn', 'Pause All'); pAll.type = 'button';
-    pAll.onclick = function () { dlJson('/api/dl/pause-all', {}).then(dlRefresh).catch(function (e) { toast(e.message); }); };
-    var rAll = el('button', 'dl-ctrl-btn primary', 'Resume All'); rAll.type = 'button';
-    rAll.onclick = function () { dlJson('/api/dl/resume-all', {}).then(dlRefresh).catch(function (e) { toast(e.message); }); };
-    var slowBtn = el('button', 'dl-ctrl-btn' + (DL.config.slowMode ? ' on' : ''), DL.config.slowMode ? 'Slow Mode: ON' : 'Slow Mode: OFF');
-    slowBtn.type = 'button';
-    slowBtn.onclick = function () {
-      dlJson('/api/dl/config', { slowMode: !DL.config.slowMode }).then(function (r) {
-        if (r && r.config) DL.config = r.config;
-        renderDownloadsBody(host);
-      }).catch(function () {});
-    };
-    var connSel = document.createElement('select');
-    connSel.className = 'dl-conn-sel';
-    connSel.setAttribute('aria-label', 'Max connections');
-    [4, 6, 8, 10, 12].forEach(function (n) {
-      var o = document.createElement('option');
-      o.value = String(n);
-      o.textContent = n + ' connections';
-      if (Number(DL.config.maxConnections) === n) o.selected = true;
-      connSel.appendChild(o);
-    });
-    connSel.onchange = function () {
-      dlJson('/api/dl/config', { maxConnections: Number(connSel.value) || 10 }).then(function (r) {
-        if (r && r.config) DL.config = r.config;
-        renderDownloadsBody(host);
-      }).catch(function () {});
-    };
-    ctrls.appendChild(pAll); ctrls.appendChild(rAll); ctrls.appendChild(slowBtn); ctrls.appendChild(connSel);
-    top.appendChild(ctrls);
-    sum.appendChild(top);
+    var topActs = el('div', 'dl-top-actions');
+    var gearBtn = el('button', 'dl-gear-btn');
+    gearBtn.type = 'button';
+    gearBtn.setAttribute('aria-label', 'Download Settings');
+    gearBtn.title = 'Download Settings';
+    gearBtn.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>Settings</span>';
+    gearBtn.onclick = function () { openDlSettings(host, allowAdult); };
+    topActs.appendChild(gearBtn);
+    titleRow.appendChild(topActs);
+    headBar.appendChild(titleRow);
 
-    var stats = el('div', 'dl-stats');
-    function addStat(lbl, val) {
-      var box = el('div', 'dl-stat-box');
-      box.appendChild(el('span', '', lbl));
-      box.appendChild(el('b', '', val));
-      stats.appendChild(box);
-    }
-    addStat('Storage Used', dlBytes(totalStorage));
-    addStat('Active Queue', runningCount + ' active \u00B7 ' + dlSpeed(aggSpeed));
-    addStat('Offline Ready', doneItems.length + (doneItems.length === 1 ? ' video' : ' videos'));
-    addStat('Detected Streams', String(visibleSniff.length));
-    sum.appendChild(stats);
-
-    // Filter Bar + 18+ Vault Isolation Toggle
     var fRow = el('div', 'dl-filter-row');
     var pills = el('div', 'dl-filter-pills');
-    [
-      ['all', 'All (' + visible.length + ')'],
-      ['active', 'Active Queue (' + activeItems.length + ')'],
-      ['completed', 'Offline Library (' + doneItems.length + ')'],
-      ['sniff', 'Detected Full Videos (' + visibleSniff.length + ')']
-    ].forEach(function (pair) {
+    var tabsList = [
+      ['all', 'All'],
+      ['active', 'Downloading' + (activeItems.length ? ' (' + activeItems.length + ')' : '')],
+      ['completed', 'Offline' + (doneItems.length ? ' (' + doneItems.length + ')' : '')]
+    ];
+    if (visibleSniff.length > 0) tabsList.push(['sniff', 'Detected (' + visibleSniff.length + ')']);
+    tabsList.forEach(function (pair) {
       var b = el('button', 'dl-tab' + (DL.filter === pair[0] ? ' active' : ''), pair[1]);
       b.type = 'button';
-      b.onclick = function () { DL.filter = pair[0]; renderDownloadsBody(host); };
+      b.onclick = function () {
+        DL.filter = pair[0];
+        if (pair[0] !== 'all' && pair[0] !== 'completed') DL.openFolder = null;
+        renderDownloadsBody(host);
+      };
       pills.appendChild(b);
     });
     fRow.appendChild(pills);
 
-    var rightCtrls = el('div', 'dl-controls-bar');
-    var vaultBtn = el('button', 'dl-ctrl-btn' + (allowAdult ? ' on' : ''), allowAdult ? '18+ Vault: Visible' : '18+ Vault: Hidden');
-    vaultBtn.type = 'button';
-    vaultBtn.onclick = function () {
-      if (allowAdult) { DL.showAdult = false; renderDownloadsBody(host); return; }
-      requireAge18({ title: 'Show 18+ Offline Downloads', desc: '18+ offline downloads stay isolated behind Age Verification.' }, function () {
-        DL.showAdult = true;
-        renderDownloadsBody(host);
-      });
-    };
-    rightCtrls.appendChild(vaultBtn);
-    if (visibleSniff.length) {
+    if (visibleSniff.length > 0 && (DL.filter === 'all' || DL.filter === 'sniff')) {
       var clr = el('button', 'dl-ctrl-btn', 'Clear Detected');
       clr.type = 'button';
       clr.onclick = function () { dlJson('/api/sniff/clear', {}).then(dlRefresh).catch(function () {}); };
-      rightCtrls.appendChild(clr);
+      fRow.appendChild(clr);
     }
-    fRow.appendChild(rightCtrls);
-    sum.appendChild(fRow);
-    host.appendChild(sum);
+    headBar.appendChild(fRow);
+    host.appendChild(headBar);
 
-    // 2. Active Queue
-    if (DL.filter === 'all' || DL.filter === 'active') {
+    // 2. Folder Drill-Down View (Series Episodes)
+    if (openedFolderObj && (DL.filter === 'all' || DL.filter === 'completed')) {
+      var fSec = el('section', 'dl-folder-view');
+      var fHead = el('div', 'dl-folder-head');
+      var backBtn = el('button', 'dl-ctrl-btn', '\u2190 All Offline');
+      backBtn.type = 'button';
+      backBtn.onclick = function () { DL.openFolder = null; renderDownloadsBody(host); };
+      fHead.appendChild(backBtn);
+      var fTitle = el('div', 'dl-folder-title');
+      fTitle.appendChild(el('h2', null, openedFolderObj.title));
+      fTitle.appendChild(el('span', 'dl-sub-line', openedFolderObj.items.length + (openedFolderObj.items.length === 1 ? ' episode' : ' episodes') + ' \u00B7 ' + dlBytes(openedFolderObj.totalBytes)));
+      fHead.appendChild(fTitle);
+      if (openedFolderObj.items[0]) {
+        var playTop = el('button', 'dl-act go', '\u25B6 Play E1');
+        playTop.type = 'button';
+        playTop.onclick = function () { playOffline(openedFolderObj.items[0]); };
+        fHead.appendChild(playTop);
+      }
+      fSec.appendChild(fHead);
+
+      var bySeason = {};
+      var seasonOrder = [];
+      openedFolderObj.items.forEach(function (ep) {
+        var sn = Number(ep.season) || 1;
+        if (!bySeason[sn]) { bySeason[sn] = []; seasonOrder.push(sn); }
+        bySeason[sn].push(ep);
+      });
+      seasonOrder.sort(function (a, b) { return a - b; });
+      seasonOrder.forEach(function (sn) {
+        var sHead = el('h3', 'dl-season-lbl', 'Season ' + sn);
+        fSec.appendChild(sHead);
+        var sList = el('div', 'dl-ep-folder-list');
+        bySeason[sn].forEach(function (ep) {
+          var row = el('div', 'dl-ep-folder-row');
+          var num = el('span', 'dl-ep-num', 'E' + (ep.episode || 1));
+          var copy = el('div', 'dl-item-meta');
+          copy.appendChild(el('div', 'dl-item-title', ep.title || ('Episode ' + (ep.episode || 1))));
+          copy.appendChild(el('div', 'dl-meta-line', cleanFormatLabel(ep, true)));
+          var acts = el('div', 'dl-actions');
+          var pBtn = el('button', 'dl-act go', '\u25B6 Play'); pBtn.type = 'button'; pBtn.onclick = function () { playOffline(ep); };
+          var dBtn = el('button', 'dl-act danger', 'Delete'); dBtn.type = 'button'; dBtn.onclick = function () { openDlConfirm(ep); };
+          acts.appendChild(pBtn); acts.appendChild(dBtn);
+          row.appendChild(num); row.appendChild(copy); row.appendChild(acts);
+          sList.appendChild(row);
+        });
+        fSec.appendChild(sList);
+      });
+      host.appendChild(fSec);
+      return;
+    }
+
+    // 3. Active Queue
+    var showEmptyAll = !activeItems.length && !doneItems.length && !visibleSniff.length && DL.filter === 'all';
+    if (showEmptyAll) {
+      host.appendChild(el('div', 'dl-empty', 'No downloads yet. Save any movie or episode to watch offline without an internet connection.'));
+      return;
+    }
+    if (DL.filter === 'active' || (DL.filter === 'all' && activeItems.length > 0)) {
       var secQ = el('section');
       var hQ = el('h2', 'dl-sec-title');
-      hQ.appendChild(document.createTextNode('Active Queue '));
-      hQ.appendChild(el('em', '', '(' + activeItems.length + ')'));
+      hQ.appendChild(document.createTextNode('Downloading '));
+      hQ.appendChild(el('em', '', String(activeItems.length)));
       secQ.appendChild(hQ);
       if (!activeItems.length) {
-        secQ.appendChild(el('div', 'dl-empty', 'No active or paused downloads. Tap \u2193 Download on any movie, episode, or player stream.'));
+        secQ.appendChild(el('div', 'dl-empty', 'No active or paused downloads right now.'));
       } else {
         var ql = el('div', 'dl-queue-list');
         activeItems.forEach(function (it) { ql.appendChild(activeQueueCard(it)); });
@@ -5913,37 +6141,34 @@
       host.appendChild(secQ);
     }
 
-    // 3. Completed Offline Library
-    if (DL.filter === 'all' || DL.filter === 'completed') {
+    // 4. Offline Library (Show Folders + Movies)
+    if (DL.filter === 'completed' || (DL.filter === 'all' && doneItems.length > 0)) {
       var secD = el('section');
       var hD = el('h2', 'dl-sec-title');
-      hD.appendChild(document.createTextNode('Completed Offline Library '));
-      hD.appendChild(el('em', '', '(' + doneItems.length + ')'));
+      hD.appendChild(document.createTextNode('Offline Library '));
+      hD.appendChild(el('em', '', String(doneItems.length)));
       secD.appendChild(hD);
       if (!doneItems.length) {
-        secD.appendChild(el('div', 'dl-empty', 'No completed offline videos saved yet.'));
+        secD.appendChild(el('div', 'dl-empty', 'Saved movies and episodes will appear here.'));
       } else {
         var dg = el('div', 'dl-done-grid');
-        doneItems.forEach(function (it) { dg.appendChild(completedOfflineCard(it)); });
+        grouped.folders.forEach(function (f) { dg.appendChild(completedFolderCard(f, host)); });
+        grouped.movies.forEach(function (it) { dg.appendChild(completedOfflineCard(it)); });
         secD.appendChild(dg);
       }
       host.appendChild(secD);
     }
 
-    // 4. Detected Full Videos
-    if (DL.filter === 'all' || DL.filter === 'sniff') {
+    // 5. Detected Streams (only shown when streams are present)
+    if (visibleSniff.length > 0 && (DL.filter === 'all' || DL.filter === 'sniff')) {
       var secS = el('section');
       var hS = el('h2', 'dl-sec-title');
-      hS.appendChild(document.createTextNode('Detected Full Videos '));
-      hS.appendChild(el('em', '', '(' + visibleSniff.length + ')'));
+      hS.appendChild(document.createTextNode('Ready to Save '));
+      hS.appendChild(el('em', '', String(visibleSniff.length)));
       secS.appendChild(hS);
-      if (!visibleSniff.length) {
-        secS.appendChild(el('div', 'dl-empty', 'No full-video streams captured yet. Raw video chunks (.m4s/.ts) are automatically filtered out.'));
-      } else {
-        var sl = el('div', 'dl-queue-list');
-        visibleSniff.forEach(function (it) { sl.appendChild(sniffRow(it)); });
-        secS.appendChild(sl);
-      }
+      var sl = el('div', 'dl-queue-list');
+      visibleSniff.forEach(function (it) { sl.appendChild(sniffRow(it)); });
+      secS.appendChild(sl);
       host.appendChild(secS);
     }
   }
@@ -6185,8 +6410,16 @@
   async function playOffline(item) {
     var B = await dlBase();
     var url = B + item.playUrl;
-    showPlayer(item.title || 'Offline');
-    playStream(url, item.title || 'Offline', { hls: /\.m3u8(?:[?#]|$)/i.test(url) });
+    var title = item.title || 'Offline';
+    showPlayer(title, { season: item.season, episode: item.episode, seriesTitle: item.seriesTitle, offline: true });
+    playStream(url, title, {
+      hls: /\.m3u8(?:[?#]|$)/i.test(url),
+      offline: true,
+      season: item.season,
+      episode: item.episode,
+      seriesTitle: item.seriesTitle,
+      poster: item.posterUrl || item.localPoster || item.poster || ''
+    });
   }
   function showSniffPill(item) {
     DL.latest = item;

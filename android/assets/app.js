@@ -847,9 +847,8 @@
       }).join("");
       view.innerHTML = '<div class="page-head">' +
         '<button class="lib-back" data-go="home" aria-label="Back to Home">‹ Home</button>' +
-        '<div class="page-kicker">✦ CURATED FEATURED</div>' +
         '<h1 class="page-title">Spotlight</h1>' +
-        '<div class="page-sub">Flagship cinema, trending releases, and top rated picks</div>' +
+        '<div class="page-sub">Featured cinema, new releases, and top rated picks</div>' +
         scopedTabSearchMarkup("spotlight", "Search Spotlight titles...") +
         '</div>' +
         '<div id="scopedTabResults" class="hidden" style="padding:0 16px 24px"></div>' +
@@ -1094,7 +1093,7 @@
     var chips = cats.map(function (c) {
       return '<button class="chip' + (c.name === active ? " on" : "") + '" data-cat="' + esc(c.name) + '">' + esc(c.name) + "</button>";
     }).join("");
-    return '<div class="page-head"><div class="page-kicker">SuperBox catalogue</div>' +
+    return '<div class="page-head">' +
       '<h1 class="page-title">' + titles[tab] + "</h1>" +
       '<div class="page-sub" id="gridCount">' + cat.items.length + " titles · Ad-free</div>" +
       scopedTabSearchMarkup(tab, placeholders[tab] || ("Search " + titles[tab] + "...")) +
@@ -1192,7 +1191,7 @@
       '<svg class="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"></circle><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"></path></svg>' +
       '<svg class="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 14.8A8.5 8.5 0 1 1 9.2 3.8a7 7 0 0 0 11 11Z"></path></svg>';
     view.innerHTML =
-      '<div class="page-head" style="padding-top:14px"><div class="page-kicker">Your space</div><h1 class="page-title">Me</h1></div>' +
+      '<div class="page-head" style="padding-top:14px"><h1 class="page-title">Me</h1></div>' +
       '<div class="me-card"><div class="me-avatar">S</div><h2 class="me-name">SuperBox</h2>' +
       '<div class="me-sub">Your ad-free entertainment hub</div>' +
       '<div class="me-badges"><span>NO ADS</span><span>NO ACCOUNT</span><span>NO TRACKERS</span></div></div>' +
@@ -3895,7 +3894,8 @@
     if (sheetX) sheetX.onclick = closeSheet;
     wireDownloads();
     document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && DL.delTarget) { e.preventDefault(); closeDlConfirm(); return; }
+      if (e.key === "Escape" && document.getElementById("dlSettingsBackdrop")) { e.preventDefault(); closeDlSettings(); return; }
+      if (e.key === "Escape" && DL.delTarget) { e.preventDefault(); closeDlConfirm(); return; }
       if (e.key === "Escape" && S.sheetOpen) { e.preventDefault(); closeSheet(); }
     });
 
@@ -4023,9 +4023,8 @@
     syncDrawerActive("more");
     view.innerHTML =
       '<div class="page-head">' +
-      '<div class="page-kicker">LIBRARY &amp; TOOLS</div>' +
       '<h1 class="page-title">More &amp; Sections</h1>' +
-      '<p class="page-sub">All catalogs, reader, offline downloads, Shield controls and preferences.</p>' +
+      '<p class="page-sub">Catalogs, reader, downloads, Shield controls and preferences.</p>' +
       '</div>' +
       '<div class="more-hub">' +
       '<div class="more-sec-lbl">Catalogs &amp; Reader</div>' +
@@ -4078,15 +4077,15 @@
   }
 
   /* ==========================================================================
-     FULL-SCREEN DOWNLOADS PAGE + PLEXO SNIFFER INTERFACE
-     Replaces the popup modal sheet with a dedicated full-screen #viewDownloads page.
+     FULL-SCREEN DOWNLOADS PAGE
      ========================================================================== */
   var DL = {
     filter: "all",
     showAdult: false,
+    openFolder: null,
     items: [],
     sniff: [],
-    config: { maxConnections: 10, slowMode: false, interfaces: [] },
+    config: { maxConnections: 4, slowMode: false, interfaces: [] },
     latest: null,
     busy: {},
     delTarget: null
@@ -4179,6 +4178,42 @@
     }
     return box;
   }
+  function dlSeriesName(it) {
+    if (it && it.seriesTitle && String(it.seriesTitle).trim()) return String(it.seriesTitle).trim();
+    if (it && Number(it.season) > 0 && Number(it.episode) > 0) {
+      var clean = String(it.title || "Series")
+        .replace(/\s*[-\u2014\u00B7|]\s*S\d+\s*[.\u00B7]?\s*E\d+.*$/i, "")
+        .replace(/\s*S\d+\s*E\d+.*$/i, "")
+        .replace(/\s*[-\u2014\u00B7|]\s*Episode\s*\d+.*$/i, "")
+        .trim();
+      return clean || String(it.title || "Series").trim();
+    }
+    return "";
+  }
+  function dlSeriesKey(it) {
+    var name = dlSeriesName(it);
+    return name ? name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim() : "";
+  }
+  function humanDlError(err) {
+    var raw = String(err || "");
+    if (!raw) return "Download interrupted";
+    if (/429|rate|busy|throttle|limit/i.test(raw)) return "Server busy — tap Resume to retry";
+    if (/403|expired|forbidden/i.test(raw)) return "Link expired — tap Resume to refresh";
+    if (/network|timeout|connect|reset|socket/i.test(raw)) return "Connection interrupted — tap Resume";
+    return raw.length > 64 ? raw.slice(0, 62) + "…" : raw;
+  }
+  function cleanFormatLabel(it, omitKind) {
+    var parts = [];
+    if (it.quality && it.quality !== "Auto") parts.push(it.quality);
+    if (!omitKind && it.kind) {
+      parts.push(it.kind === "hls" ? "HLS" : (it.kind === "dash" ? "DASH" : String(it.kind).toUpperCase()));
+    }
+    var sz = it.totalHuman || (Number(it.total || it.received || it.size) > 0 ? dlBytes(it.total || it.received || it.size) : "");
+    if (sz) parts.push(sz);
+    var dTxt = dlDur(it.duration);
+    if (dTxt) parts.push(dTxt);
+    return parts.join(" · ") || "Ready to play";
+  }
   function activeQueueCard(item) {
     var card = dlNode("div", "dl-item-card " + (item.status || ""));
     card.appendChild(dlPosterNode(item));
@@ -4186,22 +4221,24 @@
     var top = dlNode("div", "dl-item-top");
     top.appendChild(dlNode("span", "dl-item-title", item.title || "Download"));
     if (item.season > 0 && item.episode > 0) top.appendChild(dlNode("span", "dl-badge-tag", "S" + item.season + "·E" + item.episode));
-    top.appendChild(dlNode("span", "dl-badge-tag gold", (item.quality && item.quality !== "Auto" ? item.quality + " · " : "") + String(item.kind || "mp4").toUpperCase()));
     if (item.adult) top.appendChild(dlNode("span", "dl-badge-tag adult", "18+"));
     meta.appendChild(top);
 
     var metrics = dlNode("div", "dl-item-metrics");
     var pct = Math.round(item.percent || 0);
-    var stTxt = item.status === "downloading" ? (pct + "% · " + fmtSpeed(item.speed) + "/s")
+    var recTxt = item.receivedHuman || dlBytes(item.received);
+    var totTxt = (item.totalHuman && Number(item.total) > 0) ? item.totalHuman : "";
+    var stTxt = item.status === "downloading" ? ((pct > 0 ? pct + "% · " : "") + fmtSpeed(item.speed) + "/s")
       : item.status === "paused" ? ("Paused · " + pct + "%")
-      : item.status === "error" ? (item.error || "Failed")
-      : "Queued";
+      : item.status === "error" ? humanDlError(item.error)
+      : "Waiting in queue";
     metrics.appendChild(dlNode("b", "", stTxt));
-    if (item.kind === "hls" && item.segments) metrics.appendChild(dlNode("span", "", (item.segmentsDone || 0) + "/" + item.segments + " segs"));
-    metrics.appendChild(dlNode("span", "", (item.receivedHuman || dlBytes(item.received)) + (item.totalHuman && item.total > 0 ? " / " + item.totalHuman : "")));
-    if (item.status === "downloading" && item.activeWorkers) metrics.appendChild(dlNode("span", "", item.activeWorkers + " workers"));
+    if (item.status !== "queued") {
+      metrics.appendChild(dlNode("span", "", totTxt ? (recTxt + " of " + totTxt) : recTxt));
+    }
     var eta = item.status === "downloading" ? dlEta(item.eta) : "";
     if (eta) metrics.appendChild(dlNode("span", "", eta));
+    if (item.quality && item.quality !== "Auto") metrics.appendChild(dlNode("span", "", item.quality));
     meta.appendChild(metrics);
 
     var bar = dlNode("div", "dl-progress");
@@ -4233,19 +4270,13 @@
     var top = dlNode("div", "dl-item-top");
     top.appendChild(dlNode("span", "dl-item-title", item.title || "Offline Video"));
     if (item.season > 0 && item.episode > 0) top.appendChild(dlNode("span", "dl-badge-tag", "S" + item.season + "·E" + item.episode));
+    if (item.adult) top.appendChild(dlNode("span", "dl-badge-tag adult", "18+"));
     meta.appendChild(top);
-    var badges = dlNode("div", "dl-item-top");
-    badges.appendChild(dlNode("span", "dl-badge-tag green", "Completed"));
-    badges.appendChild(dlNode("span", "dl-badge-tag gold", (item.quality && item.quality !== "Auto" ? item.quality + " · " : "") + String(item.kind || "mp4").toUpperCase()));
-    if (item.totalHuman) badges.appendChild(dlNode("span", "dl-badge-tag", item.totalHuman));
-    var dTxt = dlDur(item.duration);
-    if (dTxt) badges.appendChild(dlNode("span", "dl-badge-tag", dTxt));
-    if (item.adult) badges.appendChild(dlNode("span", "dl-badge-tag adult", "18+"));
-    meta.appendChild(badges);
+    meta.appendChild(dlNode("div", "dl-meta-line", cleanFormatLabel(item, false)));
     body.appendChild(meta);
 
     var acts = dlNode("div", "dl-done-actions");
-    var play = dlNode("button", "dl-act go", "▶ Watch Offline");
+    var play = dlNode("button", "dl-act go", "▶ Play");
     play.type = "button"; play.onclick = function () { playOffline(item); };
     var del = dlNode("button", "dl-act danger", "Delete");
     del.type = "button"; del.onclick = function () { openDlConfirm(item); };
@@ -4254,17 +4285,67 @@
     card.appendChild(body);
     return card;
   }
+  function completedFolderCard(folder, host) {
+    var card = dlNode("div", "dl-done-card dl-folder-card");
+    var lead = folder.items[0] || {};
+    card.appendChild(dlPosterNode(lead));
+    var body = dlNode("div", "dl-done-body");
+    var meta = dlNode("div", "dl-item-meta");
+    var top = dlNode("div", "dl-item-top");
+    top.appendChild(dlNode("span", "dl-item-title", folder.title));
+    if (folder.adult) top.appendChild(dlNode("span", "dl-badge-tag adult", "18+"));
+    meta.appendChild(top);
+    var epCount = folder.items.length;
+    meta.appendChild(dlNode("div", "dl-meta-line", epCount + (epCount === 1 ? " episode" : " episodes") + " · " + dlBytes(folder.totalBytes) + " · Ready"));
+    body.appendChild(meta);
+
+    var acts = dlNode("div", "dl-done-actions");
+    var openBtn = dlNode("button", "dl-act go", "Open Folder");
+    openBtn.type = "button";
+    openBtn.onclick = function (e) { e.stopPropagation(); DL.openFolder = folder.key; renderDownloadsBody(host); };
+    var playFirst = dlNode("button", "dl-act", "▶ Play E1");
+    playFirst.type = "button";
+    playFirst.onclick = function (e) { e.stopPropagation(); playOffline(folder.items[0]); };
+    acts.appendChild(openBtn);
+    acts.appendChild(playFirst);
+    body.appendChild(acts);
+    card.appendChild(body);
+    card.onclick = function () { DL.openFolder = folder.key; renderDownloadsBody(host); };
+    return card;
+  }
+  function groupDoneLibrary(items) {
+    var movies = [];
+    var folderMap = {};
+    var folders = [];
+    (items || []).forEach(function (it) {
+      var k = dlSeriesKey(it);
+      if (!k) { movies.push(it); return; }
+      if (!folderMap[k]) {
+        folderMap[k] = { key: k, title: dlSeriesName(it), adult: !!it.adult, items: [], totalBytes: 0 };
+        folders.push(folderMap[k]);
+      }
+      folderMap[k].items.push(it);
+      folderMap[k].totalBytes += (Number(it.total) || Number(it.received) || 0);
+      if (it.adult) folderMap[k].adult = true;
+    });
+    folders.forEach(function (f) {
+      f.items.sort(function (a, b) {
+        return ((Number(a.season) || 0) - (Number(b.season) || 0)) || ((Number(a.episode) || 0) - (Number(b.episode) || 0));
+      });
+    });
+    return { movies: movies, folders: folders };
+  }
   function sniffRow(item) {
     var row = dlNode("div", "dl-item-card");
     row.appendChild(dlPosterNode(item));
     var meta = dlNode("div", "dl-item-meta");
     var top = dlNode("div", "dl-item-top");
-    top.appendChild(dlNode("span", "dl-item-title", item.title || "Detected stream"));
-    top.appendChild(dlNode("span", "dl-badge-tag gold", item.kind === "hls" ? "HLS Full Video" : (item.kind === "dash" ? "DASH" : "Full Video")));
-    if (item.quality && item.quality !== "Auto") top.appendChild(dlNode("span", "dl-badge-tag", item.quality));
-    if (item.sizeHuman || item.size) top.appendChild(dlNode("span", "dl-badge-tag", item.sizeHuman || dlBytes(item.size)));
+    top.appendChild(dlNode("span", "dl-item-title", item.title || "Stream ready"));
     meta.appendChild(top);
-    meta.appendChild(dlNode("div", "dl-url", item.url || ""));
+    var parts = [item.kind === "hls" ? "HLS Stream" : (item.kind === "dash" ? "DASH Stream" : "Video")];
+    if (item.quality && item.quality !== "Auto") parts.push(item.quality);
+    if (item.sizeHuman || item.size) parts.push(item.sizeHuman || dlBytes(item.size));
+    meta.appendChild(dlNode("div", "dl-meta-line", parts.join(" · ")));
     row.appendChild(meta);
     var acts = dlNode("div", "dl-actions");
     if (item.kind !== "dash") {
@@ -4277,6 +4358,122 @@
     acts.appendChild(pl);
     row.appendChild(acts);
     return row;
+  }
+
+  function closeDlSettings() {
+    var b = document.getElementById("dlSettingsBackdrop");
+    if (b) { try { b.remove(); } catch (e) {} }
+  }
+  function openDlSettings(host, allowAdult) {
+    closeDlSettings();
+    var backdrop = dlNode("div", "dl-del-modal dl-settings-backdrop");
+    backdrop.id = "dlSettingsBackdrop";
+    backdrop.setAttribute("role", "dialog");
+    backdrop.setAttribute("aria-modal", "true");
+    backdrop.setAttribute("aria-label", "Download Settings");
+
+    var card = dlNode("div", "dl-del-card dl-settings-card");
+    var xBtn = dlNode("button", "age-x dl-del-x", "×");
+    xBtn.type = "button";
+    xBtn.setAttribute("aria-label", "Close settings");
+    xBtn.onclick = closeDlSettings;
+    card.appendChild(xBtn);
+    card.appendChild(dlNode("h3", "", "Download Settings"));
+
+    var list = dlNode("div", "dl-settings-list");
+
+    var qRow = dlNode("div", "dl-set-row");
+    qRow.appendChild(dlNode("div", "dl-set-copy", "Queue Control"));
+    var qActs = dlNode("div", "dl-set-btns");
+    var pAll = dlNode("button", "dl-ctrl-btn", "Pause All"); pAll.type = "button";
+    pAll.onclick = function () { dlFetch("/api/dl/pause-all", {}).then(function () { closeDlSettings(); dlRefresh(); }).catch(function (e) { toast(e.message); }); };
+    var rAll = dlNode("button", "dl-ctrl-btn go", "Resume All"); rAll.type = "button";
+    rAll.onclick = function () { dlFetch("/api/dl/resume-all", {}).then(function () { closeDlSettings(); dlRefresh(); }).catch(function (e) { toast(e.message); }); };
+    qActs.appendChild(pAll); qActs.appendChild(rAll);
+    qRow.appendChild(qActs);
+    list.appendChild(qRow);
+
+    var sRow = dlNode("div", "dl-set-row");
+    var sCopy = dlNode("div", "dl-set-copy");
+    sCopy.appendChild(dlNode("b", "", "Bandwidth Saver"));
+    sCopy.appendChild(dlNode("span", "", "Throttle speed so streaming stays smooth"));
+    sRow.appendChild(sCopy);
+    var slowBtn = dlNode("button", "dl-ctrl-btn" + (DL.config.slowMode ? " on" : ""), DL.config.slowMode ? "On" : "Off");
+    slowBtn.type = "button";
+    slowBtn.onclick = function () {
+      dlFetch("/api/dl/config", { slowMode: !DL.config.slowMode }).then(function (r) {
+        if (r && r.config) DL.config = r.config;
+        openDlSettings(host, allowAdult);
+        renderDownloadsBody(host);
+      }).catch(function () {});
+    };
+    sRow.appendChild(slowBtn);
+    list.appendChild(sRow);
+
+    var cRow = dlNode("div", "dl-set-row");
+    var cCopy = dlNode("div", "dl-set-copy");
+    cCopy.appendChild(dlNode("b", "", "Concurrent Streams"));
+    cCopy.appendChild(dlNode("span", "", "Parallel connections per file"));
+    cRow.appendChild(cCopy);
+    var connSel = document.createElement("select");
+    connSel.className = "dl-conn-sel";
+    connSel.setAttribute("aria-label", "Max connections");
+    [4, 6, 8, 10, 12].forEach(function (n) {
+      var o = document.createElement("option");
+      o.value = String(n);
+      o.textContent = n + " streams";
+      if (Number(DL.config.maxConnections) === n) o.selected = true;
+      connSel.appendChild(o);
+    });
+    connSel.onchange = function () {
+      dlFetch("/api/dl/config", { maxConnections: Number(connSel.value) || 4 }).then(function (r) {
+        if (r && r.config) DL.config = r.config;
+        renderDownloadsBody(host);
+      }).catch(function () {});
+    };
+    cRow.appendChild(connSel);
+    list.appendChild(cRow);
+
+    if (window.SBPick && window.SBPick.getSavedQuality) {
+      var pref = window.SBPick.getSavedQuality();
+      var pqRow = dlNode("div", "dl-set-row");
+      var pqCopy = dlNode("div", "dl-set-copy");
+      pqCopy.appendChild(dlNode("b", "", "Preferred Quality"));
+      pqCopy.appendChild(dlNode("span", "", pref.remember && pref.quality ? ("Remembered: " + window.SBPick.friendlyQualityLabel(pref.quality)) : "Ask before each download"));
+      pqRow.appendChild(pqCopy);
+      var resetQ = dlNode("button", "dl-ctrl-btn", "Reset Prompt");
+      resetQ.type = "button";
+      resetQ.onclick = function () {
+        window.SBPick.resetQualityPref();
+        toast("Quality picker will ask on next download");
+        openDlSettings(host, allowAdult);
+      };
+      pqRow.appendChild(resetQ);
+      list.appendChild(pqRow);
+    }
+
+    var vRow = dlNode("div", "dl-set-row");
+    var vCopy = dlNode("div", "dl-set-copy");
+    vCopy.appendChild(dlNode("b", "", "18+ Offline Vault"));
+    vCopy.appendChild(dlNode("span", "", "Keep age-verified downloads hidden by default"));
+    vRow.appendChild(vCopy);
+    var vaultBtn = dlNode("button", "dl-ctrl-btn" + (allowAdult ? " on" : ""), allowAdult ? "Visible" : "Hidden");
+    vaultBtn.type = "button";
+    vaultBtn.onclick = function () {
+      closeDlSettings();
+      if (allowAdult) { DL.showAdult = false; renderDownloadsBody(host); return; }
+      requireAge18("18+ Offline Vault", function () { DL.showAdult = true; renderDownloadsBody(host); });
+    };
+    vRow.appendChild(vaultBtn);
+    list.appendChild(vRow);
+
+    card.appendChild(list);
+    var ifaces = (DL.config && DL.config.interfaces && DL.config.interfaces.length) ? DL.config.interfaces.join(", ") : "Default route";
+    card.appendChild(dlNode("div", "dl-set-foot", "Network path: " + ifaces));
+
+    backdrop.appendChild(card);
+    backdrop.onclick = function (e) { if (e.target === backdrop) closeDlSettings(); };
+    document.body.appendChild(backdrop);
   }
 
   function renderDownloadsBody(host) {
@@ -4292,94 +4489,128 @@
     var totalStorage = visible.reduce(function (s, x) { return s + (Number(x.received) || Number(x.total) || 0); }, 0);
     var aggSpeed = visible.reduce(function (s, x) { return s + (x.status === "downloading" ? (Number(x.speed) || 0) : 0); }, 0);
     var runningCount = visible.filter(function (x) { return x.status === "downloading" || x.status === "queued"; }).length;
-    var ifaces = (DL.config && DL.config.interfaces && DL.config.interfaces.length) ? DL.config.interfaces.join(", ") : "Default route";
+
+    if (DL.filter === "sniff" && !visibleSniff.length) DL.filter = "all";
+    var grouped = groupDoneLibrary(doneItems);
+    var openedFolderObj = null;
+    if (DL.openFolder) {
+      openedFolderObj = grouped.folders.filter(function (f) { return f.key === DL.openFolder; })[0] || null;
+      if (!openedFolderObj) DL.openFolder = null;
+    }
 
     host.innerHTML = "";
-    var sum = dlNode("section", "dl-summary-card");
-    var top = dlNode("div", "dl-summary-top");
-    var head = dlNode("div");
-    head.appendChild(dlNode("span", "dl-kicker", "OFFLINE LIBRARY & QUEUE"));
-    head.appendChild(dlNode("h1", "", "Downloads"));
-    head.appendChild(dlNode("p", "dl-summary-sub", "Plexo parallel segmented engine · Interfaces: " + ifaces));
-    top.appendChild(head);
+    var headBar = dlNode("section", "dl-bar-top");
+    var titleRow = dlNode("div", "dl-headbar");
+    var titleWrap = dlNode("div", "dl-title-wrap");
+    titleWrap.appendChild(dlNode("h1", "", "Downloads"));
+    var summaryParts = [
+      dlBytes(totalStorage) + " used",
+      doneItems.length + " offline"
+    ];
+    if (runningCount > 0) summaryParts.push(runningCount + " active · " + fmtSpeed(aggSpeed) + "/s");
+    titleWrap.appendChild(dlNode("p", "dl-sub-line", summaryParts.join(" · ")));
+    titleRow.appendChild(titleWrap);
 
-    var ctrls = dlNode("div", "dl-controls-bar");
-    var pAll = dlNode("button", "dl-ctrl-btn", "Pause All"); pAll.type = "button";
-    pAll.onclick = function () { dlFetch("/api/dl/pause-all", {}).then(dlRefresh).catch(function (e) { toast(e.message); }); };
-    var rAll = dlNode("button", "dl-ctrl-btn primary", "Resume All"); rAll.type = "button";
-    rAll.onclick = function () { dlFetch("/api/dl/resume-all", {}).then(dlRefresh).catch(function (e) { toast(e.message); }); };
-    var slowBtn = dlNode("button", "dl-ctrl-btn" + (DL.config.slowMode ? " on" : ""), DL.config.slowMode ? "Slow Mode: ON" : "Slow Mode: OFF");
-    slowBtn.type = "button";
-    slowBtn.onclick = function () {
-      dlFetch("/api/dl/config", { slowMode: !DL.config.slowMode }).then(function (r) {
-        if (r && r.config) DL.config = r.config;
-        renderDownloadsBody(host);
-      }).catch(function () {});
-    };
-    var connSel = document.createElement("select");
-    connSel.className = "dl-conn-sel";
-    connSel.setAttribute("aria-label", "Max connections");
-    [4, 6, 8, 10, 12].forEach(function (n) {
-      var o = document.createElement("option");
-      o.value = String(n);
-      o.textContent = n + " workers";
-      if (Number(DL.config.maxConnections) === n) o.selected = true;
-      connSel.appendChild(o);
-    });
-    connSel.onchange = function () {
-      dlFetch("/api/dl/config", { maxConnections: Number(connSel.value) || 10 }).then(function (r) {
-        if (r && r.config) DL.config = r.config;
-        renderDownloadsBody(host);
-      }).catch(function () {});
-    };
-    ctrls.appendChild(pAll); ctrls.appendChild(rAll); ctrls.appendChild(slowBtn); ctrls.appendChild(connSel);
-    top.appendChild(ctrls);
-    sum.appendChild(top);
+    var topActs = dlNode("div", "dl-top-actions");
+    var gearBtn = dlNode("button", "dl-gear-btn");
+    gearBtn.type = "button";
+    gearBtn.setAttribute("aria-label", "Download Settings");
+    gearBtn.title = "Download Settings";
+    gearBtn.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>Settings</span>';
+    gearBtn.onclick = function () { openDlSettings(host, allowAdult); };
+    topActs.appendChild(gearBtn);
+    titleRow.appendChild(topActs);
+    headBar.appendChild(titleRow);
 
-    var stats = dlNode("div", "dl-stats");
-    function addStat(lbl, val) {
-      var b = dlNode("div", "dl-stat-box"); b.appendChild(dlNode("span", "", lbl)); b.appendChild(dlNode("b", "", val)); stats.appendChild(b);
-    }
-    addStat("Storage Used", dlBytes(totalStorage));
-    addStat("Active Queue", runningCount + " active · " + fmtSpeed(aggSpeed) + "/s");
-    addStat("Offline Ready", doneItems.length + (doneItems.length === 1 ? " video" : " videos"));
-    addStat("Detected Streams", String(visibleSniff.length));
-    sum.appendChild(stats);
-
+    var fRow = dlNode("div", "dl-filter-row");
     var filters = dlNode("div", "dl-filter-pills");
-    [
-      ["all", "All (" + visible.length + ")"],
-      ["active", "Queue (" + activeItems.length + ")"],
-      ["completed", "Offline (" + doneItems.length + ")"],
-      ["sniff", "Detected (" + visibleSniff.length + ")"]
-    ].forEach(function (pair) {
+    var tabsList = [
+      ["all", "All"],
+      ["active", "Downloading" + (activeItems.length ? " (" + activeItems.length + ")" : "")],
+      ["completed", "Offline" + (doneItems.length ? " (" + doneItems.length + ")" : "")]
+    ];
+    if (visibleSniff.length > 0) tabsList.push(["sniff", "Detected (" + visibleSniff.length + ")"]);
+    tabsList.forEach(function (pair) {
       var tb = dlNode("button", "dl-tab" + (DL.filter === pair[0] ? " active" : ""), pair[1]);
       tb.type = "button";
-      tb.onclick = function () { DL.filter = pair[0]; renderDownloadsBody(host); };
+      tb.onclick = function () {
+        DL.filter = pair[0];
+        if (pair[0] !== "all" && pair[0] !== "completed") DL.openFolder = null;
+        renderDownloadsBody(host);
+      };
       filters.appendChild(tb);
     });
-    var vaultBtn = dlNode("button", "dl-ctrl-btn" + (allowAdult ? " on" : ""), allowAdult ? "18+ Vault: Visible" : "18+ Vault: Hidden");
-    vaultBtn.type = "button";
-    vaultBtn.onclick = function () {
-      if (allowAdult) { DL.showAdult = false; renderDownloadsBody(host); return; }
-      requireAge18("18+ Offline Vault", function () { DL.showAdult = true; renderDownloadsBody(host); });
-    };
-    filters.appendChild(vaultBtn);
-    if (visibleSniff.length) {
+    fRow.appendChild(filters);
+    if (visibleSniff.length > 0 && (DL.filter === "all" || DL.filter === "sniff")) {
       var clr = dlNode("button", "dl-ctrl-btn", "Clear Detected");
       clr.type = "button";
       clr.onclick = function () { dlFetch("/api/sniff/clear", {}).then(dlRefresh).catch(function () {}); };
-      filters.appendChild(clr);
+      fRow.appendChild(clr);
     }
-    sum.appendChild(filters);
-    host.appendChild(sum);
+    headBar.appendChild(fRow);
+    host.appendChild(headBar);
 
-    if (DL.filter === "all" || DL.filter === "active") {
+    if (openedFolderObj && (DL.filter === "all" || DL.filter === "completed")) {
+      var fSec = dlNode("section", "dl-folder-view");
+      var fHead = dlNode("div", "dl-folder-head");
+      var backBtn = dlNode("button", "dl-ctrl-btn", "← All Offline");
+      backBtn.type = "button";
+      backBtn.onclick = function () { DL.openFolder = null; renderDownloadsBody(host); };
+      fHead.appendChild(backBtn);
+      var fTitle = dlNode("div", "dl-folder-title");
+      fTitle.appendChild(dlNode("h2", "", openedFolderObj.title));
+      fTitle.appendChild(dlNode("span", "dl-sub-line", openedFolderObj.items.length + (openedFolderObj.items.length === 1 ? " episode" : " episodes") + " · " + dlBytes(openedFolderObj.totalBytes)));
+      fHead.appendChild(fTitle);
+      if (openedFolderObj.items[0]) {
+        var playTop = dlNode("button", "dl-act go", "▶ Play E1");
+        playTop.type = "button";
+        playTop.onclick = function () { playOffline(openedFolderObj.items[0]); };
+        fHead.appendChild(playTop);
+      }
+      fSec.appendChild(fHead);
+
+      var bySeason = {};
+      var seasonOrder = [];
+      openedFolderObj.items.forEach(function (ep) {
+        var sn = Number(ep.season) || 1;
+        if (!bySeason[sn]) { bySeason[sn] = []; seasonOrder.push(sn); }
+        bySeason[sn].push(ep);
+      });
+      seasonOrder.sort(function (a, b) { return a - b; });
+      seasonOrder.forEach(function (sn) {
+        fSec.appendChild(dlNode("h3", "dl-season-lbl", "Season " + sn));
+        var sList = dlNode("div", "dl-ep-folder-list");
+        bySeason[sn].forEach(function (ep) {
+          var row = dlNode("div", "dl-ep-folder-row");
+          row.appendChild(dlNode("span", "dl-ep-num", "E" + (ep.episode || 1)));
+          var copy = dlNode("div", "dl-item-meta");
+          copy.appendChild(dlNode("div", "dl-item-title", ep.title || ("Episode " + (ep.episode || 1))));
+          copy.appendChild(dlNode("div", "dl-meta-line", cleanFormatLabel(ep, true)));
+          var acts = dlNode("div", "dl-actions");
+          var pBtn = dlNode("button", "dl-act go", "▶ Play"); pBtn.type = "button"; pBtn.onclick = function () { playOffline(ep); };
+          var dBtn = dlNode("button", "dl-act danger", "Delete"); dBtn.type = "button"; dBtn.onclick = function () { openDlConfirm(ep); };
+          acts.appendChild(pBtn); acts.appendChild(dBtn);
+          row.appendChild(copy); row.appendChild(acts);
+          sList.appendChild(row);
+        });
+        fSec.appendChild(sList);
+      });
+      host.appendChild(fSec);
+      return;
+    }
+
+    var showEmptyAll = !activeItems.length && !doneItems.length && !visibleSniff.length && DL.filter === "all";
+    if (showEmptyAll) {
+      host.appendChild(dlNode("div", "dl-empty", "No downloads yet. Save any movie or episode to watch offline."));
+      return;
+    }
+
+    if (DL.filter === "active" || (DL.filter === "all" && activeItems.length > 0)) {
       var secQ = dlNode("section");
-      var hQ = dlNode("h2", "dl-sec-title"); hQ.appendChild(document.createTextNode("Active Queue ")); hQ.appendChild(dlNode("em", "", "(" + activeItems.length + ")"));
+      var hQ = dlNode("h2", "dl-sec-title"); hQ.appendChild(document.createTextNode("Downloading ")); hQ.appendChild(dlNode("em", "", String(activeItems.length)));
       secQ.appendChild(hQ);
       if (!activeItems.length) {
-        secQ.appendChild(dlNode("div", "dl-empty", "No active or paused downloads. Tap ↓ Download on any title or episode."));
+        secQ.appendChild(dlNode("div", "dl-empty", "No active or paused downloads right now."));
       } else {
         var ql = dlNode("div", "dl-queue-list");
         activeItems.forEach(function (it) { ql.appendChild(activeQueueCard(it)); });
@@ -4388,31 +4619,28 @@
       host.appendChild(secQ);
     }
 
-    if (DL.filter === "all" || DL.filter === "completed") {
+    if (DL.filter === "completed" || (DL.filter === "all" && doneItems.length > 0)) {
       var secD = dlNode("section");
-      var hD = dlNode("h2", "dl-sec-title"); hD.appendChild(document.createTextNode("Completed Offline Library ")); hD.appendChild(dlNode("em", "", "(" + doneItems.length + ")"));
+      var hD = dlNode("h2", "dl-sec-title"); hD.appendChild(document.createTextNode("Offline Library ")); hD.appendChild(dlNode("em", "", String(doneItems.length)));
       secD.appendChild(hD);
       if (!doneItems.length) {
-        secD.appendChild(dlNode("div", "dl-empty", "Nothing saved offline yet."));
+        secD.appendChild(dlNode("div", "dl-empty", "Saved movies and episodes will appear here."));
       } else {
         var dg = dlNode("div", "dl-done-grid");
-        doneItems.forEach(function (it) { dg.appendChild(completedOfflineCard(it)); });
+        grouped.folders.forEach(function (f) { dg.appendChild(completedFolderCard(f, host)); });
+        grouped.movies.forEach(function (it) { dg.appendChild(completedOfflineCard(it)); });
         secD.appendChild(dg);
       }
       host.appendChild(secD);
     }
 
-    if (DL.filter === "all" || DL.filter === "sniff") {
+    if (visibleSniff.length > 0 && (DL.filter === "all" || DL.filter === "sniff")) {
       var secS = dlNode("section");
-      var hS = dlNode("h2", "dl-sec-title"); hS.appendChild(document.createTextNode("Detected Full Videos ")); hS.appendChild(dlNode("em", "", "(" + visibleSniff.length + ")"));
+      var hS = dlNode("h2", "dl-sec-title"); hS.appendChild(document.createTextNode("Ready to Save ")); hS.appendChild(dlNode("em", "", String(visibleSniff.length)));
       secS.appendChild(hS);
-      if (!visibleSniff.length) {
-        secS.appendChild(dlNode("div", "dl-empty", "No full-video streams captured yet. Raw chunks (.m4s/.ts) are automatically filtered out."));
-      } else {
-        var sl = dlNode("div", "dl-queue-list");
-        visibleSniff.forEach(function (it) { sl.appendChild(sniffRow(it)); });
-        secS.appendChild(sl);
-      }
+      var sl = dlNode("div", "dl-queue-list");
+      visibleSniff.forEach(function (it) { sl.appendChild(sniffRow(it)); });
+      secS.appendChild(sl);
       host.appendChild(secS);
     }
   }
@@ -4593,7 +4821,12 @@
     if (!item || !item.playUrl) return;
     playDirect(item.playUrl, item.title || "Offline", {
       format: item.kind === "hls" ? "hls" : "mp4",
-      local: true
+      local: true,
+      offline: true,
+      season: item.season,
+      episode: item.episode,
+      seriesTitle: item.seriesTitle,
+      poster: item.posterUrl || item.localPoster || item.poster || ""
     });
   }
   function showSniffPill(item) {
@@ -4687,6 +4920,7 @@
   };
 
   window.sbBack = function () {
+    if (document.getElementById("dlSettingsBackdrop")) { closeDlSettings(); return true; }
     if (document.getElementById("dlPickerBackdrop") && window.SBPick) { window.SBPick.closeModal(); return true; }
     var ageModal = document.getElementById("ageGateModal");
     if (ageModal && !ageModal.classList.contains("hidden")) { closeAgeGate(); return true; }

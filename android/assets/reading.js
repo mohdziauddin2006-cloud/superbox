@@ -2174,7 +2174,7 @@
       }).join('');
       return '<div class="rd-shell rd-adult-shell" data-reading-mode="adult">' +
         '<div class="rd-hero"><div>' +
-        '<span class="rd-kicker">18+ ISOLATED VAULT · READING</span>' +
+        '<span class="rd-kicker">18+ Isolated Vault</span>' +
         '<h1>18+ <em>Reading</em></h1>' +
         '<p>Isolated adult manga and doujinshi shelf with dedicated Hentai20 &amp; nHentai source switching. Completely separated from standard Reading and Kids.</p></div>' +
         '<div class="rd-stat"><span>Age-Gated</span><span>Isolated History</span><span>Multi-Mode Reader</span></div></div>' +
@@ -2194,7 +2194,7 @@
     }
     return '<div class="rd-shell" data-reading-mode="safe">' +
       '<div class="rd-hero"><div>' +
-      '<span class="rd-kicker safe">✦ KID-SAFE READING ROOM</span>' +
+      '<span class="rd-kicker safe">Kid-Safe Reading</span>' +
       '<h1>Reading <em>Room</em></h1>' +
       '<p>Strictly kid-safe manga, manhwa and webcomics delivered through SuperBox Shield with Webtoon, Single Page, and 2-Page Spread reading modes.</p></div>' +
       '<div class="rd-stat"><span>Kid-Safe Only</span><span>Multi-Mode HUD</span><span>Shield Routed</span></div></div>' +
