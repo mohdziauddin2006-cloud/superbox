@@ -24,7 +24,7 @@
     'select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
   var player = document.getElementById("player");
   var sheet = document.getElementById("sheet");
-  var dlSheet = document.getElementById("dlSheet");
+  var dlDelModal = document.getElementById("dlDelModal");
   var drawer = document.getElementById("navDrawer");
   var ageGate = document.getElementById("ageGateModal");
   var detail = document.getElementById("detail");
@@ -52,7 +52,7 @@
 
   function scope() {
     if (shown(ageGate)) return ageGate;
-    if (shown(dlSheet)) return dlSheet;
+    if (shown(dlDelModal)) return dlDelModal;
     if (shown(drawer)) return drawer;
     if (shown(sheet)) return sheet;
     var S = state();
@@ -279,7 +279,7 @@
         .observe(el, { attributes: true, attributeFilter: ["class", "aria-hidden"] });
     } catch (e) {}
   }
-  [ageGate, dlSheet, drawer, sheet].forEach(watchSurface);
+  [ageGate, dlDelModal, drawer, sheet].forEach(watchSurface);
 
   if (view && window.MutationObserver) {
     try {

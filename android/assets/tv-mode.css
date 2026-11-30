@@ -363,51 +363,52 @@ html.tv-mode .opt-row .opt-name {
   font-size: 18px;
 }
 
-html.tv-mode .dl-panel {
-  max-height: 90vh;
-  padding: 26px 34px 22px;
-  border-radius: 30px 30px 0 0;
+html.tv-mode .dl-page {
+  padding: 20px 3.4vw 110px;
+  gap: 22px;
 }
 
-html.tv-mode .dl-head h3 {
-  font-size: 34px;
+html.tv-mode .dl-summary-top h1 {
+  font-size: 36px;
 }
 
-html.tv-mode .dl-tabs {
-  margin: 20px 0 14px;
-}
-
-html.tv-mode .dl-tab {
-  min-height: 50px;
+html.tv-mode .dl-tab,
+html.tv-mode .dl-ctrl-btn {
+  min-height: 48px;
   padding: 0 22px;
   font-size: 16px;
 }
 
-html.tv-mode .dl-row {
-  grid-template-columns: 58px minmax(0, 1fr) auto;
-  gap: 16px;
-  padding: 18px;
-  border-radius: 20px;
+html.tv-mode .dl-item-card,
+html.tv-mode .dl-done-card {
+  padding: 20px;
+  border-radius: 22px;
 }
 
-html.tv-mode .dl-ico {
-  width: 58px;
-  height: 58px;
-  font-size: 14px;
+html.tv-mode .dl-poster-box {
+  width: 84px;
+  height: 118px;
 }
 
-html.tv-mode .dl-name {
+html.tv-mode .dl-item-title {
   font-size: 19px;
 }
 
-html.tv-mode .dl-sub {
-  font-size: 13px;
+html.tv-mode .dl-item-metrics {
+  font-size: 14px;
 }
 
 html.tv-mode .dl-act {
   min-height: 44px;
-  padding: 0 16px;
-  font-size: 14px;
+  padding: 0 18px;
+  font-size: 15px;
+}
+
+html.tv-mode .dl-ctrl-btn:focus,
+html.tv-mode .dl-act:focus,
+html.tv-mode .dl-tab:focus {
+  outline: 3px solid var(--gold);
+  outline-offset: 2px;
 }
 
 html.tv-mode .sniff-pill {

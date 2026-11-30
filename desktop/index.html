@@ -71,6 +71,7 @@
           <button data-sec="livetv" role="tab" aria-selected="false">Live TV</button>
           <button data-sec="tube" role="tab" aria-selected="false">Tube</button>
           <button data-sec="reading" role="tab" aria-selected="false">Reading</button>
+          <button data-sec="downloads" role="tab" aria-selected="false">Downloads</button>
           <span class="nav-sep" aria-hidden="true"></span>
           <button data-sec="adult" data-vault="video" class="nav-adult" role="tab" aria-selected="false">18+ Video</button>
           <button data-sec="adult-reading" data-vault="reading" class="nav-adult" role="tab" aria-selected="false">18+ Reading</button>
@@ -339,30 +340,19 @@
 </aside>
 
 <!-- INTERNAL SOURCE DIRECTORY (not a public tab) -->
-<!-- DOWNLOADS + SOUL-STYLE DETECTED STREAMS (frosted drawer) -->
-<aside id="dlPanel" class="dl-panel hidden" role="dialog" aria-modal="true" aria-labelledby="dlTitle">
-  <div class="dl-card">
-    <div class="dl-head">
-      <div>
-        <span class="dl-kicker">SUPERBOX OFFLINE</span>
-        <h3 id="dlTitle">Downloads</h3>
-      </div>
-      <button id="dlClose" class="modal-x dl-x" type="button" aria-label="Close downloads" title="Close (Esc)">&#215;</button>
-    </div>
-    <div class="dl-tabs" role="tablist" aria-label="Downloads and detected streams">
-      <button id="dlTabFiles" class="dl-tab active" type="button" role="tab" aria-selected="true">Downloads <span id="dlCount">0</span></button>
-      <button id="dlTabSniff" class="dl-tab" type="button" role="tab" aria-selected="false">Detected <span id="sniffCount">0</span></button>
-    </div>
-    <div class="dl-body">
-      <div id="dlFiles" class="dl-list" aria-live="polite"></div>
-      <div id="dlSniff" class="dl-list hidden" aria-live="polite"></div>
-    </div>
-    <div class="dl-foot">
-      <span id="dlFootNote">Parallel ranges over the Shield + direct route. HLS segments and keys stay on device.</span>
-      <button id="dlClearSniff" class="ghost dl-clear" type="button">Clear detected</button>
+<!-- Frosted delete confirmation dialog (replaces blocking native confirms) -->
+<div id="dlDelModal" class="dl-del-modal hidden" role="dialog" aria-modal="true" aria-labelledby="dlDelTitle">
+  <div class="dl-del-card">
+    <button id="dlDelX" class="modal-x dl-del-x" type="button" aria-label="Close confirmation">&#215;</button>
+    <span class="dl-kicker">REMOVE OFFLINE COPY</span>
+    <h3 id="dlDelTitle">Delete download?</h3>
+    <p id="dlDelDesc">This removes saved offline files from your device.</p>
+    <div class="dl-del-actions">
+      <button id="dlDelKeep" class="ghost" type="button">Keep File</button>
+      <button id="dlDelConfirm" class="primary dl-del-confirm" type="button">Delete</button>
     </div>
   </div>
-</aside>
+</div>
 
 <!-- Sniffer toast: appears the instant a provider page starts a stream. -->
 <div id="sniffPill" class="sniff-pill hidden" role="status" aria-live="polite">

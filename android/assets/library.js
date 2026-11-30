@@ -1071,6 +1071,7 @@
     var body = '<div class="wad-body">' +
       '<div class="wad-actions">' +
       '<button class="btn-primary" data-wad-play>' + iconPlay() + ' ' + (mt === 'tv' ? 'Play S1E1' : 'Play now') + '</button>' +
+      '<button class="btn-ghost" data-wad-dl>↓ Download</button>' +
       '<button class="btn-ghost" data-wad-src>Choose player</button>' +
       (it.anilist ? '<span class="wa-pill">AniList</span>' : '<span class="wa-pill">TMDB</span>') +
       '</div>' +
@@ -1285,6 +1286,7 @@
     var body = '<div class="wad-body">' +
       '<div class="wad-actions">' +
       '<button class="btn-primary" data-wad-play>' + iconPlay() + ' ' + (parts && parts.length ? 'Play E1' : 'Play now') + '</button>' +
+      '<button class="btn-ghost" data-wad-dl>↓ Download</button>' +
       '<button class="btn-ghost" data-wad-src>' + (it.kind === 'yt' ? 'YouTube' : 'Source page') + '</button>' +
       (!timeBadge && badge ? '<span class="wa-pill">' + esc(badge) + '</span>' : '') +
       '</div>' +
@@ -1521,6 +1523,37 @@
         playCustom(it, p.url, p.t || it.t);
       } else {
         playCustom(it, it.page || it.url, it.t);
+      }
+      return;
+    }
+    if (e.target.closest('[data-wad-dl]')) {
+      var dlTitle = clean(it.t || 'SuperBox') + ((it.mt === 'tv' || (st.parts && st.parts.length)) ? ' · S' + (st.season || 1) + 'E' + (st.ep || 1) : '');
+      var directUrl = it.stream || it.videoUrl || (st.parts && st.parts[0] && st.parts[0].direct ? st.parts[0].url : '');
+      if (directUrl && window.SB_DL && window.SB_DL.start) {
+        window.SB_DL.start({
+          url: directUrl,
+          title: dlTitle,
+          poster: it.poster || '',
+          ref: it.page || it.url || '',
+          adult: /^(jav|ep|ai|htv)$/.test(it.kind || '')
+        });
+      } else {
+        App.toast('Searching downloadable stream for ' + dlTitle + '…');
+        fetch('/api/extract?url=' + encodeURIComponent(it.page || it.url || '') + '&title=' + encodeURIComponent(dlTitle))
+          .then(function (r) { return r.json(); })
+          .then(function (j) {
+            if (j && j.ok && j.url && window.SB_DL && window.SB_DL.start) {
+              window.SB_DL.start({
+                url: j.url,
+                title: dlTitle,
+                poster: it.poster || '',
+                ref: it.page || it.url || '',
+                adult: /^(jav|ep|ai|htv)$/.test(it.kind || '')
+              });
+            } else {
+              App.toast('Tap Play once to capture stream into Downloads.');
+            }
+          }).catch(function () { App.toast('Tap Play once to capture stream into Downloads.'); });
       }
       return;
     }

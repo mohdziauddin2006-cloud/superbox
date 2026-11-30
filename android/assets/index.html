@@ -300,29 +300,16 @@ try {
   </div>
 </div>
 
-<!-- OFFLINE LIBRARY + SOUL-STYLE DETECTED STREAMS -->
-<div id="dlSheet" class="dl-sheet hidden" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="dlTitle">
-  <div id="dlBackdrop" class="dl-backdrop"></div>
-  <div class="dl-panel">
-    <div class="dl-grab"></div>
-    <div class="dl-head">
-      <div>
-        <span class="dl-kicker">SUPERBOX OFFLINE</span>
-        <h3 id="dlTitle">Downloads</h3>
-      </div>
-      <button id="dlClose" class="sheet-x" type="button" aria-label="Close downloads">&#215;</button>
-    </div>
-    <div class="dl-tabs" role="tablist" aria-label="Downloads and detected streams">
-      <button id="dlTabFiles" class="dl-tab active" type="button" role="tab" aria-selected="true">Downloads <span id="dlCount">0</span></button>
-      <button id="dlTabSniff" class="dl-tab" type="button" role="tab" aria-selected="false">Detected <span id="sniffCount">0</span></button>
-    </div>
-    <div class="dl-body">
-      <div id="dlFiles" class="dl-list"></div>
-      <div id="dlSniff" class="dl-list hidden"></div>
-    </div>
-    <div class="dl-foot">
-      <span id="dlFootNote">Parallel ranges over the Shield + direct route. HLS segments and keys stay on device.</span>
-      <button id="dlClearSniff" class="btn-ghost dl-clear" type="button">Clear detected</button>
+<!-- FROSTED DELETE CONFIRMATION MODAL -->
+<div id="dlDelModal" class="dl-del-modal hidden" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="dlDelTitle">
+  <div class="dl-del-card">
+    <button id="dlDelX" class="age-x" type="button" aria-label="Close confirmation">&#215;</button>
+    <span class="dl-kicker">REMOVE OFFLINE COPY</span>
+    <h3 id="dlDelTitle">Delete download?</h3>
+    <p id="dlDelDesc">This removes saved offline files from your device.</p>
+    <div class="dl-del-actions">
+      <button id="dlDelKeep" class="btn-ghost" type="button">Keep File</button>
+      <button id="dlDelConfirm" class="btn-primary dl-del-confirm" type="button">Delete</button>
     </div>
   </div>
 </div>
