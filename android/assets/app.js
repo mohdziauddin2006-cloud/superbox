@@ -636,20 +636,23 @@
       '<form class="home-search-bar' + (deep ? " deep-mode" : "") + '" id="homeSearchBar" data-home-search="1">' +
       '<svg class="hs-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.2-3.2"></path></svg>' +
       '<input id="homeSearchInput" class="hs-input" type="search" autocomplete="off" spellcheck="false" placeholder="' +
-      (deep ? "Deep search across all catalogs including 18+..." : "Search movies, series, anime, reading...") + '">' +
+      (deep ? "Deep search all catalogs..." : "Search movies, series, anime...") + '">' +
+      '<button type="submit" class="hs-go-icon" aria-label="Search">' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg>' +
+      '</button>' +
+      '</form>' +
+      '<div class="home-search-subbar">' +
+      '<div class="home-search-controls">' +
       '<div class="search-mode-toggle' + (deep ? " deep" : "") + '" id="homeSearchMode" role="group" aria-label="Search safety mode">' +
       '<span class="search-mode-thumb" aria-hidden="true"></span>' +
       '<button type="button" class="' + (!deep ? "on" : "") + '" data-smode="safe">Safe</button>' +
       '<button type="button" class="' + (deep ? "on" : "") + '" data-smode="deep">Deep</button>' +
       '</div>' +
-      '<button type="submit" class="hs-go" aria-label="Search">Go</button>' +
-      '</form>' +
-      '<div class="home-search-status-row">' +
-      '<div class="home-search-status" id="homeSearchStatus">' +
-      (deep ? "Deep mode active · Searching all catalogs (18+ verified)" : "Safe mode active · Family-friendly standard catalog") +
-      '</div>' +
       '<span class="ai-search-pill"><i class="ai-spark-dot" aria-hidden="true">✦</i> AI Smart Search</span>' +
-      '</div></div>' +
+      '</div>' +
+      '<div class="home-search-status' + (deep ? " deep" : "") + '" id="homeSearchStatus">' +
+      (deep ? "Deep mode active · Searching all catalogs (18+ verified)" : "Safe mode active · Family-friendly standard catalog") +
+      '</div></div></div>' +
       '<div id="homeSearchResults" class="hidden" style="padding:0 16px 16px"></div>';
   }
 
@@ -682,8 +685,11 @@
         b.classList.toggle("on", b.getAttribute("data-smode") === S.searchMode);
       });
     }
-    if (inp) inp.placeholder = deep ? "Deep search across all catalogs including 18+..." : "Search movies, series, anime, reading...";
-    if (stEl) stEl.textContent = deep ? "Deep mode active · Searching all catalogs (18+ verified)" : "Safe mode active · Family-friendly standard catalog";
+    if (inp) inp.placeholder = deep ? "Deep search all catalogs..." : "Search movies, series, anime...";
+    if (stEl) {
+      stEl.classList.toggle("deep", deep);
+      stEl.textContent = deep ? "Deep mode active · Searching all catalogs (18+ verified)" : "Safe mode active · Family-friendly standard catalog";
+    }
   }
 
   var homeSearchToken = 0;
@@ -1254,6 +1260,20 @@
       ? Math.floor(sec / 3600) + "h " + Math.floor((sec % 3600) / 60) + "m"
       : Math.floor(sec / 60) + "m " + (sec % 60) + "s";
   }
+  function vpnShortCode(st) {
+    var reg = st && st.region ? String(st.region).trim() : "";
+    if (reg && reg !== "auto" && reg.length <= 4) return reg.toUpperCase();
+    var eg = st && (st.egress || st.regionLabel) ? String(st.egress || st.regionLabel) : "";
+    var map = {
+      india: "IN", "united states": "US", usa: "US", "united kingdom": "UK", uk: "UK",
+      singapore: "SG", japan: "JP", germany: "DE", netherlands: "NL", canada: "CA",
+      france: "FR", australia: "AU", switzerland: "CH", sweden: "SE", poland: "PL"
+    };
+    var low = eg.toLowerCase();
+    for (var k in map) { if (low.indexOf(k) >= 0) return map[k]; }
+    if (/^[A-Za-z]{2}$/.test(eg.trim())) return eg.trim().toUpperCase();
+    return "ON";
+  }
   function paintVpnChip(st) {
     var chip = $("#vpnChip");
     if (!chip) return;
@@ -1274,8 +1294,15 @@
     }
     var label = $("#vpnChipLabel");
     var ping = $("#vpnChipPing");
-    if (label) label.textContent = on ? "Protected" : off ? "Direct" : failed ? "Retry" : "Connecting…";
+    var code = on ? vpnShortCode(st) : off ? "OFF" : failed ? "ERR" : "…";
+    if (label) label.textContent = code;
     if (ping) ping.textContent = off ? "VPN Off" : (st && st.ping > 0 ? st.ping + " ms" : (wait ? "Shield" : "— ms"));
+    var desc = on ? ("Protected · " + code + (st && st.ping > 0 ? " · " + st.ping + " ms" : ""))
+      : off ? "Shield Off · Direct"
+      : failed ? "Shield error · Tap to retry"
+      : "Shield connecting…";
+    chip.setAttribute("aria-label", desc);
+    chip.setAttribute("title", desc);
   }
   function paintVpnServerList(filter) {
     var host = $("#vpnServerList");
@@ -3687,7 +3714,15 @@
     sec = String(sec || "home").toLowerCase();
     if (sec === "sources") sec = "home";
     closeNavDrawer();
-    if (sec === "home" || sec === "movies" || sec === "series" || sec === "anime" || sec === "reading" || sec === "me") {
+    if (sec === "downloads") {
+      if (typeof DL !== "undefined" && DL.openSheet) DL.openSheet("files");
+      return;
+    }
+    if (sec === "search") {
+      openSearch();
+      return;
+    }
+    if (sec === "home" || sec === "movies" || sec === "series" || sec === "more" || sec === "anime" || sec === "reading" || sec === "me") {
       switchTab(sec);
       return;
     }
@@ -3900,10 +3935,13 @@
 
   function switchTab(tab) {
     if (!tab) tab = "home";
-    /* The old Sources directory is gone: provider sites are never listed in
-       the UI. Any stale tab/route request lands on Home. */
     if (tab === "sources") tab = "home";
-    if (["home", "movies", "series", "anime", "reading", "me"].indexOf(tab) < 0) tab = "home";
+    if (tab === "downloads") {
+      closeNavDrawer();
+      if (typeof DL !== "undefined" && DL.openSheet) DL.openSheet("files");
+      return;
+    }
+    if (["home", "movies", "series", "more", "anime", "reading", "me"].indexOf(tab) < 0) tab = "home";
     if (S.playerOpen) closePlayer();
     closeSheet();
     closeNavDrawer();
@@ -3913,8 +3951,9 @@
     S.tab = tab;
     S.activeSection = tab;
     syncDrawerActive(tab);
+    var barTab = (tab === "anime" || tab === "reading" || tab === "me") ? "more" : tab;
     $$("#tabbar .tab").forEach(function (b) {
-      var on = b.getAttribute("data-tab") === tab;
+      var on = b.getAttribute("data-tab") === barTab;
       b.classList.toggle("active", on);
       if (on) b.setAttribute("aria-current", "page");
       else b.removeAttribute("aria-current");
@@ -3922,9 +3961,50 @@
     requestAnimationFrame(updateTabIndicator);
     window.scrollTo(0, 0);
     if (tab === "home") renderHome();
+    else if (tab === "more") renderMoreHub();
     else if (tab === "me") renderMe();
     else if (tab === "reading") renderReading();
     else renderLibrary(tab);
+  }
+
+  function renderMoreHub() {
+    clearInterval(S.heroTimer);
+    S.activeSection = "more";
+    syncDrawerActive("more");
+    view.innerHTML =
+      '<div class="page-head">' +
+      '<div class="page-kicker">LIBRARY &amp; TOOLS</div>' +
+      '<h1 class="page-title">More &amp; Sections</h1>' +
+      '<p class="page-sub">All catalogs, reader, offline downloads, Shield controls and preferences.</p>' +
+      '</div>' +
+      '<div class="more-hub">' +
+      '<div class="more-sec-lbl">Catalogs &amp; Reader</div>' +
+      '<div class="more-grid">' +
+      '<button type="button" class="more-tile" data-mnav="anime"><b>Anime</b><i>Subbed &amp; dubbed library</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="reading"><b>Reading</b><i>Kid-safe manga &amp; books</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="spotlight"><b>Spotlight</b><i>Curated blockbuster picks</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="webseries"><b>Web Series</b><i>Multi-part originals</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="kdrama"><b>K-Drama</b><i>Korean drama &amp; romance</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="kids"><b>Kids &amp; Cartoons</b><i>Strictly family safe</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="livetv"><b>Live TV</b><i>Streaming channels</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="tube"><b>Tube</b><i>Ad-free video channels</i></button>' +
+      '</div>' +
+      '<div class="more-sec-lbl">App &amp; Tools</div>' +
+      '<div class="more-grid">' +
+      '<button type="button" class="more-tile" data-mnav="search"><b>Global Search</b><i>Safe &amp; AI Smart Search</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="downloads"><b>Downloads</b><i>Offline videos &amp; queue</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="me"><b>Profile &amp; Settings</b><i>Theme, Shield &amp; defaults</i></button>' +
+      '</div>' +
+      '<div class="more-sec-lbl adult">18+ Isolated Vault</div>' +
+      '<div class="more-grid">' +
+      '<button type="button" class="more-tile adult" data-mnav="adult-video"><b>18+ Video</b><i>Age-verified video vault</i></button>' +
+      '<button type="button" class="more-tile adult" data-mnav="adult-reading"><b>18+ Reading</b><i>Isolated adult comics</i></button>' +
+      '</div>' +
+      '</div>';
+    $$("#view [data-mnav]").forEach(function (el) {
+      el.onclick = function () { navigateSection(el.getAttribute("data-mnav")); };
+    });
+    removeBoot();
   }
 
   function renderReading() {

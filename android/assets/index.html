@@ -72,22 +72,22 @@ try {
       </button>
     </div>
     <div class="top-actions">
-      <button id="dlBtn" class="icon-btn dl-top-btn" type="button" aria-label="Downloads and detected streams" aria-haspopup="dialog" aria-expanded="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4.2-4.2M12 14 7.8 9.8M4.5 17.5v1.6A1.9 1.9 0 0 0 6.4 21h11.2a1.9 1.9 0 0 0 1.9-1.9v-1.6"></path></svg>
-        <span id="dlBadge" class="dl-badge hidden">0</span>
-      </button>
       <button id="vpnChip" class="vpn-chip wait" type="button" aria-haspopup="dialog" aria-label="VPN control">
         <span class="vpn-chip-dot wait" id="vpnChipDot"></span>
-        <span class="vpn-chip-text"><b id="vpnChipLabel">Connecting…</b><i id="vpnChipPing">Shield</i></span>
+        <span class="vpn-chip-code" id="vpnChipLabel">…</span>
       </button>
       <button id="themeToggleBtn" class="icon-btn theme-toggle" type="button" aria-label="Switch light or dark theme" aria-pressed="false" title="Switch Theme">
         <svg class="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"></circle><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"></path></svg>
         <svg class="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 14.8A8.5 8.5 0 1 1 9.2 3.8a7 7 0 0 0 11 11Z"></path></svg>
       </button>
-      <button id="searchBtn" class="icon-btn" aria-label="Search">
+      <button id="dlBtn" class="icon-btn dl-top-btn" type="button" aria-label="Downloads and detected streams" aria-haspopup="dialog" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4.2-4.2M12 14 7.8 9.8M4.5 17.5v1.6A1.9 1.9 0 0 0 6.4 21h11.2a1.9 1.9 0 0 0 1.9-1.9v-1.6"></path></svg>
+        <span id="dlBadge" class="dl-badge hidden">0</span>
+      </button>
+      <button id="searchBtn" class="icon-btn top-extra-btn" aria-label="Search">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.2-3.2"></path></svg>
       </button>
-      <button id="meBtn" class="avatar-btn" aria-label="Profile">S</button>
+      <button id="meBtn" class="avatar-btn top-extra-btn" aria-label="Profile">S</button>
     </div>
   </header>
 
@@ -107,17 +107,13 @@ try {
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="7" width="19" height="13" rx="2.5"></rect><path d="m8 3 4 4 4-4"></path><path d="M8 12h8M8 16h5"></path></svg>
       <span>Series</span>
     </button>
-    <button class="tab" data-tab="anime" aria-label="Anime">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m12 3 1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3Z"></path><path d="M19 16.5 20 19l2.5 1-2.5 1-1 2.5-1-2.5L15.5 20l2.5-1 1-2.5Z"></path></svg>
-      <span>Anime</span>
+    <button class="tab" data-tab="downloads" aria-label="Downloads">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4.2-4.2M12 14 7.8 9.8M4.5 17.5v1.6A1.9 1.9 0 0 0 6.4 21h11.2a1.9 1.9 0 0 0 1.9-1.9v-1.6"></path></svg>
+      <span>Downloads</span>
     </button>
-    <button class="tab" data-tab="reading" aria-label="Reading">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21V5.5Z"></path><path d="M4 5.5V21M8 7h8M8 11h6"></path></svg>
-      <span>Reading</span>
-    </button>
-    <button class="tab" data-tab="me" aria-label="Me">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"></circle><path d="M4.5 21c.7-4 3.5-6.2 7.5-6.2s6.8 2.2 7.5 6.2"></path></svg>
-      <span>Me</span>
+    <button class="tab" data-tab="more" aria-label="More and Library">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="3.5" width="7" height="7" rx="2"></rect><rect x="13.5" y="3.5" width="7" height="7" rx="2"></rect><rect x="3.5" y="13.5" width="7" height="7" rx="2"></rect><rect x="13.5" y="13.5" width="7" height="7" rx="2"></rect></svg>
+      <span>More</span>
     </button>
   </nav>
 </div>
@@ -147,6 +143,8 @@ try {
       <button type="button" class="nd-item" data-nav="livetv"><span>Live TV</span><em>Live channels</em></button>
       <button type="button" class="nd-item" data-nav="tube"><span>Tube</span><em>Ad-free video</em></button>
       <button type="button" class="nd-item" data-nav="reading"><span>Reading</span><em>Kid-safe manga &amp; books</em></button>
+      <button type="button" class="nd-item" data-nav="downloads"><span>Downloads</span><em>Offline library &amp; active queue</em></button>
+      <button type="button" class="nd-item" data-nav="me"><span>Profile &amp; Settings</span><em>Theme, Shield &amp; preferences</em></button>
     </div>
     <div class="nav-drawer-label adult-lbl">18+ Isolated Vault</div>
     <div class="nav-drawer-list">
