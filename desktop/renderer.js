@@ -138,7 +138,8 @@
     if (btn) btn.setAttribute('aria-expanded', 'false');
   }
 
-  function layoutDesktopNav() {
+  var _navLayoutRaf = 0;
+  function runDesktopNavLayout() {
     var nav = $('#nav');
     var wrap = $('#navMoreWrap');
     var btn = $('#navMoreBtn');
@@ -164,15 +165,19 @@
     wrap.classList.remove('hidden');
     var moreW = (wrap.offsetWidth || 78) + 8;
     var maxKeep = Math.max(80, rail.clientWidth - 8 - moreW);
+    /* Batch all layout offset reads before writing overflow classes (zero layout thrash). */
+    var metrics = children.map(function (ch) {
+      return { el: ch, right: ch.offsetLeft + ch.offsetWidth };
+    });
     var overflowBtns = [];
     var keptLast = null;
-    for (var i = 0; i < children.length; i++) {
-      var ch = children[i];
-      if (ch.offsetLeft + ch.offsetWidth <= maxKeep) {
-        keptLast = ch;
+    for (var i = 0; i < metrics.length; i++) {
+      var m = metrics[i];
+      if (m.right <= maxKeep) {
+        keptLast = m.el;
       } else {
-        ch.classList.add('nav-overflowed');
-        if (ch.tagName === 'BUTTON') overflowBtns.push(ch);
+        m.el.classList.add('nav-overflowed');
+        if (m.el.tagName === 'BUTTON') overflowBtns.push(m.el);
       }
     }
     if (keptLast && keptLast.classList.contains('nav-sep')) {
@@ -204,6 +209,13 @@
       menu.appendChild(mi);
     });
     updateNavIndicator();
+  }
+  function layoutDesktopNav() {
+    if (_navLayoutRaf) return;
+    _navLayoutRaf = requestAnimationFrame(function () {
+      _navLayoutRaf = 0;
+      runDesktopNavLayout();
+    });
   }
 
   function updateNavIndicator() {
@@ -992,7 +1004,7 @@
     c.setAttribute('data-kind', it.kind || '');
     var w = el('div', 'art');
     var img = document.createElement('img');
-    img.className = 'poster'; img.referrerPolicy = 'no-referrer'; img.loading = 'lazy'; img.alt = it.t || '';
+    img.className = 'poster'; img.referrerPolicy = 'no-referrer'; img.loading = 'lazy'; img.decoding = 'async'; img.alt = it.t || '';
     var chain = posterChain(it), ci = 0;
     img.onerror = function () { ci++; if (ci < chain.length && chain[ci]) { this.src = chain[ci]; } else { this.onerror = null; this.style.opacity = '.15'; } };
     img.src = chain[0] || '';
@@ -1390,6 +1402,9 @@
     if (!host) return;
     var f = String(filter || '').toLowerCase();
     var region = (vpnLastStatus && vpnLastStatus.region) || 'auto';
+    var sig = region + '\n' + f;
+    if (host.dataset.vpnSig === sig) return;
+    host.dataset.vpnSig = sig;
     var list = VPN_SERVERS.filter(function (s) {
       if (!f) return true;
       return (s.n + ' ' + s.id + ' ' + (s.d || '')).toLowerCase().indexOf(f) >= 0;
@@ -2179,6 +2194,7 @@
       if (ch.logo) {
         var im = document.createElement('img');
         im.loading = 'lazy';
+        im.decoding = 'async';
         var lc = SC.imgChain(ch.logo), li = 0;
         im.onerror = function () { li++; if (li < lc.length && lc[li]) { this.src = lc[li]; } else { this.remove(); } };
         im.src = lc[0] || '';
@@ -2694,7 +2710,7 @@
     }
     var hin = el('div', 'mb-hero-in');
     var img = document.createElement('img');
-    img.className = 'mb-poster'; img.alt = title; img.src = poster;
+    img.className = 'mb-poster'; img.loading = 'lazy'; img.decoding = 'async'; img.alt = title; img.src = poster;
     img.onerror = function () { this.style.opacity = '.12'; };
     hin.appendChild(img);
     var info = el('div', 'mb-info');
@@ -2835,7 +2851,7 @@
         var person = el('div', 'person');
         var av = p.avatarUrl || p.avatar || p.image || (p.avatar && p.avatar.url) || '';
         if (av) {
-          var im = document.createElement('img'); im.src = av; im.alt = p.name || '';
+          var im = document.createElement('img'); im.loading = 'lazy'; im.decoding = 'async'; im.src = av; im.alt = p.name || '';
           im.onerror = function () { this.remove(); };
           person.appendChild(im);
         } else {
@@ -5944,6 +5960,8 @@
     if (src) {
       var img = document.createElement('img');
       img.alt = '';
+      img.loading = 'lazy';
+      img.decoding = 'async';
       img.onerror = function () { box.textContent = labelFallback; };
       if (/^\/offline\//.test(src)) {
         dlBase().then(function (B) { img.src = B + src; }).catch(function () { box.textContent = labelFallback; });
@@ -5992,8 +6010,68 @@
     if (dTxt) parts.push(dTxt);
     return parts.join(' \u00B7 ') || 'Ready to play';
   }
+  function patchQueueCard(card, item) {
+    if (!card || !item) return card;
+    card.__dlItem = item;
+    var wantCls = 'dl-item-card ' + (item.status || '');
+    if (card.className !== wantCls) card.className = wantCls;
+
+    var pct = Math.round(item.percent || 0);
+    var recTxt = item.receivedHuman || dlBytes(item.received);
+    var totTxt = (item.totalHuman && Number(item.total) > 0) ? item.totalHuman : '';
+    var stateTxt = item.status === 'downloading'
+      ? (pct > 0 ? pct + '% \u00B7 ' : '') + dlSpeed(item.speed)
+      : item.status === 'paused' ? 'Paused \u00B7 ' + pct + '%'
+      : item.status === 'error' ? humanDlError(item.error)
+      : 'Waiting in queue';
+    var szTxt = item.status !== 'queued' ? (totTxt ? (recTxt + ' of ' + totTxt) : recTxt) : '';
+    var etaTxt = item.status === 'downloading' ? dlEta(item.eta) : '';
+    var qTxt = (item.quality && item.quality !== 'Auto') ? item.quality : '';
+
+    var stEl = card.querySelector('.dl-st-txt');
+    if (stEl && stEl.textContent !== stateTxt) stEl.textContent = stateTxt;
+    var szEl = card.querySelector('.dl-sz-txt');
+    if (szEl) {
+      szEl.style.display = szTxt ? '' : 'none';
+      if (szEl.textContent !== szTxt) szEl.textContent = szTxt;
+    }
+    var etaEl = card.querySelector('.dl-eta-txt');
+    if (etaEl) {
+      etaEl.style.display = etaTxt ? '' : 'none';
+      if (etaEl.textContent !== etaTxt) etaEl.textContent = etaTxt;
+    }
+    var qEl = card.querySelector('.dl-q-txt');
+    if (qEl) {
+      qEl.style.display = qTxt ? '' : 'none';
+      if (qEl.textContent !== qTxt) qEl.textContent = qTxt;
+    }
+    var fillEl = card.querySelector('.dl-progress > i');
+    if (fillEl) {
+      var w = Math.max(0, Math.min(100, item.percent || 0)) + '%';
+      if (fillEl.style.width !== w) fillEl.style.width = w;
+    }
+    var wantMode = (item.status === 'downloading' || item.status === 'queued') ? 'run' : 'stop';
+    if (card.dataset.dlMode !== wantMode) {
+      card.dataset.dlMode = wantMode;
+      var acts = card.querySelector('.dl-actions');
+      if (acts) {
+        acts.innerHTML = '';
+        if (wantMode === 'run') {
+          var pa = el('button', 'dl-act', 'Pause'); pa.type = 'button'; pa.onclick = function () { dlAct('pause', card.__dlItem); };
+          var ca = el('button', 'dl-act danger', 'Cancel'); ca.type = 'button'; ca.onclick = function () { dlAct('cancel', card.__dlItem); };
+          acts.appendChild(pa); acts.appendChild(ca);
+        } else {
+          var re = el('button', 'dl-act go', 'Resume'); re.type = 'button'; re.onclick = function () { dlAct('resume', card.__dlItem); };
+          var de = el('button', 'dl-act danger', 'Delete'); de.type = 'button'; de.onclick = function () { openDlConfirm(card.__dlItem); };
+          acts.appendChild(re); acts.appendChild(de);
+        }
+      }
+    }
+    return card;
+  }
   function activeQueueCard(item) {
     var card = el('div', 'dl-item-card ' + (item.status || ''));
+    card.setAttribute('data-dl-id', String(item.id || ''));
     card.appendChild(posterBoxNode(item, String(item.kind || 'MP4').toUpperCase().slice(0, 4)));
     var meta = el('div', 'dl-item-meta');
     var top = el('div', 'dl-item-top');
@@ -6003,42 +6081,20 @@
     meta.appendChild(top);
 
     var metrics = el('div', 'dl-item-metrics');
-    var pct = Math.round(item.percent || 0);
-    var recTxt = item.receivedHuman || dlBytes(item.received);
-    var totTxt = (item.totalHuman && Number(item.total) > 0) ? item.totalHuman : '';
-    var stateTxt = item.status === 'downloading'
-      ? (pct > 0 ? pct + '% \u00B7 ' : '') + dlSpeed(item.speed)
-      : item.status === 'paused' ? 'Paused \u00B7 ' + pct + '%'
-      : item.status === 'error' ? humanDlError(item.error)
-      : 'Waiting in queue';
-    metrics.appendChild(el('b', '', stateTxt));
-    if (item.status !== 'queued') {
-      metrics.appendChild(el('span', '', totTxt ? (recTxt + ' of ' + totTxt) : recTxt));
-    }
-    var etaTxt = item.status === 'downloading' ? dlEta(item.eta) : '';
-    if (etaTxt) metrics.appendChild(el('span', '', etaTxt));
-    if (item.quality && item.quality !== 'Auto') metrics.appendChild(el('span', '', item.quality));
+    metrics.appendChild(el('b', 'dl-st-txt', ''));
+    metrics.appendChild(el('span', 'dl-sz-txt', ''));
+    metrics.appendChild(el('span', 'dl-eta-txt', ''));
+    metrics.appendChild(el('span', 'dl-q-txt', ''));
     meta.appendChild(metrics);
 
     var prog = el('div', 'dl-progress');
-    var fill = el('i');
-    fill.style.width = Math.max(0, Math.min(100, item.percent || 0)) + '%';
-    prog.appendChild(fill);
+    prog.appendChild(el('i'));
     meta.appendChild(prog);
 
     var acts = el('div', 'dl-actions');
-    if (item.status === 'downloading' || item.status === 'queued') {
-      var pa = el('button', 'dl-act', 'Pause'); pa.type = 'button'; pa.onclick = function () { dlAct('pause', item); };
-      var ca = el('button', 'dl-act danger', 'Cancel'); ca.type = 'button'; ca.onclick = function () { dlAct('cancel', item); };
-      acts.appendChild(pa); acts.appendChild(ca);
-    } else {
-      var re = el('button', 'dl-act go', 'Resume'); re.type = 'button'; re.onclick = function () { dlAct('resume', item); };
-      var de = el('button', 'dl-act danger', 'Delete'); de.type = 'button'; de.onclick = function () { openDlConfirm(item); };
-      acts.appendChild(re); acts.appendChild(de);
-    }
     card.appendChild(meta);
     card.appendChild(acts);
-    return card;
+    return patchQueueCard(card, item);
   }
   function completedOfflineCard(item) {
     var card = el('div', 'dl-done-card');
@@ -6263,6 +6319,41 @@
       if (!openedFolderObj) DL.openFolder = null;
     }
 
+    var summaryParts = [
+      dlBytes(totalStorage) + ' used',
+      doneItems.length + ' offline'
+    ];
+    if (runningCount > 0) summaryParts.push(runningCount + ' active \u00B7 ' + dlSpeed(aggSpeed));
+    var summaryText = summaryParts.join(' \u00B7 ');
+
+    var structSig = [
+      privateOnly ? 1 : 0,
+      DL.filter,
+      DL.openFolder || '',
+      activeItems.map(function (x) { return String(x.id || ''); }).join(','),
+      grouped.folders.map(function (f) { return f.key + ':' + f.items.length + ':' + f.totalBytes; }).join(','),
+      grouped.movies.map(function (m) { return String(m.id || ''); }).join(','),
+      visibleSniff.map(function (s) { return String(s.url || s.title || ''); }).join(',')
+    ].join('|');
+
+    if (host.dataset.dlSig === structSig && !openedFolderObj && host.querySelector('.dl-bar-top')) {
+      var subLine = host.querySelector('.dl-sub-line');
+      if (subLine && subLine.textContent !== summaryText) subLine.textContent = summaryText;
+      var qOk = !activeItems.length;
+      if (activeItems.length) {
+        var existingCards = host.querySelectorAll('.dl-queue-list > .dl-item-card[data-dl-id]');
+        if (existingCards.length === activeItems.length) {
+          qOk = true;
+          for (var qi = 0; qi < activeItems.length; qi++) {
+            if (existingCards[qi].getAttribute('data-dl-id') !== String(activeItems[qi].id || '')) { qOk = false; break; }
+            patchQueueCard(existingCards[qi], activeItems[qi]);
+          }
+        }
+      }
+      if (qOk) return;
+    }
+
+    host.dataset.dlSig = structSig;
     host.innerHTML = '';
 
     // 1. Sleek Hairline Header + Filter Strip
@@ -6270,12 +6361,7 @@
     var titleRow = el('div', 'dl-headbar');
     var titleWrap = el('div', 'dl-title-wrap');
     titleWrap.appendChild(el('h1', null, 'Downloads'));
-    var summaryParts = [
-      dlBytes(totalStorage) + ' used',
-      doneItems.length + ' offline'
-    ];
-    if (runningCount > 0) summaryParts.push(runningCount + ' active \u00B7 ' + dlSpeed(aggSpeed));
-    titleWrap.appendChild(el('p', 'dl-sub-line', summaryParts.join(' \u00B7 ')));
+    titleWrap.appendChild(el('p', 'dl-sub-line', summaryText));
     titleRow.appendChild(titleWrap);
 
     var topActs = el('div', 'dl-top-actions');

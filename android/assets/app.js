@@ -815,7 +815,7 @@
       var v = inp.value.trim();
       if (!v) { runHomeSearch(""); return; }
       clearTimeout(tmr);
-      tmr = setTimeout(function () { runHomeSearch(v); }, 380);
+      tmr = setTimeout(function () { runHomeSearch(v); }, 180);
     };
   }
 
@@ -1118,7 +1118,7 @@
       if (clearBtn) clearBtn.classList.toggle("hidden", !v);
       if (!v) { reset(); return; }
       clearTimeout(tmr);
-      tmr = setTimeout(function () { run(v); }, 340);
+      tmr = setTimeout(function () { run(v); }, 180);
     };
     if (clearBtn) clearBtn.onclick = function () { input.value = ""; reset(); input.focus(); };
   }
@@ -1352,6 +1352,9 @@
     if (!host) return;
     var f = String(filter || "").toLowerCase();
     var region = (vpnState && vpnState.region) || "auto";
+    var sig = region + "\n" + f;
+    if (host.dataset.vpnSig === sig) return;
+    host.dataset.vpnSig = sig;
     var list = VPN_SERVERS.filter(function (s) {
       if (!f) return true;
       return (s.n + " " + s.id + " " + (s.d || "")).toLowerCase().indexOf(f) >= 0;
@@ -1794,7 +1797,7 @@
         var av = mediaUrl(p.avatarUrl) || mediaUrl(p.avatar) || mediaUrl(p.image);
         var nm = p.name || p.staffName || p.title || "";
         var role = p.character || p.role || p.characterName || "";
-        return '<div class="person"><div class="av">' + (av ? '<img src="' + imgUrl(av) + '" alt="' + esc(nm) + '" loading="lazy" onerror="SBIMG(this)">' : esc(initials(nm))) + "</div>" +
+        return '<div class="person"><div class="av">' + (av ? '<img src="' + imgUrl(av) + '" alt="' + esc(nm) + '" loading="lazy" decoding="async" onerror="SBIMG(this)">' : esc(initials(nm))) + "</div>" +
           '<div class="nm">' + esc(nm) + "</div>" + (role ? '<div class="role">' + esc(role) + "</div>" : "") + "</div>";
       }).join("") + "</div></div>" : "";
 
@@ -1802,7 +1805,7 @@
       '<div class="detail-hero" style="background-image:' + cssUrl(backdrop) + '"></div>' +
       '<div class="detail-body">' +
       '<div class="detail-top"><div class="detail-poster"><span class="ph">' + esc(initials(title)) + "</span>" +
-      (poster ? '<img src="' + imgUrl(poster) + '" alt="' + esc(title) + '" onerror="SBIMG(this)">' : "") +
+      (poster ? '<img src="' + imgUrl(poster) + '" alt="' + esc(title) + '" loading="lazy" decoding="async" onerror="SBIMG(this)">' : "") +
       "</div><div class=\"detail-head\"><div class=\"detail-type\">" + (data.isSeries ? "Series" : "Movie") + "</div>" +
       '<h1 class="detail-title">' + esc(title) + "</h1>" +
       '<div class="detail-meta">' + metaChips(s, [data.isSeries ? "Ad-free stream" : "Ad-free"]) + "</div>" +
@@ -3816,7 +3819,7 @@
       var q = searchInput.value.trim();
       searchClear.classList.toggle("hidden", !q);
       clearTimeout(S.searchTimer);
-      S.searchTimer = setTimeout(function () { renderSearch(q); }, 150);
+      S.searchTimer = setTimeout(function () { renderSearch(q); }, 180);
     });
     searchInput.addEventListener("keydown", function (e) {
       if (e.key === "Enter") {
@@ -4122,6 +4125,8 @@
       var img = document.createElement("img");
       img.src = /^\/offline\//.test(src) ? src : imgUrl(src);
       img.alt = "";
+      img.loading = "lazy";
+      img.decoding = "async";
       img.onerror = function () { box.textContent = String(item.kind || "MP4").toUpperCase().slice(0, 4); };
       box.appendChild(img);
     } else {
@@ -4165,8 +4170,69 @@
     if (dTxt) parts.push(dTxt);
     return parts.join(" · ") || "Ready to play";
   }
+  function patchQueueCard(card, item) {
+    if (!card || !item) return card;
+    card.__dlItem = item;
+    var wantCls = "dl-item-card " + (item.status || "");
+    if (card.className !== wantCls) card.className = wantCls;
+
+    var pct = Math.round(item.percent || 0);
+    var recTxt = item.receivedHuman || dlBytes(item.received);
+    var totTxt = (item.totalHuman && Number(item.total) > 0) ? item.totalHuman : "";
+    var stTxt = item.status === "downloading" ? ((pct > 0 ? pct + "% · " : "") + fmtSpeed(item.speed) + "/s")
+      : item.status === "paused" ? ("Paused · " + pct + "%")
+      : item.status === "error" ? humanDlError(item.error)
+      : "Waiting in queue";
+    var szTxt = item.status !== "queued" ? (totTxt ? (recTxt + " of " + totTxt) : recTxt) : "";
+    var eta = item.status === "downloading" ? dlEta(item.eta) : "";
+    var qTxt = (item.quality && item.quality !== "Auto") ? item.quality : "";
+
+    var stEl = card.querySelector(".dl-st-txt");
+    if (stEl && stEl.textContent !== stTxt) stEl.textContent = stTxt;
+    var szEl = card.querySelector(".dl-sz-txt");
+    if (szEl) {
+      szEl.style.display = szTxt ? "" : "none";
+      if (szEl.textContent !== szTxt) szEl.textContent = szTxt;
+    }
+    var etaEl = card.querySelector(".dl-eta-txt");
+    if (etaEl) {
+      etaEl.style.display = eta ? "" : "none";
+      if (etaEl.textContent !== eta) etaEl.textContent = eta;
+    }
+    var qEl = card.querySelector(".dl-q-txt");
+    if (qEl) {
+      qEl.style.display = qTxt ? "" : "none";
+      if (qEl.textContent !== qTxt) qEl.textContent = qTxt;
+    }
+    var fill = card.querySelector(".dl-progress > i");
+    if (fill) {
+      var w = Math.max(0, Math.min(100, item.percent || 0)) + "%";
+      if (fill.style.width !== w) fill.style.width = w;
+    }
+
+    var wantMode = (item.status === "downloading" || item.status === "queued") ? "run" : "stop";
+    if (card.dataset.dlMode !== wantMode) {
+      card.dataset.dlMode = wantMode;
+      var acts = card.querySelector(".dl-actions");
+      if (acts) {
+        acts.innerHTML = "";
+        function addBtn(lbl, cls, fn) {
+          var b = dlNode("button", "dl-act " + cls, lbl); b.type = "button"; b.onclick = fn; acts.appendChild(b);
+        }
+        if (wantMode === "run") {
+          addBtn("Pause", "", function () { dlAct("pause", card.__dlItem); });
+          addBtn("Cancel", "danger", function () { dlAct("cancel", card.__dlItem); });
+        } else {
+          addBtn("Resume", "go", function () { dlAct("resume", card.__dlItem); });
+          addBtn("Delete", "danger", function () { openDlConfirm(card.__dlItem); });
+        }
+      }
+    }
+    return card;
+  }
   function activeQueueCard(item) {
     var card = dlNode("div", "dl-item-card " + (item.status || ""));
+    card.setAttribute("data-dl-id", String(item.id || ""));
     card.appendChild(dlPosterNode(item));
     var meta = dlNode("div", "dl-item-meta");
     var top = dlNode("div", "dl-item-top");
@@ -4176,42 +4242,20 @@
     meta.appendChild(top);
 
     var metrics = dlNode("div", "dl-item-metrics");
-    var pct = Math.round(item.percent || 0);
-    var recTxt = item.receivedHuman || dlBytes(item.received);
-    var totTxt = (item.totalHuman && Number(item.total) > 0) ? item.totalHuman : "";
-    var stTxt = item.status === "downloading" ? ((pct > 0 ? pct + "% · " : "") + fmtSpeed(item.speed) + "/s")
-      : item.status === "paused" ? ("Paused · " + pct + "%")
-      : item.status === "error" ? humanDlError(item.error)
-      : "Waiting in queue";
-    metrics.appendChild(dlNode("b", "", stTxt));
-    if (item.status !== "queued") {
-      metrics.appendChild(dlNode("span", "", totTxt ? (recTxt + " of " + totTxt) : recTxt));
-    }
-    var eta = item.status === "downloading" ? dlEta(item.eta) : "";
-    if (eta) metrics.appendChild(dlNode("span", "", eta));
-    if (item.quality && item.quality !== "Auto") metrics.appendChild(dlNode("span", "", item.quality));
+    metrics.appendChild(dlNode("b", "dl-st-txt", ""));
+    metrics.appendChild(dlNode("span", "dl-sz-txt", ""));
+    metrics.appendChild(dlNode("span", "dl-eta-txt", ""));
+    metrics.appendChild(dlNode("span", "dl-q-txt", ""));
     meta.appendChild(metrics);
 
     var bar = dlNode("div", "dl-progress");
-    var fill = dlNode("i");
-    fill.style.width = Math.max(0, Math.min(100, item.percent || 0)) + "%";
-    bar.appendChild(fill);
+    bar.appendChild(dlNode("i"));
     meta.appendChild(bar);
     card.appendChild(meta);
 
     var acts = dlNode("div", "dl-actions");
-    function addBtn(lbl, cls, fn) {
-      var b = dlNode("button", "dl-act " + cls, lbl); b.type = "button"; b.onclick = fn; acts.appendChild(b);
-    }
-    if (item.status === "downloading" || item.status === "queued") {
-      addBtn("Pause", "", function () { dlAct("pause", item); });
-      addBtn("Cancel", "danger", function () { dlAct("cancel", item); });
-    } else {
-      addBtn("Resume", "go", function () { dlAct("resume", item); });
-      addBtn("Delete", "danger", function () { openDlConfirm(item); });
-    }
     card.appendChild(acts);
-    return card;
+    return patchQueueCard(card, item);
   }
   function completedOfflineCard(item) {
     var card = dlNode("div", "dl-done-card");
@@ -4433,17 +4477,47 @@
       if (!openedFolderObj) DL.openFolder = null;
     }
 
-    host.innerHTML = "";
-    var headBar = dlNode("section", "dl-bar-top");
-    var titleRow = dlNode("div", "dl-headbar");
-    var titleWrap = dlNode("div", "dl-title-wrap");
-    titleWrap.appendChild(dlNode("h1", "", "Downloads"));
     var summaryParts = [
       dlBytes(totalStorage) + " used",
       doneItems.length + " offline"
     ];
     if (runningCount > 0) summaryParts.push(runningCount + " active · " + fmtSpeed(aggSpeed) + "/s");
-    titleWrap.appendChild(dlNode("p", "dl-sub-line", summaryParts.join(" · ")));
+    var summaryText = summaryParts.join(" · ");
+
+    var structSig = [
+      privateOnly ? 1 : 0,
+      DL.filter,
+      DL.openFolder || "",
+      activeItems.map(function (x) { return String(x.id || ""); }).join(","),
+      grouped.folders.map(function (f) { return f.key + ":" + f.items.length + ":" + f.totalBytes; }).join(","),
+      grouped.movies.map(function (m) { return String(m.id || ""); }).join(","),
+      visibleSniff.map(function (s) { return String(s.url || s.title || ""); }).join(",")
+    ].join("|");
+
+    if (host.dataset.dlSig === structSig && !openedFolderObj && host.querySelector(".dl-bar-top")) {
+      var subLine = host.querySelector(".dl-sub-line");
+      if (subLine && subLine.textContent !== summaryText) subLine.textContent = summaryText;
+      var qOk = !activeItems.length;
+      if (activeItems.length) {
+        var existingCards = host.querySelectorAll(".dl-queue-list > .dl-item-card[data-dl-id]");
+        if (existingCards.length === activeItems.length) {
+          qOk = true;
+          for (var qi = 0; qi < activeItems.length; qi++) {
+            if (existingCards[qi].getAttribute("data-dl-id") !== String(activeItems[qi].id || "")) { qOk = false; break; }
+            patchQueueCard(existingCards[qi], activeItems[qi]);
+          }
+        }
+      }
+      if (qOk) return;
+    }
+
+    host.dataset.dlSig = structSig;
+    host.innerHTML = "";
+    var headBar = dlNode("section", "dl-bar-top");
+    var titleRow = dlNode("div", "dl-headbar");
+    var titleWrap = dlNode("div", "dl-title-wrap");
+    titleWrap.appendChild(dlNode("h1", "", "Downloads"));
+    titleWrap.appendChild(dlNode("p", "dl-sub-line", summaryText));
     titleRow.appendChild(titleWrap);
 
     var topActs = dlNode("div", "dl-top-actions");

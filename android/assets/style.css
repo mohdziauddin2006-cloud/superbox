@@ -361,7 +361,12 @@ svg { display: block; width: 1em; height: 1em; }
 .chip.on { background: var(--gold); border-color: var(--gold); color: #171207; font-weight: 900; }
 
 /* --------------------------------------------------------------- rows */
-.section { margin-top: 25px; position: relative; }
+.section {
+  margin-top: 25px;
+  position: relative;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 290px;
+}
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 16px 11px; }
 .section-head h2 { margin: 0; font-size: 17px; font-weight: 850; letter-spacing: -.25px; }
 .section-head h2 em { font-style: normal; color: var(--muted-2); font-size: 11px; font-weight: 600; margin-left: 7px; }
@@ -432,7 +437,14 @@ svg { display: block; width: 1em; height: 1em; }
 }
 .card-meta { margin: 3px 2px 0; color: var(--muted); font-size: 10px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-.grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 17px 10px; padding: 10px 16px 4px; }
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 17px 10px;
+  padding: 10px 16px 4px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 290px;
+}
 .grid .card { width: 100%; }
 .grid .card-title { font-size: 11.5px; }
 

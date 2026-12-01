@@ -711,7 +711,7 @@
       if (clearBtn) clearBtn.classList.toggle('hidden', !v);
       if (!v) { reset(); return; }
       clearTimeout(timer);
-      timer = setTimeout(function () { run(v); }, 420);
+      timer = setTimeout(function () { run(v); }, 180);
     };
     if (clearBtn) clearBtn.onclick = function () { input.value = ''; reset(); input.focus(); };
   }
@@ -926,7 +926,7 @@
       }
       grid.innerHTML = list.slice(0, 200).map(function (c, i) {
         return '<button class="wa-ch" data-live="' + i + '">' +
-          '<span class="wa-ch-logo">' + (c.logo ? '<img src="' + esc(img(c.logo)) + '" loading="lazy" onerror="SBIMG(this)">' : '') + '</span>' +
+          '<span class="wa-ch-logo">' + (c.logo ? '<img src="' + esc(img(c.logo)) + '" loading="lazy" decoding="async" onerror="SBIMG(this)">' : '') + '</span>' +
           '<span class="wa-ch-name">' + esc(c.name || 'Channel') + '</span>' +
           '<span class="wa-ch-group">' + esc(c.group || 'Live') + '</span></button>';
       }).join('');
@@ -1231,7 +1231,7 @@
       '<button class="wad-back" data-wad-back aria-label="Back">' + iconBack() + '</button>' +
       '<button class="wad-x" data-wad-back aria-label="Close">✕</button>' +
       '<div class="wad-heroin">' +
-      '<div class="wad-poster">' + (poster ? '<img src="' + esc(img(poster)) + '" alt="" onerror="SBIMG(this)">' : '') + '</div>' +
+      '<div class="wad-poster">' + (poster ? '<img loading="lazy" decoding="async" src="' + esc(img(poster)) + '" alt="" onerror="SBIMG(this)">' : '') + '</div>' +
       '<div class="wad-info">' +
       (badge ? '<span class="wad-kicker">' + esc(badge) + '</span>' : '') +
       '<h1>' + esc(title) + '</h1>' +
@@ -1476,7 +1476,7 @@
     var hero = detailEl.querySelector('.wad-hero');
     if (hero) hero.style.backgroundImage = "url('" + img(it.poster) + "')";
     var box = detailEl.querySelector('.wad-heroin .wad-poster');
-    if (box) box.innerHTML = '<img src="' + esc(img(it.poster)) + '" alt="" onerror="SBIMG(this)">';
+    if (box) box.innerHTML = '<img loading="lazy" decoding="async" src="' + esc(img(it.poster)) + '" alt="" onerror="SBIMG(this)">';
   }
 
   /* JAV / AI rows carry their own episode ladder that the generic page

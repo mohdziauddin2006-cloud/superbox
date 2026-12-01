@@ -328,12 +328,17 @@ function hydrateFromDisk() {
   });
 }
 
+function yieldIdle() {
+  return new Promise(function (r) { setTimeout(r, 16); });
+}
+
 async function reembedAllAsync() {
   if (engineMode !== 'onnx' || !extractor) return;
   for (const p of ['safe', 'isolated']) {
     for (const entry of stores[p].values()) {
       if (!entry.dense && entry.doc) {
         entry.dense = await computeDenseEmbedding(entry.doc);
+        await yieldIdle();
       }
     }
     schedulePersist(p);
@@ -373,6 +378,7 @@ async function indexItems(items, requestedPartition) {
       const chunk = need.slice(i, i + 16);
       const rows = await computeDenseBatch(chunk.map(function (e) { return e.doc; }));
       chunk.forEach(function (e, k) { if (rows[k] && rows[k].length) e.dense = rows[k]; });
+      if (i + 16 < need.length) await yieldIdle();
     }
   }
   let count = 0;

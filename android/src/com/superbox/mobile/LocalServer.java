@@ -236,171 +236,183 @@ public class LocalServer {
         }
     }
 
+    private static final ThreadLocal<Boolean> KEEP_ALIVE = new ThreadLocal<>();
+    private static final int KEEP_ALIVE_MAX_REQS = 32;
+    private static final int KEEP_ALIVE_TIMEOUT_MS = 15000;
+
+    private static boolean isStreamingRoute(String method, String target, String path) {
+        if ("CONNECT".equalsIgnoreCase(method)) return true;
+        if (target != null && target.startsWith("http://")) return true;
+        if (path == null) return true;
+        return path.startsWith("/offline/")
+                || "/stream".equals(path)
+                || "/raw".equals(path)
+                || "/hlsseg".equals(path)
+                || "/dashseg".equals(path);
+    }
+
     private void handle(Socket client) {
         long started = System.currentTimeMillis();
+        int reqCount = 0;
         try {
-            client.setSoTimeout(45000);
             BufferedInputStream in = new BufferedInputStream(client.getInputStream(), 16384);
             OutputStream out = new BufferedOutputStream(client.getOutputStream(), 65536);
 
-            String requestLine = readLine(in);
-            if (requestLine == null || requestLine.isEmpty()) return;
-            String[] first = requestLine.split(" ");
-            if (first.length < 2) return;
-            String method = first[0];
-            String target = first[1];
-
-            Map<String, String> headers = new HashMap<>();
-            String line;
-            int safety = 0;
-            while ((line = readLine(in)) != null && !line.isEmpty()) {
-                int colon = line.indexOf(':');
-                if (colon > 0) {
-                    headers.put(line.substring(0, colon).trim().toLowerCase(Locale.US),
-                            line.substring(colon + 1).trim());
+            for (reqCount = 0; reqCount < KEEP_ALIVE_MAX_REQS; reqCount++) {
+                client.setSoTimeout(reqCount == 0 ? 45000 : KEEP_ALIVE_TIMEOUT_MS);
+                String requestLine;
+                try {
+                    requestLine = readLine(in);
+                } catch (java.net.SocketTimeoutException ste) {
+                    if (reqCount > 0) return;
+                    throw ste;
                 }
-                if (++safety > 120) break;
-            }
+                if (requestLine == null || requestLine.isEmpty()) return;
+                String[] first = requestLine.split(" ");
+                if (first.length < 2) return;
+                String method = first[0];
+                String target = first[1];
+                String httpVer = first.length >= 3 ? first[2] : "HTTP/1.0";
 
-            if ("CONNECT".equalsIgnoreCase(method)) {
-                tunnel(client, in, out, target);
-                return;
-            }
-            /* A WebView proxy sends plain-HTTP requests in absolute-URI form.
-               They must be forwarded through the same route, not parsed as a
-               local path. */
-            if (target.startsWith("http://")) {
-                forwardAbsolute(in, out, method, target, headers);
-                return;
-            }
+                Map<String, String> headers = new HashMap<>();
+                String line;
+                int safety = 0;
+                while ((line = readLine(in)) != null && !line.isEmpty()) {
+                    int colon = line.indexOf(':');
+                    if (colon > 0) {
+                        headers.put(line.substring(0, colon).trim().toLowerCase(Locale.US),
+                                line.substring(colon + 1).trim());
+                    }
+                    if (++safety > 120) break;
+                }
 
-            if ("OPTIONS".equalsIgnoreCase(method)) {
-                send(out, 204, "text/plain", new byte[0], null);
-                return;
-            }
+                String path = target;
+                String query = "";
+                int qmark = target.indexOf('?');
+                if (qmark >= 0) {
+                    path = target.substring(0, qmark);
+                    query = target.substring(qmark + 1);
+                }
+                Map<String, String> qs = parseQuery(query);
 
-            String path = target;
-            String query = "";
-            int qmark = target.indexOf('?');
-            if (qmark >= 0) {
-                path = target.substring(0, qmark);
-                query = target.substring(qmark + 1);
-            }
-            Map<String, String> qs = parseQuery(query);
+                String connHdr = headers.get("connection");
+                long reqCl = parseLong(headers.get("content-length"), 0L);
+                boolean bodyFramedOrDrained = reqCl == 0L
+                        || ("POST".equalsIgnoreCase(method) && (
+                                "/reading/net".equals(path)
+                                || path.startsWith("/api/dl/")
+                                || path.startsWith("/api/sniff/")));
+                boolean allowKeepAlive = "HTTP/1.1".equalsIgnoreCase(httpVer)
+                        && (connHdr == null || !"close".equalsIgnoreCase(connHdr.trim()))
+                        && headers.get("transfer-encoding") == null
+                        && bodyFramedOrDrained
+                        && !isStreamingRoute(method, target, path);
 
-            boolean guarded = needsToken(path);
-            if (guarded) {
-                String supplied = qs.get("t");
-                if (supplied == null || supplied.isEmpty()) supplied = headers.get("x-superbox-token");
-                if (!token.equals(supplied)) {
-                    send(out, 403, "application/json", bytes("{\"error\":\"forbidden\"}"),
-                            "Cache-Control: no-store\r\n");
+                if ("CONNECT".equalsIgnoreCase(method)) {
+                    KEEP_ALIVE.set(Boolean.FALSE);
+                    tunnel(client, in, out, target);
                     return;
                 }
-            }
-
-            if ("/health".equals(path)) {
-                send(out, 200, "application/json", bytes("{\"ok\":true,\"server\":\"SuperBox\"}"),
-                        "Cache-Control: no-store\r\n");
-                return;
-            }
-            if ("/favicon.ico".equals(path)) {
-                send(out, 204, "image/x-icon", new byte[0], null);
-                return;
-            }
-
-            /* Offline library. Deliberately un-tokened: <video> and the HLS
-               loader cannot attach a session token to every segment request. */
-            if (path.startsWith("/offline/")) {
-                boolean served = false;
-                try {
-                    served = downloads.serve(out, path, headers.get("range"));
-                } catch (Exception e) {
-                    Log.w(TAG, "offline serve: " + e.getMessage());
+                /* A WebView proxy sends plain-HTTP requests in absolute-URI form.
+                   They must be forwarded through the same route, not parsed as a
+                   local path. */
+                if (target.startsWith("http://")) {
+                    KEEP_ALIVE.set(Boolean.FALSE);
+                    forwardAbsolute(in, out, method, target, headers);
+                    return;
                 }
-                if (!served) {
-                    send(out, 404, "application/json", bytes("{\"error\":\"offline item not found\"}"),
+
+                boolean guarded = needsToken(path);
+                if (guarded) {
+                    String supplied = qs.get("t");
+                    if (supplied == null || supplied.isEmpty()) supplied = headers.get("x-superbox-token");
+                    if (!token.equals(supplied)) {
+                        KEEP_ALIVE.set(Boolean.FALSE);
+                        send(out, 403, "application/json", bytes("{\"error\":\"forbidden\"}"),
+                                "Cache-Control: no-store\r\n");
+                        return;
+                    }
+                }
+
+                KEEP_ALIVE.set(allowKeepAlive);
+
+                if ("OPTIONS".equalsIgnoreCase(method)) {
+                    send(out, 204, "text/plain", new byte[0], null);
+                } else if ("/health".equals(path)) {
+                    send(out, 200, "application/json", bytes("{\"ok\":true,\"server\":\"SuperBox\"}"),
                             "Cache-Control: no-store\r\n");
+                } else if ("/favicon.ico".equals(path)) {
+                    send(out, 204, "image/x-icon", new byte[0], null);
+                } else if (path.startsWith("/offline/")) {
+                    /* Offline library. Deliberately un-tokened: <video> and the HLS
+                       loader cannot attach a session token to every segment request. */
+                    boolean served = false;
+                    try {
+                        served = downloads.serve(out, path, headers.get("range"));
+                    } catch (Exception e) {
+                        Log.w(TAG, "offline serve: " + e.getMessage());
+                    }
+                    if (!served) {
+                        send(out, 404, "application/json", bytes("{\"error\":\"offline item not found\"}"),
+                                "Cache-Control: no-store\r\n");
+                    }
+                    return;
+                } else if (path.startsWith("/api/dl") || path.startsWith("/api/sniff")) {
+                    /* Downloads + Soul-style sniffer control plane. */
+                    handleDownloads(out, in, headers, path);
+                } else if (path.startsWith("/api/vpn/")) {
+                    /* Shield control plane. Must stay reachable while the tunnel is
+                       offline - this is what the gate UI polls. */
+                    handleVpn(out, path, qs);
+                } else if ("/reading/net".equals(path)) {
+                    byte[] body = readRequestBody(in, headers);
+                    handleReadingNet(out, body);
+                } else if ("/img".equals(path)) {
+                    String iu = qs.get("u");
+                    if (iu == null || iu.isEmpty()) iu = qs.get("url");
+                    handleImage(out, iu, qs.get("ref"));
+                } else if ("/page".equals(path)) {
+                    handlePage(out, qs.get("url"), qs.get("ref"));
+                } else if ("/extract".equals(path)) {
+                    handleExtract(out, qs.get("url"), qs.get("title"));
+                } else if (path.startsWith("/tmdb/3/")) {
+                    handleTmdb(out, path, stripToken(query));
+                } else if ("/stream".equals(path) || "/raw".equals(path)) {
+                    /* Soul-style sniffer: only full-video manifests / streams enter here;
+                       raw segments are automatically filtered out by DownloadManager.sniff. */
+                    JSONObject ph = resolveProxyHeaders(qs);
+                    ACTIVE_PROXY_HDR.set(ph);
+                    try {
+                        handleStream(out, headers, qs.get("url"), firstNonEmpty(qs.get("ref"), ph != null ? ph.optString("referer", "") : ""));
+                    } finally {
+                        ACTIVE_PROXY_HDR.remove();
+                    }
+                    return;
+                } else if ("/hls".equals(path)) {
+                    handleHls(out, qs);
+                } else if ("/hlsseg".equals(path)) {
+                    handleSegment(out, headers, qs, null);
+                    return;
+                } else if ("/dash".equals(path)) {
+                    handleDash(out, qs);
+                } else if ("/dashseg".equals(path)) {
+                    handleSegment(out, headers, qs, "video/mp4");
+                    return;
+                } else if (path.startsWith("/api/")) {
+                    handleApi(out, path, qs);
+                } else {
+                    serveAsset(out, path);
                 }
-                return;
-            }
 
-            /* Downloads + Soul-style sniffer control plane. */
-            if (path.startsWith("/api/dl") || path.startsWith("/api/sniff")) {
-                handleDownloads(out, in, headers, path);
-                return;
+                out.flush();
+                if (!Boolean.TRUE.equals(KEEP_ALIVE.get())) return;
             }
-
-            /* Shield control plane. Must stay reachable while the tunnel is
-               offline - this is what the gate UI polls. */
-            if (path.startsWith("/api/vpn/")) {
-                handleVpn(out, path, qs);
-                return;
-            }
-
-            /* Shield routing: prefer the active WARP / regional relay when
-               ready, and gracefully fall back to direct instead of failing
-               with 503 while connecting, switching regions, or repairing. */
-
-            if ("/reading/net".equals(path)) {
-                byte[] body = readRequestBody(in, headers);
-                handleReadingNet(out, body);
-                return;
-            }
-            if ("/img".equals(path)) {
-                String iu = qs.get("u");
-                if (iu == null || iu.isEmpty()) iu = qs.get("url");
-                handleImage(out, iu, qs.get("ref"));
-                return;
-            }
-            if ("/page".equals(path)) {
-                handlePage(out, qs.get("url"), qs.get("ref"));
-                return;
-            }
-            if ("/extract".equals(path)) {
-                handleExtract(out, qs.get("url"), qs.get("title"));
-                return;
-            }
-            if (path.startsWith("/tmdb/3/")) {
-                handleTmdb(out, path, stripToken(query));
-                return;
-            }
-            /* Soul-style sniffer: only full-video manifests / streams enter here;
-               raw segments are automatically filtered out by DownloadManager.sniff. */
-            if ("/stream".equals(path) || "/raw".equals(path)) {
-                JSONObject ph = resolveProxyHeaders(qs);
-                ACTIVE_PROXY_HDR.set(ph);
-                try {
-                    handleStream(out, headers, qs.get("url"), firstNonEmpty(qs.get("ref"), ph != null ? ph.optString("referer", "") : ""));
-                } finally {
-                    ACTIVE_PROXY_HDR.remove();
-                }
-                return;
-            }
-            if ("/hls".equals(path)) {
-                handleHls(out, qs);
-                return;
-            }
-            if ("/hlsseg".equals(path)) {
-                handleSegment(out, headers, qs, null);
-                return;
-            }
-            if ("/dash".equals(path)) {
-                handleDash(out, qs);
-                return;
-            }
-            if ("/dashseg".equals(path)) {
-                handleSegment(out, headers, qs, "video/mp4");
-                return;
-            }
-            if (path.startsWith("/api/")) {
-                handleApi(out, path, qs);
-                return;
-            }
-            serveAsset(out, path);
         } catch (Exception e) {
-            Log.w(TAG, "request failed in " + (System.currentTimeMillis() - started) + "ms: " + e.getMessage());
+            if (reqCount == 0 || !(e instanceof java.net.SocketTimeoutException)) {
+                Log.w(TAG, "request failed in " + (System.currentTimeMillis() - started) + "ms: " + e.getMessage());
+            }
         } finally {
+            KEEP_ALIVE.remove();
             try { client.close(); } catch (IOException ignored) {}
         }
     }
@@ -3298,6 +3310,8 @@ public class LocalServer {
 
     private static void writeHeaders(OutputStream out, int code, String type,
                                      long length, String extra) throws IOException {
+        boolean keepAlive = length >= 0 && Boolean.TRUE.equals(KEEP_ALIVE.get());
+        if (!keepAlive) KEEP_ALIVE.set(Boolean.FALSE);
         StringBuilder h = new StringBuilder();
         h.append("HTTP/1.1 ").append(code).append(' ').append(status(code)).append("\r\n");
         h.append("Content-Type: ").append(type == null ? "application/octet-stream" : type).append("\r\n");
@@ -3305,7 +3319,11 @@ public class LocalServer {
         h.append("Access-Control-Allow-Origin: *\r\n");
         h.append("Access-Control-Allow-Headers: *\r\n");
         h.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n");
-        h.append("Connection: close\r\n");
+        if (keepAlive) {
+            h.append("Connection: keep-alive\r\nKeep-Alive: timeout=15, max=32\r\n");
+        } else {
+            h.append("Connection: close\r\n");
+        }
         if (extra != null) h.append(extra);
         h.append("\r\n");
         out.write(h.toString().getBytes("UTF-8"));

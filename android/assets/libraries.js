@@ -1624,6 +1624,15 @@
         return out && out.data ? Array.from(out.data) : null;
       }).catch(function () { return null; });
     }
+    function scheduleDenseYield() {
+      return new Promise(function (resolve) {
+        if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
+          window.requestIdleCallback(function () { resolve(); }, { timeout: 120 });
+        } else {
+          setTimeout(resolve, 16);
+        }
+      });
+    }
     function ensureDense(list) {
       if (!onnx.pipe) return Promise.resolve();
       var todo = (list || []).filter(function (e) { return e && e.id && !dense.has(e.id); });
@@ -1635,9 +1644,27 @@
         i += 4;
         return Promise.all(batch.map(function (e) {
           return embedOne(docOf(e.meta)).then(function (v) { if (v) dense.set(e.id, v); });
-        })).then(step);
+        })).then(function () {
+          return i < todo.length ? scheduleDenseYield().then(step) : Promise.resolve();
+        });
       }
       return step();
+    }
+    var _denseBatch = [];
+    var _denseQueued = new Set();
+    var _denseTimer = 0;
+    function queueDense(id, meta) {
+      if (!id || dense.has(id) || _denseQueued.has(id)) return;
+      _denseQueued.add(id);
+      _denseBatch.push({ id: id, meta: meta });
+      if (_denseTimer) return;
+      _denseTimer = 1;
+      scheduleDenseYield().then(function () {
+        _denseTimer = 0;
+        var items = _denseBatch.splice(0, _denseBatch.length);
+        items.forEach(function (x) { _denseQueued.delete(x.id); });
+        if (items.length && onnx.mode === 'onnx') ensureDense(items).catch(function () {});
+      });
     }
     function denseCos(a, b) {
       if (!a || !b || a.length !== b.length) return 0;
@@ -1728,7 +1755,7 @@
           var fk = st.keys().next().value;
           if (fk) st.delete(fk);
         }
-        if (onnx.mode === 'onnx') ensureDense([{ id: id, meta: meta }]).catch(function () {});
+        if (onnx.mode === 'onnx') queueDense(id, meta);
       });
       return Promise.resolve({ ok: true });
     }

@@ -880,6 +880,8 @@ body[data-sec="adult-reading"] .nav-indicator {
 .row {
   position: relative;
   margin: 0 0 30px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 290px;
 }
 .row h3 {
   margin: 0 0 12px 2px;
@@ -974,7 +976,6 @@ body[data-sec="adult-reading"] .nav-indicator {
     transform 0.34s var(--ease-spring),
     border-color 0.26s ease,
     box-shadow 0.34s var(--ease-spring);
-  will-change: transform;
 }
 .card:hover {
   transform: translate3d(0, -7px, 0) scale(1.035);
@@ -1161,6 +1162,8 @@ body[data-sec="adult-reading"] .subnav .chip.active {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
   gap: 12px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 290px;
 }
 .ch {
   display: flex;
@@ -1257,7 +1260,11 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 .detail .btns, .mb-actions { display: flex; gap: 10px; flex-wrap: wrap; }
 
 /* Chunked Episode Pagination Component (1-50, 51-100, 101+ & Season Select) */
-.detail .section, .mb-section { margin: 0 0 28px; }
+.detail .section, .mb-section {
+  margin: 0 0 28px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 290px;
+}
 .mb-section-head, .ep-section-head {
   display: flex;
   align-items: center;
@@ -3247,7 +3254,13 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 .dl-progress i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--accent), #2ee88a); transition: width 0.3s ease; }
 .dl-item-card.completed .dl-progress i { background: #2ee88a; }
 .dl-item-card.error .dl-progress i { background: #ff5a7a; }
-.dl-done-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
+.dl-done-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(330px, 1fr));
+  gap: 14px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 290px;
+}
 .dl-done-card {
   display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 15px;
   padding: 15px; border-radius: 20px; border: 0;

@@ -2686,7 +2686,7 @@
     var native = isNativeSource(d.source);
     var tags = (d.tags || []).map(function (t) { return '<span>' + esc(t) + '</span>'; }).join('');
     body.innerHTML = '<div class="rd-detail"><button class="rd-back" type="button" id="rdBack">← Back to reading</button>' +
-      '<div class="rd-dhead"><div class="rd-dcover"><img src="' + esc(img(d.cover, d.ref || nativeRef(d.source))) + '" alt="' + esc(d.title) + '" onerror="this.style.display=\'none\'"></div>' +
+      '<div class="rd-dhead"><div class="rd-dcover"><img loading="lazy" decoding="async" src="' + esc(img(d.cover, d.ref || nativeRef(d.source))) + '" alt="' + esc(d.title) + '" onerror="this.style.display=\'none\'"></div>' +
       '<div class="rd-dinfo"><h1>' + esc(d.title) + '</h1>' +
       '<p class="by">' + esc(d.author || sourceName(d.source)) + (d.genre ? ' · ' + esc(d.genre) : '') + '</p>' +
       '<div class="rd-dmeta">' + (d.year ? '<span>' + esc(d.year) + '</span>' : '') + (d.status ? '<span>' + esc(d.status) + '</span>' : '') +
@@ -3492,7 +3492,7 @@
         savePrefs();
         paintChips();
         reload();
-      }, 520);
+      }, 180);
     };
     var langSel = $('#rdLang', root);
     if (langSel) langSel.onchange = function () {
