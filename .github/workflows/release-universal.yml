@@ -2,15 +2,26 @@ name: Release Universal Binaries
 
 on:
   workflow_dispatch:
+    inputs:
+      attach_run_id:
+        description: 'Existing workflow run ID whose macOS/Linux artifacts should be attached to a draft release'
+        required: false
+        default: ''
+      release_tag:
+        description: 'Release tag to attach artifacts to (e.g. v1.5.0)'
+        required: false
+        default: 'v1.5.0'
   push:
     tags:
       - 'v*'
 
 permissions:
-  contents: read
+  contents: write
+  actions: read
 
 jobs:
   windows:
+    if: ${{ inputs.attach_run_id == '' }}
     name: Windows NSIS (x64 + arm64)
     runs-on: windows-latest
     steps:
@@ -38,6 +49,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: ${{ inputs.attach_run_id == '' }}
     name: macOS Universal (dmg + zip)
     runs-on: macos-latest
     steps:
@@ -69,6 +81,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    if: ${{ inputs.attach_run_id == '' }}
     name: Linux (${{ matrix.arch }})
     strategy:
       fail-fast: false
@@ -112,3 +125,43 @@ jobs:
             dist/SuperBox-*-linux-${{ matrix.arch }}.rpm
             dist/SuperBox-*-linux-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
+
+  attach-release:
+    if: ${{ inputs.attach_run_id != '' }}
+    name: Attach macOS & Linux artifacts to release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download macOS universal artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: superbox-macos-universal
+          run-id: ${{ inputs.attach_run_id }}
+          github-token: ${{ github.token }}
+          path: release-files
+      - name: Download Linux x64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: superbox-linux-x64
+          run-id: ${{ inputs.attach_run_id }}
+          github-token: ${{ github.token }}
+          path: release-files
+      - name: Download Linux arm64 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: superbox-linux-arm64
+          run-id: ${{ inputs.attach_run_id }}
+          github-token: ${{ github.token }}
+          path: release-files
+      - name: Checksum and upload assets to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          cd release-files
+          for f in *; do
+            [ -f "$f" ] || continue
+            echo "HASH $(sha256sum "$f") SIZE=$(stat -c%s "$f")"
+          done
+          gh release upload "$TAG" --repo "${{ github.repository }}" --clobber *
+
