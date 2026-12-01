@@ -54,6 +54,7 @@
       }
     ],
     "asar": true,
+    "npmRebuild": false,
     "asarUnpack": [
       "node_modules/onnxruntime-node/**",
       "**/node_modules/ffmpeg-static/**"
