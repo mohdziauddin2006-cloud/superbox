@@ -240,7 +240,7 @@ function isBlockedUrl(u) {
   if (!u) return false;
   const s = String(u);
   /* NEVER block the app's own local servers or local files. */
-  if (/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/i.test(s)) return false;
+  if (/^https?:\/\/(127\.0\.0\.1|127\.0\.0\.2|localhost)(:|\/|$)/i.test(s)) return false;
   if (/^file:\/\//i.test(s)) return false;
   /* NEVER block YouTube's actual media CDN or poster CDN. The ad regex only
      targets YouTube's ad/telemetry paths, never googlevideo itself. */
@@ -256,6 +256,10 @@ function hardenContents(contents) {
     contents.setWindowOpenHandler(function () { return { action: 'deny' }; });
     contents.on('will-navigate', function (event, navigationUrl) {
       try {
+        if (probeJobs.has(contents.id)) {
+          if (isBlockedUrl(navigationUrl)) { event.preventDefault(); return; }
+          if (/^https?:\/\//i.test(String(navigationUrl || ''))) return;
+        }
         const parsed = new URL(navigationUrl);
         if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') return;
         if (parsed.protocol === 'file:') return;
@@ -264,6 +268,289 @@ function hardenContents(contents) {
     });
   } catch (e) {}
 }
+
+const probeJobs = new Map();
+const probeReqHeaders = new Map();
+const chromiumReqOverrides = new Map();
+const chromiumReqById = new Map();
+const chromiumRedirectUrls = new Map();
+let chromiumReqSeq = 0;
+let activeProbeCount = 0;
+let resolveWebHooksReady = null;
+const webHooksReady = new Promise(function (r) { resolveWebHooksReady = r; });
+
+function pruneReqMaps() {
+  const cutoff = Date.now() - 35000;
+  if (probeReqHeaders.size > 400) {
+    probeReqHeaders.forEach(function (v, k) { if (v.ts < cutoff) probeReqHeaders.delete(k); });
+  }
+  if (chromiumRedirectUrls.size > 400) {
+    chromiumRedirectUrls.forEach(function (v, k) { if (v.ts < cutoff) chromiumRedirectUrls.delete(k); });
+  }
+  if (chromiumReqById.size > 400) {
+    chromiumReqById.forEach(function (v, k) { if (v.ts < cutoff) chromiumReqById.delete(k); });
+  }
+}
+
+function normalizeCapturedHeaders(raw, fallbackReferer) {
+  const out = {};
+  if (raw && typeof raw === 'object') {
+    Object.keys(raw).forEach(function (k) {
+      const lk = String(k || '').toLowerCase();
+      const val = Array.isArray(raw[k]) ? raw[k][0] : raw[k];
+      if (!val) return;
+      if (lk === 'referer') out.referer = String(val);
+      else if (lk === 'origin') out.origin = String(val);
+      else if (lk === 'cookie') out.cookie = String(val);
+      else if (lk === 'user-agent') out.userAgent = String(val);
+    });
+  }
+  if (!out.referer && fallbackReferer) out.referer = String(fallbackReferer);
+  if (!out.origin && out.referer) {
+    try { out.origin = new URL(out.referer).origin; } catch (e) {}
+  }
+  return out;
+}
+
+async function collectSessionCookies(urls) {
+  const jar = new Map();
+  const list = Array.isArray(urls) ? urls : [urls];
+  for (let i = 0; i < list.length; i++) {
+    const u = list[i];
+    if (!u || !/^https?:/i.test(u)) continue;
+    try {
+      const ck = await session.defaultSession.cookies.get({ url: u });
+      if (Array.isArray(ck)) {
+        ck.forEach(function (c) {
+          if (c && c.name) jar.set(c.name, c.name + '=' + (c.value || ''));
+        });
+      }
+    } catch (e) {}
+  }
+  return Array.from(jar.values()).join('; ');
+}
+
+function isExtractableMedia(url, ct, fullSize, allowDash) {
+  if (!url || !/^https?:/i.test(url)) return false;
+  if (/^https?:\/\/(?:127\.0\.0\.1|127\.0\.0\.2|localhost)(?::|\/|$)/i.test(url)) return false;
+  if (isBlockedUrl(url)) return false;
+  const clean = url.split(/[?#]/)[0];
+  /* Never match segment chunks, encryption keys, init fragments, or subtitles. */
+  if (/\.(ts|m4s|key|bin|vtt|srt|ass|ttml|jpg|jpeg|png|webp|gif|svg|css|js|woff2?)$/i.test(clean)) return false;
+  if (/(?:^|[\/_-])(seg[-_]?\d+|chunk[-_]?\d+|init[-_])/i.test(clean)) return false;
+  if (/\/(?:notifications|custom-banner|banner|ads?|promo)\/|\/(?:icon|ad|logo|thumb|poster|preview)\.(?:mp4|webm|m4v)$/i.test(url)) return false;
+  const kind = downloads ? downloads.guessKind(url, ct) : '';
+  const hasHlsHint = /mpegurl/i.test(ct || '') || /\.m3u8$/i.test(clean) || /[?&]type=(?:hls|m3u8)\b/i.test(url);
+  const hasDashHint = !!allowDash && (/dash\+xml/i.test(ct || '') || /\.mpd$/i.test(clean));
+  const hasDirectVideo = /^video\//i.test(ct || '') || /\.(mp4|m4v|webm|mov|mkv)$/i.test(clean);
+  if (!hasHlsHint && !hasDashHint && !hasDirectVideo) return false;
+  if (!allowDash && (kind === 'dash' || /dash\+xml/i.test(ct || '') || /\.mpd$/i.test(clean))) return false;
+  if (!hasHlsHint && !hasDashHint && fullSize > 0 && fullSize < (2 * 1024 * 1024)) return false;
+  return Boolean(kind && kind !== 'file');
+}
+
+function clickPlayerFrames(probeWin) {
+  try {
+    if (!probeWin || probeWin.isDestroyed()) return;
+    const js = '(function(){try{' +
+      'var vs=document.querySelectorAll("video");' +
+      'for(var i=0;i<vs.length;i++){try{vs[i].muted=true;if(vs[i].paused&&vs[i].play)vs[i].play().catch(function(){});}catch(e){}}' +
+      'var sels=[".jw-icon-display",".jw-display-icon-container",".plyr__control--overlaid",".vjs-big-play-button","[aria-label*=\\"play\\" i]","button[class*=\\"play\\" i]",".play-btn","#play-btn",".art-state-play",".icon-play"];' +
+      'for(var s=0;s<sels.length;s++){var el=document.querySelector(sels[s]);if(el&&el.click){try{el.click();}catch(e){}}}' +
+      '}catch(e){}})()';
+    const root = probeWin.webContents.mainFrame;
+    const frames = [];
+    const walk = function (f) {
+      if (!f) return;
+      frames.push(f);
+      if (Array.isArray(f.frames)) f.frames.forEach(walk);
+    };
+    walk(root);
+    frames.forEach(function (f) {
+      try { f.executeJavaScript(js, true).catch(function () {}); } catch (e) {}
+    });
+  } catch (e) {}
+}
+
+/**
+ * Loads an embed/player URL in a hidden, muted offscreen BrowserWindow and captures
+ * the first live stream URL plus exact request headers (Referer, Origin, Cookie, User-Agent).
+ */
+async function extractFromEmbedWindow(embedUrl, opts) {
+  opts = opts || {};
+  if (!embedUrl || !/^https?:/i.test(embedUrl)) return null;
+  await app.whenReady();
+  await webHooksReady;
+  const timeoutMs = Math.max(4000, Math.min(20000, Number(opts.timeoutMs) || 12000));
+  activeProbeCount++;
+  let probeWin = null;
+  let wcId = -1;
+  let done = false;
+  let timer = null;
+  let settleTimer = null;
+  let nudgeTimers = [];
+  if (opts.signal && opts.signal.aborted) {
+    activeProbeCount = Math.max(0, activeProbeCount - 1);
+    return null;
+  }
+
+  return await new Promise(function (resolve) {
+    let bestCandidate = null;
+    let onAbort = null;
+    const cleanup = function () {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+      nudgeTimers.forEach(function (t) { clearTimeout(t); });
+      nudgeTimers = [];
+      if (opts.signal && onAbort) {
+        try { opts.signal.removeEventListener('abort', onAbort); } catch (e) {}
+      }
+      if (wcId >= 0) probeJobs.delete(wcId);
+      if (probeWin && !probeWin.isDestroyed()) {
+        try { probeWin.destroy(); } catch (e) {}
+      }
+      probeWin = null;
+      activeProbeCount = Math.max(0, activeProbeCount - 1);
+    };
+    const finish = async function (candidate) {
+      if (done) return;
+      done = true;
+      let result = null;
+      if (candidate && candidate.url) {
+        const hdrs = normalizeCapturedHeaders(candidate.headers, candidate.referer || embedUrl);
+        if (!hdrs.cookie) {
+          const ck = await collectSessionCookies([candidate.url, hdrs.referer, embedUrl]);
+          if (ck) hdrs.cookie = ck;
+        }
+        result = {
+          url: candidate.url,
+          kind: candidate.kind || (downloads ? downloads.guessKind(candidate.url, candidate.ct) : 'hls'),
+          contentType: candidate.ct || '',
+          size: candidate.size || 0,
+          headers: hdrs
+        };
+      }
+      cleanup();
+      resolve(result);
+    };
+    if (opts.signal) {
+      onAbort = function () { finish(null); };
+      opts.signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    try {
+      probeWin = new BrowserWindow({
+        width: 1280, height: 720,
+        show: false, skipTaskbar: true, focusable: false,
+        paintWhenInitiallyHidden: true,
+        webPreferences: {
+          preload: path.join(__dirname, 'preload.js'),
+          contextIsolation: true, nodeIntegration: false,
+          nodeIntegrationInSubFrames: true,
+          webSecurity: false, allowRunningInsecureContent: true,
+          backgroundThrottling: false, domStorageEnabled: true,
+          spellcheck: false
+        }
+      });
+      try { probeWin.setAudioMuted(true); } catch (e) {}
+      try { probeWin.webContents.setAudioMuted(true); } catch (e) {}
+      wcId = probeWin.webContents.id;
+      probeJobs.set(wcId, {
+        embedUrl: embedUrl,
+        allowDash: !!opts.allowDash,
+        onCandidate: function (cand) {
+          if (done || !cand || !cand.url) return;
+          const isMaster = /master\.m3u8/i.test(cand.url) || (/\.m3u8/i.test(cand.url) && !/index[-_]s?\d+p/i.test(cand.url));
+          if (!bestCandidate || (isMaster && !/master\.m3u8/i.test(bestCandidate.url))) {
+            bestCandidate = cand;
+          }
+          if (isMaster) {
+            finish(bestCandidate);
+            return;
+          }
+          if (!settleTimer) {
+            settleTimer = setTimeout(function () { finish(bestCandidate); }, 350);
+          }
+        }
+      });
+      probeWin.webContents.on('did-frame-finish-load', function () {
+        if (!probeWin || probeWin.isDestroyed()) return;
+        try { probeWin.webContents.setAudioMuted(true); } catch (e) {}
+        clickPlayerFrames(probeWin);
+      });
+      probeWin.webContents.on('did-fail-load', function (_e, code, _desc, _url, isMain) {
+        if (isMain && !bestCandidate && code !== -3) {
+          /* Allow a brief moment for nested frames or subrequests; timer covers timeout. */
+        }
+      });
+      nudgeTimers.push(setTimeout(function () { clickPlayerFrames(probeWin); }, 1100));
+      nudgeTimers.push(setTimeout(function () { clickPlayerFrames(probeWin); }, 2800));
+      nudgeTimers.push(setTimeout(function () { clickPlayerFrames(probeWin); }, 5200));
+      timer = setTimeout(function () { finish(bestCandidate); }, timeoutMs);
+      const loadOpts = opts.referer ? { httpReferrer: String(opts.referer) } : undefined;
+      probeWin.loadURL(embedUrl, loadOpts).catch(function () {});
+    } catch (e) {
+      cleanup();
+      resolve(null);
+    }
+  });
+}
+
+/**
+ * Performs a network fetch using Chromium's session.defaultSession.fetch stack
+ * (native TLS fingerprint, cookies, redirect URL tracking, and scoped header overrides).
+ */
+async function chromiumFetch(targetUrl, opts) {
+  opts = opts || {};
+  await app.whenReady();
+  await webHooksReady;
+  const token = 'sbreq_' + (++chromiumReqSeq) + '_' + Date.now();
+  const custom = { ts: Date.now() };
+  if (opts.referer) custom.referer = String(opts.referer);
+  if (opts.origin) custom.origin = String(opts.origin);
+  if (opts.cookie) custom.cookie = String(opts.cookie);
+  if (opts.userAgent) custom.userAgent = String(opts.userAgent);
+  if (opts.headers && typeof opts.headers === 'object') {
+    Object.keys(opts.headers).forEach(function (k) {
+      const lk = String(k || '').toLowerCase();
+      if (opts.headers[k] == null) return;
+      if (lk === 'referer') custom.referer = String(opts.headers[k]);
+      else if (lk === 'origin') custom.origin = String(opts.headers[k]);
+      else if (lk === 'cookie') custom.cookie = String(opts.headers[k]);
+      else if (lk === 'user-agent') custom.userAgent = String(opts.headers[k]);
+    });
+  }
+  chromiumReqOverrides.set(token, custom);
+  const timeoutMs = Math.max(2000, Number(opts.timeoutMs) || 20000);
+  const ac = new AbortController();
+  let t = null;
+  if (opts.signal) {
+    if (opts.signal.aborted) ac.abort();
+    else opts.signal.addEventListener('abort', function () { ac.abort(); }, { once: true });
+  }
+  t = setTimeout(function () { ac.abort(new Error('chromiumFetch timeout')); }, timeoutMs);
+  const safeInitHeaders = { 'x-sb-req-id': token };
+  if (opts.range) safeInitHeaders['Range'] = String(opts.range);
+  try {
+    const res = await session.defaultSession.fetch(targetUrl, {
+      method: opts.method || 'GET',
+      headers: safeInitHeaders,
+      redirect: 'follow',
+      signal: ac.signal
+    });
+    const tracked = chromiumRedirectUrls.get(token);
+    chromiumRedirectUrls.delete(token);
+    const finalUrl = (tracked && tracked.url) ? tracked.url : (res.url || targetUrl);
+    return { res: res, finalUrl: finalUrl };
+  } finally {
+    if (t) clearTimeout(t);
+    chromiumReqOverrides.delete(token);
+    chromiumRedirectUrls.delete(token);
+  }
+}
+
+global.__superboxEmbedExtract = extractFromEmbedWindow;
+global.__superboxChromiumFetch = chromiumFetch;
 
 /* Cloudflare challenge sniff: Electron's own network stack sees every
    subframe response, so a challenged embed (403/503 + cf-mitigated, or a
@@ -374,7 +661,24 @@ app.whenReady().then(function () {
      Chromium session at the local proxy. The renderer gate polls
      /vpn/status and only opens the catalogue once WARP reports warp=on. */
   const SHIELD_PROXY_RULES = 'http=127.0.0.1:46950;https=127.0.0.1:46950;socks=127.0.0.1:46950';
-  const SHIELD_BYPASS = '127.0.0.1,localhost,::1,*.hakunaymatata.com,*.1hanime.com';
+  const SHIELD_BYPASS = [
+    '<local>', '127.0.0.1', '127.0.0.2', 'localhost', '::1',
+    'image.tmdb.org', 'aoneroom.com', '*.aoneroom.com',
+    'hakunaymatata.com', '*.hakunaymatata.com',
+    '1hanime.com', '*.1hanime.com',
+    'huangguodrama.ai', '*.huangguodrama.ai', 'huangguo.chat', '*.huangguo.chat',
+    'archive.org', '*.archive.org', 'googlevideo.com', '*.googlevideo.com', 'ytimg.com', '*.ytimg.com',
+    'youtube.com', '*.youtube.com', 'youtube-nocookie.com', '*.youtube-nocookie.com',
+    'vidfast.pro', '*.vidfast.pro', 'vidfast.vc', '*.vidfast.vc',
+    'goldenkite.top', '*.goldenkite.top', 'mintblade.top', '*.mintblade.top',
+    'vidlink.pro', '*.vidlink.pro', 'videasy.net', '*.videasy.net', 'videasy.to', '*.videasy.to',
+    'vidsrc.pm', '*.vidsrc.pm', 'vidsrc.to', '*.vidsrc.to', 'vidsrc.mov', '*.vidsrc.mov',
+    'vidsrc.cc', '*.vidsrc.cc', 'vidprime.top', '*.vidprime.top',
+    'flixcdn.cyou', '*.flixcdn.cyou', 'fcxmb.com', '*.fcxmb.com',
+    'vidcore.org', '*.vidcore.org', 'embedwave.cc', '*.embedwave.cc',
+    'vixsrc.to', '*.vixsrc.to', 'multiembed.mov', '*.multiembed.mov',
+    'boldmaal.com', '*.boldmaal.com'
+  ].join(',');
   let shieldDirect = false;
   let lastRouteKey = '';
   /* A verified country exit is an HTTP or SOCKS5 relay; Chromium needs the
@@ -391,11 +695,10 @@ app.whenReady().then(function () {
       return SHIELD_PROXY_RULES;
     }
   };
-  /* Manual OFF must switch Chromium itself, not only the Node dispatcher:
-     otherwise the UI would claim honest direct routing while every <img>,
-     iframe and media request still aimed at a dead proxy port. */
+  /* Sync Chromium's session proxy strictly to actual tunnel readiness so an
+     unready, provisioning, or errored tunnel never breaks playback/feeds. */
   vpn.setListener(function (st) {
-    const direct = !!(st && (st.off || st.state === 'off' || st.enabled === false));
+    const direct = !(st && st.ok && !st.off && st.enabled !== false);
     const relayProxy = (!direct && st && st.mode === 'relay' && st.proxy) ? st.proxy : '';
     const rules = relayProxy ? rulesForProxy(relayProxy) : SHIELD_PROXY_RULES;
     const key = direct ? 'direct' : (relayProxy || 'shield');
@@ -424,18 +727,15 @@ app.whenReady().then(function () {
   });
   try {
     const bootStatus = vpn.status();
-    const bootRelay = bootStatus && bootStatus.mode === 'relay' && bootStatus.proxy ? bootStatus.proxy : '';
-    session.defaultSession.setProxy({
-      proxyRules: bootRelay ? rulesForProxy(bootRelay) : SHIELD_PROXY_RULES,
-      /* Moviebox's media CDN rejects Cloudflare WARP egress with 427, and
-         nhplayer's r2 host throttles the WARP path to a few KB/s while the
-         media element waits for the MP4 index. The catalogue, API, artwork,
-         player page and every challenge still ride the Shield; only these
-         signed media hosts are fetched directly so playback works.
-         The player also tries /raw, whose grab() mirrors the Moviebox bypass. */
-      proxyBypassRules: SHIELD_BYPASS
-    }).then(function () {
-      logLine('INFO', 'Chromium session routed through SuperBox Shield');
+    const bootOn = !!(bootStatus && bootStatus.ok && !bootStatus.off && bootStatus.enabled !== false);
+    const bootRelay = (bootOn && bootStatus.mode === 'relay' && bootStatus.proxy) ? bootStatus.proxy : '';
+    lastRouteKey = bootOn ? (bootRelay || 'shield') : 'direct';
+    shieldDirect = !bootOn;
+    session.defaultSession.setProxy(bootOn
+      ? { proxyRules: bootRelay ? rulesForProxy(bootRelay) : SHIELD_PROXY_RULES, proxyBypassRules: SHIELD_BYPASS }
+      : { mode: 'direct' }
+    ).then(function () {
+      logLine('INFO', bootOn ? 'Chromium session routed through SuperBox Shield' : 'Chromium session booted direct until Shield is ready');
     }).catch(function (e) {
       logLine('ERROR', 'session proxy failed: ' + String((e && e.message) || e));
     });
@@ -458,7 +758,7 @@ app.whenReady().then(function () {
     session.defaultSession.setCertificateVerifyProc(function (_req, cb) { cb(0); });
   } catch (e) {}
 
-  /* ONE listener (Electron keeps only the last attached per event). */
+  /* ONE listener per event (Electron keeps only the last attached per event). */
   session.defaultSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, function (d, cb) {
     try {
       const u = String(d.url || '');
@@ -466,87 +766,6 @@ app.whenReady().then(function () {
           (/challenges\.cloudflare\.com\/cdn-cgi\//i.test(u) || /cdn-cgi\/challenge-platform\/h\//i.test(u) || /cf_chl_/i.test(u))) cfSniff(d, 'turnstile');
     } catch (e) {}
     cb({ cancel: isBlockedUrl(d.url) });
-  });
-
-  session.defaultSession.webRequest.onBeforeSendHeaders(function (d, cb) {
-    try {
-      d.requestHeaders['Accept-Language'] = 'en-US,en;q=0.9';
-    } catch (e) {}
-    cb({ requestHeaders: d.requestHeaders });
-  });
-
-  /* Framing fix: strip X-Frame-Options and CSP frame-ancestors from EVERY
-     response. CRITICAL: every header set is rebuilt from scratch as arrays of
-     clean non-empty strings - a header value that is empty or contains
-     CR/LF/NUL fails Chromium's IPC validation and terminates the renderer
-     with "bad IPC message". */
-  session.defaultSession.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, function (d, cb) {
-    try {
-      const st = d.statusCode || 0;
-      if (st === 403 || st === 503) {
-        const hh = d.responseHeaders || {};
-        let mit = '';
-        Object.keys(hh).forEach(function (k) {
-          const lk = k.toLowerCase();
-          const v = Array.isArray(hh[k]) ? hh[k][0] : hh[k];
-          if (lk === 'cf-mitigated') mit = String(v || '');
-        });
-        if (/challenge/i.test(mit)) cfSniff(d, 'hdr' + st);
-      }
-    } catch (e) {}
-    /* Soul-style sniffer: every media response that crosses the session is a
-       downloadable row, including streams started inside provider iframes. */
-    try {
-      const u = String(d.url || '');
-      if (downloads && /^https?:/i.test(u) && !/^https?:\/\/(?:127\.0\.0\.1|127\.0\.0\.2|localhost)(?::|\/|$)/i.test(u)) {
-        const hh = d.responseHeaders || {};
-        let ct = '', cl = 0, crTotal = 0;
-        Object.keys(hh).forEach(function (k) {
-          const lk = k.toLowerCase();
-          const v = Array.isArray(hh[k]) ? hh[k][0] : hh[k];
-          if (lk === 'content-type') ct = String(v || '');
-          if (lk === 'content-length') cl = Number(v || 0) || 0;
-          if (lk === 'content-range') {
-            const m = String(v || '').match(/\/(\d+)$/);
-            if (m) crTotal = Number(m[1]) || 0;
-          }
-        });
-        const fullSize = crTotal || cl;
-        if (!downloads.isSegmentUrl(u, ct, fullSize)) {
-          const kind = downloads.guessKind(u, ct);
-          const media = /^(video|audio)\//i.test(ct) || /mpegurl|dash\+xml/i.test(ct) ||
-            /\.(?:mp4|m4v|webm|mov|mkv|m3u8|mpd|mp3|m4a|aac|flac|ogg)(?:[?#]|$)/i.test(u);
-          if (media && kind && kind !== 'file') {
-            const hit = downloads.sniff(u, { type: ct, size: fullSize });
-            if (hit && win && !win.isDestroyed()) {
-              try { win.webContents.send('sniff-hit', hit); } catch (e) {}
-            }
-          }
-        }
-      }
-    } catch (e) {}
-    const out = {};
-    try {
-      const h = d.responseHeaders || {};
-      Object.keys(h).forEach(function (k) {
-        let vals = h[k];
-        if (vals == null) return;
-        if (!Array.isArray(vals)) vals = [String(vals)];
-        const lk = k.toLowerCase();
-        if (lk === 'x-frame-options') return;              /* drop entirely */
-        vals = vals.map(function (v) {
-          v = String(v);
-          if (lk === 'content-security-policy' || lk === 'content-security-policy-report-only') {
-            v = v.replace(/frame-ancestors[^;]*(;|$)/gi, '').replace(/;;+/g, ';').trim();
-          }
-          return v.replace(/[\r\n\u0000]/g, '');
-        }).filter(function (v) { return v.length > 0; });
-        if (vals.length) out[k] = vals;
-      });
-    } catch (e) {
-      return cb({});                                       /* unmodified on doubt */
-    }
-    cb({ responseHeaders: out });
   });
 
   /* Hotlink-protected media CDNs accept a file only when the Referer belongs
@@ -560,25 +779,66 @@ app.whenReady().then(function () {
     [/\.xbooru\.com$/i, 'https://xbooru.com/'],
     [/\.googlevideo\.com$/i, 'https://www.youtube.com/'],
     [/\.huangguo\.chat$|\.huangguodrama\.ai$/i, 'https://huangguodrama.ai/'],
-    [/\.hakunaymatata\.com$/i, 'https://movieboxph.org/']
+    [/\.hakunaymatata\.com$/i, 'https://movieboxph.org/'],
+    [/\.vidprime\.top$|\.flixcdn\.cyou$|\.fcxmb\.com$|\.goldenkite\.top$|\.mintblade\.top$/i, 'https://vidprime.top/'],
+    [/\.vidfast\.(?:pro|vc)$/i, 'https://vidfast.pro/'],
+    [/\.vidlink\.pro$/i, 'https://vidlink.pro/'],
+    [/\.videasy\.(?:net|to)$/i, 'https://player.videasy.net/'],
+    [/\.vixsrc\.to$/i, 'https://vixsrc.to/'],
+    [/\.vidsrc\.(?:pm|to|mov|cc)$/i, 'https://vidsrc.pm/'],
+    [/\.embedwave\.cc$/i, 'https://embedwave.cc/'],
+    [/\.vidcore\.org$/i, 'https://vidcore.org/']
   ];
+
   session.defaultSession.webRequest.onBeforeSendHeaders({ urls: ['<all_urls>'] }, function (d, cb) {
     try {
+      const hh = d.requestHeaders || {};
       const u = d.url || '';
-      /* nhplayer's page script refuses to boot without a site Referer (it
-         answers 503 + "Verifying that you are not a robot" when the request
-         looks like a bare navigation). An iframe started from our file://
-         page sends none, so seed its top-level player request. Same-origin
-         XHRs already carry the player URL and are left untouched. */
+      if (!hh['Accept-Language'] && !hh['accept-language']) {
+        hh['Accept-Language'] = 'en-US,en;q=0.9';
+      }
+      /* Check scoped Chromium fetch overrides via temporary token header or active request ID. */
+      const reqIdKey = String(d.id);
+      let reqToken = '';
+      Object.keys(hh).forEach(function (k) {
+        if (k.toLowerCase() === 'x-sb-req-id') {
+          reqToken = Array.isArray(hh[k]) ? String(hh[k][0] || '') : String(hh[k] || '');
+          delete hh[k];
+        }
+      });
+      let override = reqToken ? chromiumReqOverrides.get(reqToken) : null;
+      if (override) {
+        override.token = reqToken;
+        override.ts = Date.now();
+        chromiumReqById.set(reqIdKey, override);
+      } else {
+        override = chromiumReqById.get(reqIdKey) || null;
+      }
+      if (override) {
+        if (override.referer) hh['Referer'] = override.referer;
+        if (override.origin) hh['Origin'] = override.origin;
+        if (override.cookie) hh['Cookie'] = override.cookie;
+        if (override.userAgent) hh['User-Agent'] = override.userAgent;
+        chromiumRedirectUrls.set(override.token || reqIdKey, { url: u, ts: Date.now() });
+      }
+      /* YouTube embeds loaded inside a file:// renderer send no Referer by default,
+         triggering Error 152/153. Keep valid HTTP 127.0.0.1 / localhost referers
+         matching ?origin=..., and only seed youtube.com when coming from file:. */
+      if (/^https?:\/\/(?:www\.)?(?:youtube\.com|youtube-nocookie\.com)\/embed\//i.test(u) &&
+          (d.resourceType === 'subFrame' || d.resourceType === 'document' || d.resourceType === 'xhr')) {
+        const curYtRef = hh['Referer'] || hh['referer'] || '';
+        if (!curYtRef || /^file:/i.test(curYtRef)) {
+          hh['Referer'] = 'https://www.youtube.com/';
+          if (!hh['Origin'] && !hh['origin']) hh['Origin'] = 'https://www.youtube.com';
+        }
+      }
+      /* nhplayer's page script refuses to boot without a site Referer. */
       if (/^https?:\/\/nhplayer\.com\//i.test(u) && d.resourceType === 'document') {
-        const hh = d.requestHeaders || {};
         if (!hh['Referer'] && !hh['referer']) hh['Referer'] = 'https://hentai.tv/';
-        return cb({ requestHeaders: hh });
       }
       const isMedia = d.resourceType === 'media' || /\.(mp4|webm|m4v|mov|ts|m4s|mpd|m3u8|key|bin)(\?|#|$)/i.test(u);
-      if (isMedia && /^https?:/i.test(u) && !/^https?:\/\/(127\.0\.0\.1|127\.0\.0\.2|localhost)(:|\/)/i.test(u)) {
-        const h = d.requestHeaders || {};
-        const cur = h['Referer'] || h['referer'] || '';
+      if (!override && isMedia && /^https?:/i.test(u) && !/^https?:\/\/(127\.0\.0\.1|127\.0\.0\.2|localhost)(:|\/)/i.test(u)) {
+        const cur = hh['Referer'] || hh['referer'] || '';
         if (!cur || /(127\.0\.0\.1|127\.0\.0\.2|localhost|file:)/i.test(cur)) {
           let o = '';
           try {
@@ -588,13 +848,153 @@ app.whenReady().then(function () {
             }
             if (!o) o = m.origin + '/';
           } catch (e) {}
-          if (o) h['Referer'] = o;
-          return cb({ requestHeaders: h });
+          if (o) hh['Referer'] = o;
         }
       }
+      const isProbeReq = d.webContentsId != null && probeJobs.has(d.webContentsId);
+      const isTrackableMedia = !isProbeReq && /^https?:/i.test(u) &&
+        !/^https?:\/\/(?:127\.0\.0\.1|127\.0\.0\.2|localhost)(?::|\/|$)/i.test(u) &&
+        (isMedia || d.resourceType === 'xhr' || d.resourceType === 'fetch');
+      if (isProbeReq || isTrackableMedia) {
+        pruneReqMaps();
+        probeReqHeaders.set(reqIdKey, { headers: Object.assign({}, hh), ts: Date.now() });
+      }
+      return cb({ requestHeaders: hh });
     } catch (e) {}
     cb({});
   });
+
+  /* Framing fix: strip X-Frame-Options and CSP frame-ancestors from EVERY
+     response. CRITICAL: every header set is rebuilt from scratch as arrays of
+     clean non-empty strings - a header value that is empty or contains
+     CR/LF/NUL fails Chromium's IPC validation and terminates the renderer
+     with "bad IPC message". */
+  session.defaultSession.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, function (d, cb) {
+    const isProbeWin = d.webContentsId != null && probeJobs.has(d.webContentsId);
+    const reqMeta = chromiumReqById.get(String(d.id));
+    if (reqMeta && d.url) {
+      chromiumRedirectUrls.set(reqMeta.token || String(d.id), { url: String(d.url), ts: Date.now() });
+    }
+    try {
+      const st = d.statusCode || 0;
+      if (!isProbeWin && (st === 403 || st === 503)) {
+        const hh = d.responseHeaders || {};
+        let mit = '';
+        Object.keys(hh).forEach(function (k) {
+          const lk = k.toLowerCase();
+          const v = Array.isArray(hh[k]) ? hh[k][0] : hh[k];
+          if (lk === 'cf-mitigated') mit = String(v || '');
+        });
+        if (/challenge/i.test(mit)) cfSniff(d, 'hdr' + st);
+      }
+    } catch (e) {}
+    try {
+      const u = String(d.url || '');
+      const st = d.statusCode || 0;
+      if (st >= 200 && st < 400 && /^https?:/i.test(u) && !/^https?:\/\/(?:127\.0\.0\.1|127\.0\.0\.2|localhost)(?::|\/|$)/i.test(u)) {
+        const hh = d.responseHeaders || {};
+        let ct = '', cl = 0, crTotal = 0;
+        Object.keys(hh).forEach(function (k) {
+          const lk = k.toLowerCase();
+          const v = Array.isArray(hh[k]) ? hh[k][0] : hh[k];
+          if (lk === 'content-type') ct = String(v || '');
+          if (lk === 'content-length') cl = Number(v || 0) || 0;
+          if (lk === 'content-range') {
+            const m = String(v || '').match(/\/(\d+)$/);
+            if (m) crTotal = Number(m[1]) || 0;
+          }
+        });
+        const fullSize = crTotal || cl;
+        const captured = probeReqHeaders.get(String(d.id));
+        if (isProbeWin) {
+          const job = probeJobs.get(d.webContentsId);
+          if (job && isExtractableMedia(u, ct, fullSize, !!job.allowDash)) {
+            job.onCandidate({
+              url: u,
+              ct: ct,
+              size: fullSize,
+              kind: downloads ? downloads.guessKind(u, ct) : 'hls',
+              referer: job.embedUrl,
+              headers: captured ? captured.headers : null
+            });
+          }
+        } else if (downloads && !reqMeta && !downloads.isSegmentUrl(u, ct, fullSize)) {
+          const kind = downloads.guessKind(u, ct);
+          const media = /^(video|audio)\//i.test(ct) || /mpegurl|dash\+xml/i.test(ct) ||
+            /\.(?:mp4|m4v|webm|mov|mkv|m3u8|mpd|mp3|m4a|aac|flac|ogg)(?:[?#]|$)/i.test(u);
+          if (media && kind && kind !== 'file') {
+            const capHdrs = captured ? normalizeCapturedHeaders(captured.headers, '') : null;
+            const hit = downloads.sniff(u, { type: ct, size: fullSize, headers: capHdrs });
+            if (hit && win && !win.isDestroyed()) {
+              try { win.webContents.send('sniff-hit', hit); } catch (e) {}
+            }
+          }
+        }
+      }
+    } catch (e) {}
+    const out = {};
+    let hasAcaOrigin = false, hasAcaExpose = false, hasAcaMethods = false, hasAcaHeaders = false, hasAcaCreds = false;
+    try {
+      const h = d.responseHeaders || {};
+      const isRemote = /^https?:/i.test(String(d.url || '')) &&
+        !/^https?:\/\/(?:127\.0\.0\.1|127\.0\.0\.2|localhost)(?::|\/|$)/i.test(String(d.url || ''));
+      let reqOrigin = '*';
+      try {
+        if (d.referrer && /^https?:/i.test(d.referrer)) reqOrigin = new URL(d.referrer).origin;
+      } catch (e2) {}
+      Object.keys(h).forEach(function (k) {
+        let vals = h[k];
+        if (vals == null) return;
+        if (!Array.isArray(vals)) vals = [String(vals)];
+        const lk = k.toLowerCase();
+        if (lk === 'x-frame-options') return;              /* drop entirely */
+        if (lk === 'access-control-allow-credentials') {
+          hasAcaCreds = vals.some(function (x) { return String(x).trim().toLowerCase() === 'true'; });
+        }
+        if (lk === 'access-control-allow-origin') hasAcaOrigin = true;
+        if (lk === 'access-control-expose-headers') hasAcaExpose = true;
+        if (lk === 'access-control-allow-methods') hasAcaMethods = true;
+        if (lk === 'access-control-allow-headers') hasAcaHeaders = true;
+        vals = vals.map(function (v) {
+          v = String(v);
+          if (lk === 'content-security-policy' || lk === 'content-security-policy-report-only') {
+            v = v.replace(/frame-ancestors[^;]*(;|$)/gi, '').replace(/;;+/g, ';').trim();
+          }
+          return v.replace(/[\r\n\u0000]/g, '');
+        }).filter(function (v) { return v.length > 0; });
+        if (vals.length) out[k] = vals;
+      });
+      if (isRemote && !isProbeWin) {
+        if (!hasAcaOrigin) {
+          out['Access-Control-Allow-Origin'] = [hasAcaCreds && reqOrigin !== '*' ? reqOrigin : '*'];
+        } else {
+          Object.keys(out).forEach(function (k) {
+            if (k.toLowerCase() === 'access-control-allow-origin') {
+              const curV = String(out[k][0] || '').trim();
+              if (curV !== '*' && (!reqOrigin || curV !== reqOrigin)) {
+                out[k] = [hasAcaCreds && reqOrigin !== '*' ? reqOrigin : '*'];
+              }
+            }
+          });
+        }
+        if (!hasAcaExpose) out['Access-Control-Expose-Headers'] = ['Content-Length, Content-Range, Accept-Ranges, Content-Type'];
+        if (!hasAcaMethods) out['Access-Control-Allow-Methods'] = ['GET, HEAD, POST, OPTIONS'];
+        if (!hasAcaHeaders) out['Access-Control-Allow-Headers'] = ['Range, Origin, Accept, Content-Type, Authorization'];
+      }
+    } catch (e) {
+      return cb({});                                       /* unmodified on doubt */
+    }
+    cb({ responseHeaders: out });
+  });
+
+  const cleanReqId = function (d) {
+    const k = String(d && d.id);
+    chromiumReqById.delete(k);
+    probeReqHeaders.delete(k);
+  };
+  session.defaultSession.webRequest.onCompleted({ urls: ['<all_urls>'] }, cleanReqId);
+  session.defaultSession.webRequest.onErrorOccurred({ urls: ['<all_urls>'] }, cleanReqId);
+  if (resolveWebHooksReady) resolveWebHooksReady();
 
   /* Cloudflare clearance sync: after the browser itself solves a challenge,
      the cookies are pushed to the Node proxy so server-side grabs of the
@@ -621,7 +1021,7 @@ app.whenReady().then(function () {
   setTimeout(pushClearance, 9000);
   setInterval(pushClearance, 25000);
 
-  createWindow();
+  if (process.env.SB_TEST_NO_WINDOW !== '1') createWindow();
 }).catch(function (err) {
   showFatal('Startup failed', 'Electron could not finish its startup sequence.', err);
   app.quit();
@@ -751,5 +1151,8 @@ ipcMain.handle('update-install', async function (_e, opts) {
 /* Deny popups + external navigation for EVERY web contents ever created. */
 app.on('web-contents-created', function (_event, contents) { hardenContents(contents); });
 
-app.on('window-all-closed', function () { if (process.platform !== 'darwin') app.quit(); });
+app.on('window-all-closed', function () {
+  if (activeProbeCount > 0 || process.env.SB_TEST_NO_WINDOW === '1') return;
+  if (process.platform !== 'darwin') app.quit();
+});
 app.on('activate', function () { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

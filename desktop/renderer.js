@@ -408,7 +408,7 @@
     var j = await r.json();
     var list = (j && j.data && j.data.Page && j.data.Page.media) || [];
     return list.map(function (m) {
-      return { kind: 'al', t: m.title.english || m.title.romaji || '', poster: (m.coverImage && m.coverImage.large) || '',
+      return { kind: 'al', al: m.id, t: m.title.english || m.title.romaji || '', poster: (m.coverImage && m.coverImage.large) || '',
                year: (m.startDate && m.startDate.year) || '', rating: m.averageScore ? (m.averageScore / 10).toFixed(1) : '' };
     });
   }
@@ -422,7 +422,7 @@
     var j = await r.json();
     var list = (j && j.data && j.data.Page && j.data.Page.media) || [];
     return list.map(function (m) {
-      return { kind: 'al', t: m.title.english || m.title.romaji || '', poster: (m.coverImage && m.coverImage.large) || '',
+      return { kind: 'al', al: m.id, t: m.title.english || m.title.romaji || '', poster: (m.coverImage && m.coverImage.large) || '',
                year: (m.startDate && m.startDate.year) || '', rating: m.averageScore ? (m.averageScore / 10).toFixed(1) : '' };
     });
   }
@@ -1969,13 +1969,11 @@
         tmdbBatchDownload(it, d, Number(sel ? sel.value : 1) || 1, title, detailArt);
         return;
       }
-      toast('Searching downloadable stream for ' + title + '\u2026');
-      SC.api('search?q=' + encodeURIComponent(title)).then(function (j) {
-        var hits = (((j && j.data && j.data.items) || j.items) || []);
-        var sub = hits[0];
-        if (!sub || !sub.subjectId) { toast('Tap Play once to capture stream into Downloads.'); return; }
-        mbDownloadSubject(sub, 0, 0, title, detailArt);
-      }).catch(function () { toast('Could not resolve download stream'); });
+      resolveAndDownload({
+        item: Object.assign({}, it, { t: title, mt: mt }),
+        title: title,
+        poster: detailArt
+      });
     };
     btns.appendChild(dlDet);
     var back = el('button', 'ghost', 'Back');
@@ -2053,13 +2051,15 @@
             dlB.setAttribute('aria-label', 'Download Season ' + ep.season_number + ' Episode ' + ep.episode_number);
             dlB.onclick = function (ev) {
               ev.stopPropagation();
-              toast('Fetching stream for ' + title + ' \u00B7 S' + ep.season_number + 'E' + ep.episode_number + '\u2026');
-              SC.api('search?q=' + encodeURIComponent(title)).then(function (j) {
-                var hits = (((j && j.data && j.data.items) || j.items) || []);
-                var sub = hits[0];
-                if (!sub || !sub.subjectId) { toast('No downloadable stream found for this episode.'); return; }
-                mbDownloadSubject(sub, ep.season_number, ep.episode_number, title, detailArt);
-              }).catch(function () { toast('Could not resolve download stream'); });
+              var epLabel = title + ' \u00B7 S' + ep.season_number + 'E' + ep.episode_number;
+              resolveAndDownload({
+                item: Object.assign({}, it, { t: title, mt: 'tv' }),
+                season: ep.season_number,
+                episode: ep.episode_number,
+                seriesTitle: title,
+                title: epLabel,
+                poster: detailArt
+              });
             };
             cell.appendChild(b);
             cell.appendChild(dlB);
@@ -2620,8 +2620,15 @@
   async function openAl(it) {
     try {
       var j = await api('/search/multi', { query: it.t });
-      var f = (j.results || []).find(function (x) { return x.media_type === 'tv' || x.media_type === 'movie'; });
-      if (f) { detail(normTmdb(f)); return; }
+      var pool = (j.results || []).filter(function (x) { return x && (x.media_type === 'tv' || x.media_type === 'movie'); });
+      var wantTv = Number(it.episodes) > 1;
+      var f = (wantTv && pool.find(function (x) { return x.media_type === 'tv'; })) || pool[0];
+      if (f) {
+        var norm = normTmdb(f);
+        if (it.al) norm.alId = it.al;
+        detail(norm);
+        return;
+      }
     } catch (e) {}
     toast('No matching title found.');
   }
@@ -2741,6 +2748,16 @@
     var poster = opts.poster || (state.current && state.current.poster) || '';
     if (bg) bg.style.backgroundImage = poster ? 'url("' + String(poster).replace(/"/g, '%22') + '")' : '';
     if (window.SBPlayit) window.SBPlayit.onOpen();
+    if (!opts.offline) {
+      dlJson('/api/dl/active-media', {
+        title: title || '',
+        seriesTitle: opts.seriesTitle || (state.series && state.series.title) || '',
+        season: opts.season != null ? opts.season : (state.series ? state.series.season : undefined),
+        episode: opts.episode != null ? opts.episode : (state.series ? state.series.episode : undefined),
+        poster: poster,
+        adult: !!opts.adult || state.section === 'adult'
+      }).catch(function () {});
+    }
     var ep0 = playEpoch;
     setTimeout(function () { if (ep0 === playEpoch) loadPlayerSimilar(title, ep0); }, 120);
   }
@@ -3923,6 +3940,7 @@
   function closePlayer() {
     playEpoch++;
     stopVideo(); stopEmbed();
+    dlJson('/api/dl/active-media', { clear: true }).catch(function () {});
     if (window.SBPlayit) window.SBPlayit.onClose();
     try { if (document.fullscreenElement) document.exitFullscreen(); } catch (e) {}
     $('#pVideo').classList.add('hidden');
@@ -3948,10 +3966,27 @@
     var curSeriesTitle = (state.mb && state.mb.title) || (state.series && state.series.title) || '';
     var curSe = state.mb ? state.mb.se : (state.series ? state.series.season : undefined);
     var curEp = state.mb ? state.mb.ep : (state.series ? state.series.episode : undefined);
+    var curPoster = opts.poster || (state.current && state.current.poster) || '';
+    var curMeta = state.mb && state.mb.sub ? {
+      subjectId: state.mb.sub.subjectId,
+      detailPath: state.mb.sub.detailPath,
+      se: state.mb.se || 0,
+      ep: state.mb.ep || 0,
+      title: title || state.mb.title
+    } : (state.current ? {
+      tmdb: state.current.tmdb,
+      mt: state.current.mt,
+      al: state.current.al,
+      se: curSe,
+      ep: curEp,
+      page: opts.page || state.current.page || '',
+      title: title || state.current.t || $('#pTitle').textContent || ''
+    } : undefined);
     state.lastStream = {
       url: upstream,
+      pageUrl: opts.page || (state.current && state.current.page) || '',
       title: title || $('#pTitle').textContent || 'SuperBox',
-      poster: opts.poster || (state.current && state.current.poster) || '',
+      poster: curPoster,
       quality: opts.quality || (state.mb && state.mb.quality ? mbQualityLabel(state.mb.quality) : 'Auto'),
       variants: curVariants,
       audio: curAudioLbl,
@@ -3960,14 +3995,27 @@
       season: curSe,
       episode: curEp,
       ref: opts.ref || '',
-      meta: state.mb && state.mb.sub ? {
-        subjectId: state.mb.sub.subjectId,
-        detailPath: state.mb.sub.detailPath,
-        se: state.mb.se || 0,
-        ep: state.mb.ep || 0,
-        title: title || state.mb.title
-      } : undefined
+      headers: opts.headers || undefined,
+      meta: curMeta
     };
+    if (!opts.offline && upstream && /^https?:/i.test(upstream)) {
+      dlJson('/api/dl/cache-stream', Object.assign({}, curMeta || {}, {
+        url: upstream,
+        masterUrl: upstream,
+        kind: (opts.hls || /\.m3u8(?:[?#]|$)/i.test(upstream)) ? 'hls' : 'mp4',
+        title: state.lastStream.title,
+        seriesTitle: curSeriesTitle,
+        season: curSe,
+        episode: curEp,
+        poster: curPoster,
+        ref: opts.ref || '',
+        headers: opts.headers || undefined,
+        variants: curVariants,
+        quality: state.lastStream.quality,
+        adult: state.lastStream.adult,
+        source: 'playback'
+      })).catch(function () {});
+    }
     try {
       if (window.SBPick && curSeriesTitle && curEp > 0) window.SBPick.markWatched(curSeriesTitle, curSe || 1, curEp);
     } catch (e) {}
@@ -4053,20 +4101,43 @@
       showUnavailable(title || $('#pTitle').textContent, { retry: function () { playStream(url, title, opts); } });
     };
     if (hls && window.Hls && window.Hls.isSupported()) {
+      var mediaRecUsed = false;
+      var netRecUsed = false;
       var h = new window.Hls({
         maxBufferLength: 60,
-        manifestLoadingTimeOut: 45000,
-        levelLoadingTimeOut: 45000,
-        fragLoadingTimeOut: 45000,
+        lowLatencyMode: false,
+        manifestLoadingTimeOut: 10000,
+        levelLoadingTimeOut: 10000,
+        fragLoadingTimeOut: 12000,
+        manifestLoadingMaxRetry: 1,
+        levelLoadingMaxRetry: 1,
+        fragLoadingMaxRetry: 3,
         enableWorker: false
       });
       state.hls = h;
-      h.on(window.Hls.Events.ERROR, function (_ev, data) { if (data && data.fatal) fail(true); });
-      /* Manifest/level/fragment traffic counts as progress: a slow HLS source
-         keeps its full grace window while a socket that answers nothing is
-         detected and rotated. */
-      h.on(window.Hls.Events.MANIFEST_LOADED, noteProgress);
-      h.on(window.Hls.Events.LEVEL_LOADED, noteProgress);
+      onV('error', function () { fail(true); });
+      h.on(window.Hls.Events.ERROR, function (_ev, data) {
+        if (!data) return;
+        var statusCode = Number((data.response && data.response.code) || 0) || 0;
+        if (!started && (statusCode === 401 || statusCode === 403 || statusCode === 404 || statusCode === 410 ||
+            (data.fatal && (statusCode === 429 || statusCode >= 500)))) {
+          fail(true);
+          return;
+        }
+        if (data.fatal) {
+          if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR && !mediaRecUsed) {
+            mediaRecUsed = true;
+            try { h.recoverMediaError(); return; } catch (e) {}
+          }
+          if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR && !netRecUsed && statusCode === 0) {
+            netRecUsed = true;
+            try { h.startLoad(); return; } catch (e) {}
+          }
+          fail(true);
+        }
+      });
+      /* Fragment delivery counts as progress; manifest/level polls alone must
+         never mask a stream whose video segments return 404 or stall at 0 B. */
       h.on(window.Hls.Events.FRAG_LOADED, noteProgress);
       h.on(window.Hls.Events.FRAG_BUFFERED, noteProgress);
       /* Levels / renditions only exist after the manifest: refresh the
@@ -4078,7 +4149,7 @@
       h.loadSource(url); h.attachMedia(v);
       v.play().catch(function () {});
     } else {
-      v.onerror = function () { fail(true); };
+      onV('error', function () { fail(true); });
       v.src = url;
       v.play().catch(function () {});
     }
@@ -4119,10 +4190,11 @@
       if (dead || ep !== playEpoch) return;
       if (mediaHealthy()) { wd = setTimeout(stallTick, 5000); return; }
       var now = Date.now();
-      if (now - lastProgress > 15000 || now - began > sourceGrace(opts.watchdog || 45000)) { fail(false); return; }
-      wd = setTimeout(stallTick, 2000);
+      var idleCap = !started ? 6500 : 15000;
+      if (now - lastProgress > idleCap || now - began > sourceGrace(opts.watchdog || 45000)) { fail(false); return; }
+      wd = setTimeout(stallTick, 1500);
     };
-    wd = setTimeout(stallTick, 5000);
+    wd = setTimeout(stallTick, 3500);
   }
 
   var embedTimer = null;
@@ -4136,6 +4208,39 @@
     var f = resetFrame();
     f.classList.remove('hidden');
     f.src = url;
+    var curSe = state.series ? state.series.season : (state.current && state.current.ref ? state.current.ref.season : undefined);
+    var curEp = state.series ? state.series.episode : (state.current && state.current.ref ? state.current.ref.episode : undefined);
+    var curTitle = title || $('#pTitle').textContent || (state.current && state.current.t) || 'SuperBox';
+    var curPoster = opts.poster || (state.current && state.current.poster) || '';
+    state.lastStream = {
+      url: '',
+      pageUrl: opts.page || url,
+      title: curTitle,
+      poster: curPoster,
+      quality: 'Auto',
+      variants: [],
+      seriesTitle: (state.series && state.series.title) || (state.current && state.current.mt === 'tv' ? state.current.t : '') || '',
+      adult: !!opts.adult || state.section === 'adult',
+      season: curSe,
+      episode: curEp,
+      meta: state.current ? {
+        tmdb: state.current.tmdb,
+        mt: state.current.mt,
+        al: state.current.al,
+        se: curSe,
+        ep: curEp,
+        page: opts.page || url,
+        title: curTitle
+      } : { page: opts.page || url, title: curTitle }
+    };
+    dlJson('/api/dl/active-media', {
+      title: curTitle,
+      seriesTitle: state.lastStream.seriesTitle,
+      season: curSe,
+      episode: curEp,
+      poster: curPoster,
+      adult: state.lastStream.adult
+    }).catch(function () {});
     clearTimeout(embedTimer);
     embedTimer = null;
     embMediaT = 0;
@@ -4267,11 +4372,11 @@
      ERR_NAME_NOT_RESOLVED / ERR_CERT_* noise and a click can never stall on a
      host that no longer exists. Slow hosts get a fast 12s grace before the
      gate drops them. */
-  function gateCandidates(B, list) {
+  function gateCandidates(B, list, budgetMs) {
     return Promise.all(list.map(function (x) {
       return withTimeout(
         fetch(B + '/probe?url=' + encodeURIComponent(x.url), { cache: 'no-store' }).then(function (r) { return r.json(); }),
-        12000
+        budgetMs || 4500
       ).catch(function () { return { reach: false }; });
     })).then(function (facts) {
       var out = [];
@@ -4355,96 +4460,171 @@
 
     var B = await SC.base();
     if (ep !== playEpoch) return;
-    var gated = await gateCandidates(B, list.slice(0, 14));
-    if (ep !== playEpoch) return;
-    if (!gated.length) { finishTmdbFail(c, key, list); return; }
 
-    /* Native-first with an in-app embed failover. The top candidates run in a
-       STAGGERED PARALLEL window (up to three in flight, each starting 1.2s
-       apart) so one dead host's 30s timeout can never stall the queue: the
-       first provider that yields a raw stream (.mp4/.m3u8) wins on the app's
-       own video surface. The moment a candidate answers WITHOUT a raw stream,
-       that provider's player is ALSO mounted right here, inside the app
-       window (#pFrame iframe) - playback never leaves SuperBox. Every
-       dead / challenged / media-less frame rotates to the next provider after
-       its 30s ceiling. A late raw-stream win still takes over the surface;
-       the app's own card appears only when BOTH lanes are exhausted. */
-    var order = gated.slice(0, 6);
-    var cursor = 0, active = 0, settled = false;
-    var embedQ = gated.map(function (g) { return { n: g.x.p.n, url: g.x.url }; });
-    var embedI = 0, embedStarted = false, embedExhausted = false;
+    var settledNative = false;
+    var embedStarted = false, embedExhausted = false;
+    var embedQ = list.map(function (x) { return { n: x.p.n, url: x.url }; });
+    var embedI = 0;
 
-    var maybeFinish = function () {
-      if (ep !== playEpoch || settled) return;
-      if (cursor >= order.length && active === 0 && (embedExhausted || !embedStarted)) {
-        settled = true;
-        finishTmdbFail(c, key, list);
+    var maybeFinish = function (usedList) {
+      if (ep !== playEpoch || settledNative) return;
+      if (embedExhausted || !embedStarted) {
+        settledNative = true;
+        finishTmdbFail(c, key, usedList || list);
       }
     };
     var mountNextEmbed = function () {
-      if (ep !== playEpoch || settled) return;
+      if (ep !== playEpoch || settledNative) return;
       var pick = null;
       while (embedI < embedQ.length) {
         var cand = embedQ[embedI++];
-        /* A host that challenged this session once is never re-mounted. */
         if (state.cfDead.has(cand.n)) continue;
         pick = cand;
         break;
       }
-      if (!pick) { embedExhausted = true; maybeFinish(); return; }
+      if (!pick) { embedExhausted = true; maybeFinish(list); return; }
       embedStarted = true;
       playEmbed(pick.url, c.title, {
         watchdog: 30000,
         stallSwap: 30000,
-        onStuck: function () { if (ep === playEpoch) mountNextEmbed(); }
+        poster: c.poster || '',
+        onStuck: function () { if (ep === playEpoch && !settledNative) mountNextEmbed(); }
       });
     };
     var startEmbeds = function () {
-      if (!embedStarted && !settled && ep === playEpoch) mountNextEmbed();
+      if (!embedStarted && !settledNative && ep === playEpoch) mountNextEmbed();
     };
-    var pump = function () {
-      if (settled || ep !== playEpoch) return;
-      if (cursor >= order.length) { maybeFinish(); return; }
-      launch(order[cursor++]);
+
+    /* Lane A: Unified native stream resolver (/api/dl/resolve) checks the
+       session cache, direct/MovieBox, static extractors, AND hidden offscreen
+       BrowserWindow capture in ~3-5s so TMDB/Anime titles play natively in
+       <video id="pVideo"> with full PLAYit HUD, seek, and Download readiness. */
+    var excludedNative = [];
+    var excludedUrls = [];
+    var tryNativeResolve = function (skipCache) {
+      return dlJson('/api/dl/resolve', {
+        item: {
+          tmdb: ref.tmdb,
+          mt: ref.type,
+          t: c.title || '',
+          img: c.poster || ''
+        },
+        season: Number(ref.season || 1) || 1,
+        episode: Number(ref.episode || 1) || 1,
+        title: c.title || '',
+        poster: c.poster || '',
+        skipCache: !!skipCache,
+        excludeProviders: excludedNative.slice(),
+        excludeUrls: excludedUrls.slice()
+      }).then(function (resolved) {
+        if (ep !== playEpoch || settledNative) return false;
+        if (!resolved || !resolved.ok || !resolved.url) return false;
+        settledNative = true;
+        var refHdr = resolved.ref || (resolved.headers && resolved.headers.referer) || '';
+        var origHdr = (resolved.headers && resolved.headers.origin) || '';
+        var uaHdr = (resolved.headers && resolved.headers.userAgent) || '';
+        var rawStream = resolved.masterUrl || resolved.url;
+        var qs = (resolved.hid ? '&hid=' + encodeURIComponent(resolved.hid) :
+          ((refHdr ? '&ref=' + encodeURIComponent(refHdr) : '') +
+           (origHdr ? '&origin=' + encodeURIComponent(origHdr) : '') +
+           (uaHdr ? '&ua=' + encodeURIComponent(uaHdr) : '')));
+        var isHls = resolved.kind === 'hls' || /\.m3u8(?:[?#]|$)/i.test(rawStream);
+        var playUrl = isHls
+          ? (B + '/hls?url=' + encodeURIComponent(rawStream) + qs)
+          : rawStream;
+        var fbUrl = isHls ? '' : (B + '/raw?url=' + encodeURIComponent(rawStream) + qs);
+        var onNativeFail = function () {
+          if (ep !== playEpoch) return;
+          settledNative = false;
+          if (rawStream && excludedUrls.indexOf(rawStream) < 0) excludedUrls.push(rawStream);
+          if (resolved.providerName && excludedNative.indexOf(resolved.providerName) < 0) excludedNative.push(resolved.providerName);
+          else if (resolved.source && excludedNative.indexOf(resolved.source) < 0) excludedNative.push(resolved.source);
+          if (excludedUrls.length < 5) {
+            showLoading('Switching to backup source\u2026');
+            tryNativeResolve(true).then(function (ok2) {
+              if (!ok2 && ep === playEpoch && !settledNative) {
+                if (!embedStarted) startEmbeds();
+                else mountNextEmbed();
+              }
+            });
+            return;
+          }
+          showLoading('Switching source\u2026');
+          if (!embedStarted) startEmbeds();
+          else mountNextEmbed();
+        };
+        playStream(playUrl, c.title, {
+          hls: isHls,
+          ref: refHdr,
+          headers: resolved.headers,
+          variants: resolved.variants,
+          poster: c.poster || '',
+          fallback: fbUrl,
+          onFail: onNativeFail
+        });
+        return true;
+      }).catch(function () { return false; });
     };
-    var launch = function (item) {
-      active++;
-      SC.extract(item.x.url, c.title, 45000).then(function (ex) {
-        active--;
-        if (ep !== playEpoch || settled) return;
-        /* A provider that challenged this host once is never revisited. */
-        if (ex && ex.cf) state.cfDead.add(item.x.p.n);
-        if (ex && ex.ok !== false && (ex.type === 'hls' || ex.type === 'direct')) {
-          settled = true;
-          /* If the winning stream dies mid-playback, resume BOTH lanes. */
-          var again = function () {
-            if (ep !== playEpoch) return;
-            settled = false;
-            if (cursor >= order.length && active === 0 && !embedExhausted) mountNextEmbed();
-            pump();
-          };
-          if (ex.type === 'hls') { playStream(ex.native ? ex.file : (ex.play || ex.file), c.title, { onFail: again, subs: ex.subs || null }); return; }
-          playStream(ex.file || ex.play, c.title, { fallback: (ex.play && ex.play !== ex.file) ? ex.play : '', onFail: again, subs: ex.subs || null });
-          return;
-        }
-        /* If extraction found this provider's CLEANEST inner player, mount
-           that instead of the provider shell when its turn comes. */
-        if (ex && ex.type === 'embed' && ex.embed) {
-          embedQ.forEach(function (q) { if (q.n === item.x.p.n) q.url = ex.embed; });
-        }
-        /* ok:false / embed-only / timeout: rotate the extraction lane AND
-           raise the in-app embed lane on the first answer - the user never
-           stares at a spinner while the queue drains. */
-        startEmbeds();
-        pump();
-      }).catch(function () {
-        active--;
-        if (ep === playEpoch && !settled) { startEmbeds(); pump(); }
+    var laneAPromise = tryNativeResolve(false);
+
+    /* Lane B: Snappy 3.5s reachability probe on top 6 providers + quick static
+       extract; lets Lane A (offscreen native HLS/MP4 resolver) settle up to 7s
+       before falling back to in-app iframe embed. */
+    var laneADone = false;
+    var backupTimer = setTimeout(function () {
+      if (ep === playEpoch && !settledNative && !embedStarted) startEmbeds();
+    }, 7000);
+
+    var gated = await gateCandidates(B, list.slice(0, 6), 3500);
+    if (ep !== playEpoch || settledNative) { clearTimeout(backupTimer); return; }
+    if (gated.length) {
+      embedQ = gated.map(function (g) { return { n: g.x.p.n, url: g.x.url }; }).concat(
+        list.slice(6).map(function (x) { return { n: x.p.n, url: x.url }; })
+      );
+      embedI = 0;
+    }
+
+    var laneWon = false;
+    var activeExt = 0;
+    var checkStatic = gated.slice(0, 3);
+    if (checkStatic.length) {
+      checkStatic.forEach(function (item) {
+        activeExt++;
+        SC.extract(item.x.url, c.title, 12000).then(function (ex) {
+          activeExt--;
+          if (ep !== playEpoch || settledNative) return;
+          if (ex && ex.cf) state.cfDead.add(item.x.p.n);
+          if (ex && ex.ok !== false && (ex.type === 'hls' || ex.type === 'direct')) {
+            settledNative = true;
+            laneWon = true;
+            clearTimeout(backupTimer);
+            var again = function () {
+              if (ep !== playEpoch) return;
+              settledNative = false;
+              mountNextEmbed();
+            };
+            if (ex.type === 'hls') { playStream(ex.native ? ex.file : (ex.play || ex.file), c.title, { onFail: again, subs: ex.subs || null }); return; }
+            playStream(ex.file || ex.play, c.title, { fallback: (ex.play && ex.play !== ex.file) ? ex.play : '', onFail: again, subs: ex.subs || null });
+            return;
+          }
+          if (ex && ex.type === 'embed' && ex.embed) {
+            embedQ.forEach(function (q) { if (q.n === item.x.p.n) q.url = ex.embed; });
+          }
+          if (activeExt === 0 && laneADone && !laneWon && !embedStarted) startEmbeds();
+        }).catch(function () {
+          activeExt--;
+          if (activeExt === 0 && laneADone && ep === playEpoch && !settledNative && !embedStarted) startEmbeds();
+        });
       });
-    };
-    pump();
-    setTimeout(function () { if (!settled && ep === playEpoch) pump(); }, 1200);
-    setTimeout(function () { if (!settled && ep === playEpoch) pump(); }, 2400);
+    }
+    laneAPromise.then(function (ok) {
+      laneADone = true;
+      if (ok) clearTimeout(backupTimer);
+      else if (ep === playEpoch && !settledNative && !embedStarted && activeExt === 0) {
+        clearTimeout(backupTimer);
+        startEmbeds();
+      }
+    });
   }
 
   /* All providers are exhausted: the app answers with its own native
@@ -4605,11 +4785,17 @@
     var st = null;
     try { st = await SC.ytStream(it.vid || it.id); } catch (e) { st = null; }
     if (ep !== playEpoch) return;
-    var embed = function () {
+    var embed = async function () {
       if (ep !== playEpoch) return;
       var id = it.vid || it.id;
       if (!id) { unavailable(it); return; }
-      playEmbed('https://www.youtube-nocookie.com/embed/' + encodeURIComponent(id) + '?autoplay=1&rel=0&modestbranding=1&playsinline=1&iv_load_policy=3', it.t, { watchdog: 30000, stallSwap: 30000 });
+      var B = '';
+      try { B = await SC.base(); } catch (e) {}
+      if (ep !== playEpoch) return;
+      var embedUrl = B
+        ? (B + '/yt-embed?id=' + encodeURIComponent(id))
+        : ('https://www.youtube.com/embed/' + encodeURIComponent(id) + '?autoplay=1&rel=0&modestbranding=1&playsinline=1&iv_load_policy=3');
+      playEmbed(embedUrl, it.t, { watchdog: 30000, stallSwap: 30000 });
     };
     if (st && st.ok !== false && st.type === 'embed' && st.url) {
       playEmbed(st.url, it.t, { watchdog: 30000, stallSwap: 30000 });
@@ -6012,6 +6198,7 @@
         meta: item.meta || undefined,
         adult: !!item.adult || state.section === 'adult',
         ref: item.ref || '',
+        headers: item.headers || undefined,
         page: item.page || '',
         size: item.size || 0
       });
@@ -6030,6 +6217,7 @@
       poster: item.poster || '',
       url: item.url || '',
       ref: item.ref || '',
+      headers: item.headers || undefined,
       kind: item.kind || '',
       audio: item.audio || '',
       variants: item.variants || [],
@@ -6046,6 +6234,63 @@
       }
     });
   }
+  async function resolveAndDownload(opts) {
+    opts = opts || {};
+    var label = opts.title || (opts.item && (opts.item.t || opts.item.title)) || 'SuperBox';
+    if (!opts.silent) toast('Resolving downloadable stream for ' + label + '\u2026');
+    try {
+      var res = await dlJson('/api/dl/resolve', {
+        item: opts.item || {},
+        season: opts.season,
+        episode: opts.episode,
+        preferredQuality: opts.preferredQuality || '',
+        pageUrl: opts.pageUrl || (opts.item && (opts.item.u || opts.item.page)) || '',
+        title: opts.seriesTitle || label,
+        poster: opts.poster || (opts.item && (opts.item.poster || opts.item.img)) || ''
+      });
+      if (!res || !res.ok || !res.url) {
+        if (!opts.silent) toast('No downloadable source found for ' + label);
+        return false;
+      }
+      var it = opts.item || {};
+      var se = opts.season != null ? Number(opts.season) : undefined;
+      var ep = opts.episode != null ? Number(opts.episode) : undefined;
+      var isSeries = (se && se > 0) || (ep && ep > 0);
+      var payload = {
+        url: res.masterUrl || res.url,
+        title: label,
+        poster: opts.poster || res.poster || (it.poster || it.img) || '',
+        quality: res.quality || opts.preferredQuality || 'Auto',
+        kind: res.kind || (/\.m3u8(?:[?#]|$)/i.test(res.url) ? 'hls' : 'mp4'),
+        variants: Array.isArray(res.variants) ? res.variants : [],
+        qualities: Array.isArray(res.variants) ? res.variants.map(function (v) { return v.label; }) : [],
+        season: isSeries ? se : undefined,
+        episode: isSeries ? ep : undefined,
+        seriesTitle: isSeries ? (opts.seriesTitle || it.t || it.title || label) : undefined,
+        meta: {
+          tmdb: it.tmdb,
+          mt: it.mt,
+          al: it.al,
+          subjectId: it.subjectId,
+          detailPath: it.detailPath,
+          se: se || 0,
+          ep: ep || 0,
+          page: opts.pageUrl || it.u || it.page || '',
+          title: label
+        },
+        ref: res.ref || '',
+        headers: res.headers || undefined,
+        size: Number(res.size || 0) || 0,
+        adult: !!opts.adult || state.section === 'adult'
+      };
+      if (opts.skipPicker) await enqueueDlDirect(payload);
+      else await dlStart(payload, opts);
+      return true;
+    } catch (e) {
+      if (!opts.silent) toast('No downloadable source found for ' + label);
+      return false;
+    }
+  }
   async function mbDownloadSubject(sub, se, epn, title, poster, opts) {
     if (!sub || !sub.subjectId) return;
     opts = opts || {};
@@ -6060,7 +6305,20 @@
         '&se=' + (isSeries ? se : 0) + '&ep=' + (isSeries ? epn : 0));
       var qs = (j && j.sb && j.sb.qualities) || mbPickStreams((j && j.data) || j || {});
       var q = qs[0];
-      if (!q || !q.url) { if (!opts.silent) toast('No downloadable stream available right now.'); return; }
+      if (!q || !q.url) {
+        return await resolveAndDownload({
+          title: label,
+          seriesTitle: isSeries ? baseTitle : undefined,
+          poster: poster || (sub.cover && sub.cover.url) || '',
+          season: isSeries ? se : 0,
+          episode: isSeries ? epn : 0,
+          item: { t: baseTitle, mt: isSeries ? 'tv' : 'movie', subjectId: sub.subjectId, detailPath: sub.detailPath || '', poster: poster || (sub.cover && sub.cover.url) || '' },
+          preferredQuality: opts.pickHeight ? (opts.pickHeight + 'p') : '',
+          skipPicker: !!opts.skipPicker,
+          silent: !!opts.silent,
+          pickHeight: opts.pickHeight
+        });
+      }
       var audioName = (j && j.sb && j.sb.audio && j.sb.audio[0] && (j.sb.audio[0].lanName || j.sb.audio[0].lanCode)) || '';
       var picked = q;
       if (opts.pickHeight) {
@@ -6152,21 +6410,18 @@
         });
       },
       onQueueEpisodes: async function (selectedList, chosenHeight) {
-        toast('Resolving ' + baseTitle + '\u2026');
-        var sub = null;
-        try {
-          var j = await SC.api('search?q=' + encodeURIComponent(baseTitle));
-          var hits = (((j && j.data && j.data.items) || j.items) || []);
-          sub = hits[0] || null;
-        } catch (e) {}
-        if (!sub || !sub.subjectId) {
-          toast('No downloadable source found for ' + baseTitle);
-          return;
-        }
         var jobs = selectedList.map(function (ep) {
           return function (qh) {
-            return mbDownloadSubject(sub, ep.season, ep.episode, baseTitle, po, {
-              skipPicker: true, silent: true, pickHeight: qh
+            return resolveAndDownload({
+              item: Object.assign({}, it, { t: baseTitle, mt: 'tv' }),
+              season: ep.season,
+              episode: ep.episode,
+              preferredQuality: qh ? (qh + 'p') : '',
+              seriesTitle: baseTitle,
+              title: baseTitle + ' \u00B7 S' + ep.season + 'E' + ep.episode,
+              poster: po,
+              skipPicker: true,
+              silent: true
             });
           };
         });
@@ -6238,22 +6493,40 @@
     var pd = $('#pDownload');
     if (pd) pd.onclick = function () {
       var cur = state.lastStream;
-      if (!cur || !cur.url) { toast('Start playback first, then download it.'); return; }
-      dlStart({
-        url: cur.url,
-        title: cur.title || $('#pTitle').textContent,
-        poster: cur.poster || '',
-        quality: cur.quality || 'Auto',
-        variants: cur.variants || [],
-        audio: cur.audio || '',
-        seriesTitle: cur.seriesTitle || undefined,
-        meta: cur.meta || undefined,
-        season: cur.season,
-        episode: cur.episode,
-        adult: !!cur.adult,
-        ref: cur.ref || '',
-        kind: /\.m3u8(?:[?#]|$)/i.test(cur.url) ? 'hls' : ''
-      }, { forcePrompt: true });
+      if (cur && cur.url) {
+        dlStart({
+          url: cur.url,
+          title: cur.title || $('#pTitle').textContent,
+          poster: cur.poster || '',
+          quality: cur.quality || 'Auto',
+          variants: cur.variants || [],
+          audio: cur.audio || '',
+          seriesTitle: cur.seriesTitle || undefined,
+          meta: cur.meta || undefined,
+          season: cur.season,
+          episode: cur.episode,
+          adult: !!cur.adult,
+          ref: cur.ref || '',
+          headers: cur.headers || undefined,
+          kind: /\.m3u8(?:[?#]|$)/i.test(cur.url) ? 'hls' : ''
+        }, { forcePrompt: true });
+        return;
+      }
+      if (cur && (cur.meta || cur.pageUrl)) {
+        resolveAndDownload({
+          item: cur.meta || state.current || {},
+          season: cur.season,
+          episode: cur.episode,
+          title: cur.title || $('#pTitle').textContent || 'SuperBox',
+          seriesTitle: cur.seriesTitle || '',
+          poster: cur.poster || '',
+          pageUrl: cur.pageUrl || (cur.meta && cur.meta.page) || '',
+          adult: !!cur.adult,
+          forcePrompt: true
+        });
+        return;
+      }
+      toast('Start playback first, then download it.');
     };
     dlRefresh();
     setInterval(function () {

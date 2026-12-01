@@ -122,6 +122,7 @@ public class DownloadManager {
         public int episode = -1;
         public String seriesTitle = "";
         public JSONObject meta = null;
+        public JSONObject headers = null;
         public final List<String> interfaces = new ArrayList<>();
 
         transient long lastSampleAt = 0;
@@ -367,6 +368,7 @@ public class DownloadManager {
         it.episode = o.optInt("episode", -1);
         it.seriesTitle = o.optString("seriesTitle", "");
         it.meta = o.optJSONObject("meta");
+        it.headers = o.optJSONObject("headers");
         JSONArray qs = o.optJSONArray("qualities");
         if (qs != null) {
             for (int i = 0; i < qs.length(); i++) {
@@ -436,6 +438,7 @@ public class DownloadManager {
             if (it.episode >= 0) o.put("episode", it.episode);
             if (!it.seriesTitle.isEmpty()) o.put("seriesTitle", it.seriesTitle);
             if (it.meta != null) o.put("meta", it.meta);
+            if (it.headers != null) o.put("headers", it.headers);
             o.put("playUrl", isDone
                     ? "/offline/" + it.id + "/" + ("hls".equals(it.kind) ? "index.m3u8" : "media" + extFor(it))
                     : "");
@@ -636,6 +639,10 @@ public class DownloadManager {
                 o.put("quality", quality.isEmpty() ? "Auto" : quality);
                 if (p.has("qualities")) o.put("qualities", p.optJSONArray("qualities"));
                 o.put("ref", p.optString("ref", ""));
+                if (p.has("headers") && p.optJSONObject("headers") != null) o.put("headers", p.optJSONObject("headers"));
+                if (p.has("season")) o.put("season", p.optInt("season", -1));
+                if (p.has("episode")) o.put("episode", p.optInt("episode", -1));
+                if (p.has("seriesTitle")) o.put("seriesTitle", p.optString("seriesTitle", ""));
                 o.put("page", p.optString("page", ""));
                 o.put("adult", p.optBoolean("adult", false));
                 o.put("ts", System.currentTimeMillis());
@@ -742,6 +749,54 @@ public class DownloadManager {
         return false;
     }
 
+    private static JSONObject sanitizeHeaders(JSONObject raw, String ref) {
+        JSONObject out = new JSONObject();
+        try {
+            if (raw != null) {
+                java.util.Iterator<String> ks = raw.keys();
+                while (ks.hasNext()) {
+                    String k = ks.next();
+                    String val = raw.optString(k, "").trim();
+                    if (val.isEmpty()) continue;
+                    String lk = k.toLowerCase(Locale.US);
+                    if ("referer".equals(lk)) out.put("referer", val);
+                    else if ("origin".equals(lk)) out.put("origin", val);
+                    else if ("cookie".equals(lk)) out.put("cookie", val);
+                    else if ("user-agent".equals(lk) || "useragent".equals(lk)) out.put("userAgent", val);
+                }
+            }
+            if (!out.has("referer") && ref != null && !ref.trim().isEmpty()) {
+                out.put("referer", ref.trim());
+            }
+            if (!out.has("origin") && out.has("referer")) {
+                try {
+                    URL ru = new URL(out.getString("referer"));
+                    int port = ru.getPort();
+                    String orig = ru.getProtocol() + "://" + ru.getHost() + (port > 0 ? (":" + port) : "");
+                    out.put("origin", orig);
+                } catch (Exception ignored) {}
+            }
+        } catch (Exception ignored) {}
+        return out.length() > 0 ? out : null;
+    }
+
+    private HttpURLConnection openWithHeaders(String url, String ref, String range, boolean direct, JSONObject hdrs)
+            throws IOException {
+        String effRef = (ref != null && !ref.isEmpty()) ? ref : (hdrs != null ? hdrs.optString("referer", "") : "");
+        HttpURLConnection c = net.open(url, effRef, range, direct);
+        if (hdrs != null) {
+            String ua = hdrs.optString("userAgent", "");
+            if (!ua.isEmpty()) c.setRequestProperty("User-Agent", ua);
+            String origin = hdrs.optString("origin", "");
+            if (!origin.isEmpty()) c.setRequestProperty("Origin", origin);
+            String cookie = hdrs.optString("cookie", "");
+            if (!cookie.isEmpty()) c.setRequestProperty("Cookie", cookie);
+            String hRef = hdrs.optString("referer", "");
+            if (!hRef.isEmpty() && (effRef == null || effRef.isEmpty())) c.setRequestProperty("Referer", hRef);
+        }
+        return c;
+    }
+
     private boolean maybeReResolve(Item it) {
         Resolver r = this.resolver;
         if (r == null || it == null || it.meta == null || it.reResolvedOnce) return false;
@@ -754,6 +809,8 @@ public class DownloadManager {
                     it.url = nu;
                     String nr = fresh.optString("ref", "");
                     if (!nr.isEmpty()) it.ref = nr;
+                    JSONObject nh = fresh.optJSONObject("headers");
+                    if (nh != null) it.headers = sanitizeHeaders(nh, it.ref);
                     String nk = fresh.optString("kind", "");
                     if (!nk.isEmpty()) it.kind = nk;
                     it.bypassProxy = true;
@@ -813,13 +870,16 @@ public class DownloadManager {
         // Probe headers + first 512 bytes BEFORE classifying/queueing!
         String explicitKind = p.optString("kind", "").toLowerCase(Locale.US);
         String ref = p.optString("ref", "");
-        ProbeResult pr = inspectStream(url, ref, explicitKind);
+        JSONObject reqHeaders = sanitizeHeaders(p.optJSONObject("headers"), ref);
+        if (ref.isEmpty() && reqHeaders != null) ref = reqHeaders.optString("referer", "");
+        ProbeResult pr = inspectStream(url, ref, explicitKind, reqHeaders);
         String resolvedUrl = (pr.url != null && !pr.url.isEmpty()) ? pr.url : url;
         JSONObject meta = p.optJSONObject("meta");
         if ((pr.throttled || pr.status == 429 || pr.status == 403) && meta != null && resolver != null) {
             Item tmp = new Item();
             tmp.url = resolvedUrl;
             tmp.ref = ref;
+            tmp.headers = reqHeaders;
             tmp.kind = explicitKind;
             tmp.quality = p.optString("quality", "Auto");
             tmp.season = p.optInt("season", -1);
@@ -828,7 +888,8 @@ public class DownloadManager {
             if (maybeReResolve(tmp)) {
                 resolvedUrl = tmp.url;
                 ref = tmp.ref;
-                pr = inspectStream(resolvedUrl, ref, tmp.kind);
+                if (tmp.headers != null) reqHeaders = tmp.headers;
+                pr = inspectStream(resolvedUrl, ref, tmp.kind, reqHeaders);
                 if (pr.url != null && !pr.url.isEmpty()) resolvedUrl = pr.url;
             }
         }
@@ -849,6 +910,7 @@ public class DownloadManager {
             it.ranges = pr.ranges;
             it.total = safeTotal;
             it.ref = ref;
+            it.headers = reqHeaders;
             it.page = p.optString("page", "");
             it.poster = p.optString("poster", "");
             it.quality = p.optString("quality", "Auto");
@@ -882,13 +944,15 @@ public class DownloadManager {
             String url = p == null ? "" : p.optString("url", "").trim();
             String ref = p == null ? "" : p.optString("ref", "").trim();
             String hint = p == null ? "" : p.optString("kind", "").trim();
+            JSONObject hdrs = sanitizeHeaders(p == null ? null : p.optJSONObject("headers"), ref);
+            if (ref.isEmpty() && hdrs != null) ref = hdrs.optString("referer", "");
             if (!url.startsWith("http://") && !url.startsWith("https://")) {
                 out.put("ok", false);
                 out.put("error", "A http(s) stream URL is required");
                 out.put("variants", new JSONArray());
                 return out;
             }
-            ProbeResult pr = inspectStream(url, ref, hint);
+            ProbeResult pr = inspectStream(url, ref, hint, hdrs);
             JSONArray variants = new JSONArray();
             int duration = 0;
             String useUrl = (pr.url != null && !pr.url.isEmpty()) ? pr.url : url;
@@ -896,6 +960,7 @@ public class DownloadManager {
                 Item dummy = new Item();
                 dummy.url = useUrl;
                 dummy.ref = ref;
+                dummy.headers = hdrs;
                 try {
                     String body = trimBom(fetchText(dummy, useUrl, true));
                     if (body.contains("#EXT-X-STREAM-INF")) {
@@ -1086,7 +1151,7 @@ public class DownloadManager {
                 downloadHls(it, myGen);
             } else {
                 if (it.total <= 0) {
-                    ProbeResult pr = inspectStream(it.url, it.ref, it.kind);
+                    ProbeResult pr = inspectStream(it.url, it.ref, it.kind, it.headers);
                     if ("hls".equals(pr.kind)) {
                         it.kind = "hls";
                         downloadHls(it, myGen);
@@ -1170,7 +1235,7 @@ public class DownloadManager {
         return (it != null && it.bypassProxy) || (ht != null && ht.bypassProxy);
     }
 
-    private ProbeResult inspectStream(String url, String ref, String hint) {
+    private ProbeResult inspectStream(String url, String ref, String hint, JSONObject hdrs) {
         ProbeResult res = new ProbeResult();
         res.url = url;
         boolean skipProxy = preferDirect(url, null);
@@ -1179,7 +1244,7 @@ public class DownloadManager {
             for (int retry = 0; retry < 2; retry++) {
                 HttpURLConnection c = null;
                 try {
-                    c = net.open(url, ref, "bytes=0-511", direct);
+                    c = openWithHeaders(url, ref, "bytes=0-511", direct, hdrs);
                     c.setRequestProperty("Accept", "*/*");
                     int code = c.getResponseCode();
                     res.status = code;
@@ -1261,7 +1326,7 @@ public class DownloadManager {
                 if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
                 boolean direct = preferDirect(it.url, it) || (attempt % 2 == 0);
                 waitHostCooldown(it.url, it, gen);
-                HttpURLConnection c = net.open(it.url, it.ref, null, direct);
+                HttpURLConnection c = openWithHeaders(it.url, it.ref, null, direct, it.headers);
                 it.conns.add(c);
                 try {
                     int code = c.getResponseCode();
@@ -1319,7 +1384,7 @@ public class DownloadManager {
         dir.mkdirs();
         final File out = new File(dir, "media" + extFor(it));
         if (it.total <= 0) {
-            ProbeResult pr = inspectStream(it.url, it.ref, it.kind);
+            ProbeResult pr = inspectStream(it.url, it.ref, it.kind, it.headers);
             it.total = pr.total;
             it.ranges = pr.ranges;
         }
@@ -1498,7 +1563,7 @@ public class DownloadManager {
         long start = (long) index * chunkSize;
         long end = Math.min(it.total - 1, start + chunkSize - 1);
         int want = (int) (end - start + 1);
-        HttpURLConnection c = net.open(it.url, it.ref, "bytes=" + start + "-" + end, direct);
+        HttpURLConnection c = openWithHeaders(it.url, it.ref, "bytes=" + start + "-" + end, direct, it.headers);
         it.conns.add(c);
         raceMap.put(wid, c);
         try {
@@ -1956,7 +2021,7 @@ public class DownloadManager {
 
     private byte[] fetchSegmentBytes(Item it, String url, boolean direct, int max,
                                      int wid, Map<Integer, HttpURLConnection> raceMap) throws IOException {
-        HttpURLConnection c = net.open(url, it.ref, null, direct);
+        HttpURLConnection c = openWithHeaders(url, it.ref, null, direct, it.headers);
         it.conns.add(c);
         if (raceMap != null && wid >= 0) raceMap.put(wid, c);
         try {

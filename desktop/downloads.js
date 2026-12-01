@@ -292,19 +292,56 @@ function dispatcherFor(lane, targetUrl) {
   return fetch;
 }
 
+function normalizeHeaderBag(refOrBag, maybeBag) {
+  const out = {};
+  const addBag = (bag) => {
+    if (!bag || typeof bag !== 'object') return;
+    for (const k of Object.keys(bag)) {
+      const lk = String(k || '').toLowerCase();
+      const val = Array.isArray(bag[k]) ? bag[k][0] : bag[k];
+      if (val == null || val === '') continue;
+      if (lk === 'referer') out.Referer = String(val);
+      else if (lk === 'origin') out.Origin = String(val);
+      else if (lk === 'cookie') out.Cookie = String(val);
+      else if (lk === 'user-agent' || lk === 'useragent') out['User-Agent'] = String(val);
+      else if (lk === 'range' || lk === 'accept' || lk === 'accept-language') out[k] = String(val);
+    }
+  };
+  if (typeof refOrBag === 'string' && refOrBag.trim()) out.Referer = refOrBag.trim();
+  else if (refOrBag && typeof refOrBag === 'object') addBag(refOrBag);
+  if (maybeBag && typeof maybeBag === 'object') addBag(maybeBag);
+  if (out.Referer && !out.Origin) {
+    try { out.Origin = new URL(out.Referer).origin; } catch (e) {}
+  }
+  return out;
+}
+
 async function req(url, opts, lane) {
+  const o = opts || {};
+  const norm = normalizeHeaderBag(o.referer || '', o.headers || o.extraHeaders);
+  const initHeaders = Object.assign({
+    'User-Agent': norm['User-Agent'] || UA,
+    'Accept': '*/*',
+    'Accept-Language': 'en-US,en;q=0.9',
+    'Accept-Encoding': 'identity'
+  }, o.headers || {}, norm);
+  if (lane && lane.kind === 'chromium' && typeof global.__superboxChromiumFetch === 'function') {
+    const out = await global.__superboxChromiumFetch(url, {
+      method: o.method || 'GET',
+      headers: initHeaders,
+      range: initHeaders.Range || initHeaders.range || '',
+      signal: o.signal,
+      timeoutMs: o.timeoutMs || 18000
+    });
+    const res = out.res;
+    try { Object.defineProperty(res, 'sbFinalUrl', { value: out.finalUrl || url, configurable: true }); } catch (e) {}
+    return res;
+  }
   const f = dispatcherFor(lane, url);
-  const init = Object.assign({
-    headers: {
-      'User-Agent': UA,
-      'Accept': '*/*',
-      'Accept-Language': 'en-US,en;q=0.9',
-      'Accept-Encoding': 'identity'
-    },
+  const init = Object.assign({}, o, {
+    headers: initHeaders,
     redirect: 'follow'
-  }, opts || {});
-  init.headers = Object.assign({}, init.headers, (opts && opts.headers) || {});
-  if (opts && opts.referer) init.headers.Referer = opts.referer;
+  });
   return f(url, init);
 }
 
@@ -328,22 +365,27 @@ async function readPrefix(res, limit) {
   return Buffer.concat(chunks).subarray(0, limit);
 }
 
-async function inspectStream(url, ref, knownType) {
-  const lanesTry = buildWorkerLanes(url, false);
+async function inspectStream(url, ref, knownType, extraHeaders) {
+  const lanesTry = buildWorkerLanes(url, false).slice();
+  if (typeof global.__superboxChromiumFetch === 'function') {
+    lanesTry.push({ kind: 'chromium', label: 'Chromium' });
+  }
   let total = 0, type = String(knownType || ''), ranges = false, finalUrl = url, headText = '', status = 0;
   let retryAfterMs = 0, throttled = false;
+  const reqHeaders = normalizeHeaderBag(ref, extraHeaders);
   for (let i = 0; i < lanesTry.length; i++) {
     const lane = lanesTry[i];
     for (let retry = 0; retry < 2; retry++) {
       try {
+        const hdrs = Object.assign({ Range: 'bytes=0-511' }, reqHeaders);
         const r = await req(url, {
           method: 'GET',
-          headers: { Range: 'bytes=0-511' },
-          referer: ref,
+          headers: hdrs,
+          referer: hdrs.Referer,
           signal: AbortSignal.timeout(15000)
         }, lane);
         status = r.status;
-        finalUrl = r.url || url;
+        finalUrl = r.sbFinalUrl || r.url || url;
         const ct = r.headers.get('content-type') || '';
         const ra = parseRetryAfterMs(r.headers.get('retry-after'));
         if (ra > retryAfterMs) retryAfterMs = ra;
@@ -356,9 +398,9 @@ async function inspectStream(url, ref, knownType) {
             const cur = hostState.get(hk) || {};
             cur.bypassShield = true;
             hostState.set(hk, cur);
-            break; // Immediately move to direct lane
+            break; // Immediately move to direct/Chromium lane
           }
-          if (retry === 0 && r.status !== 403) {
+          if (retry === 0 && r.status !== 403 && lane.kind !== 'chromium') {
             await sleep(throttleBackoffMs(0, ra || 1500));
             continue;
           }
@@ -417,21 +459,26 @@ async function inspectStream(url, ref, knownType) {
 async function probeStreamForPicker(opts) {
   const o = opts || {};
   const url = String(o.url || '').trim();
-  const ref = String(o.ref || '').trim();
+  const extraHeaders = normalizeHeaderBag(o.ref || '', o.headers || o.extraHeaders);
+  const ref = extraHeaders.Referer || '';
   if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'A http(s) stream URL is required', variants: [] };
-  const pr = await inspectStream(url, ref, o.kind || '');
+  const pr = await inspectStream(url, ref, o.kind || '', extraHeaders);
   const variants = [];
   let duration = 0;
   if (pr.kind === 'hls') {
-    const laneList = buildWorkerLanes(pr.url || url, false);
+    const laneList = buildWorkerLanes(pr.url || url, false).slice();
+    if (typeof global.__superboxChromiumFetch === 'function') {
+      laneList.push({ kind: 'chromium', label: 'Chromium' });
+    }
     for (let li = 0; li < laneList.length; li++) {
       try {
-        const r = await req(pr.url || url, { referer: ref || undefined, signal: AbortSignal.timeout(15000) }, laneList[li]);
+        const r = await req(pr.url || url, { referer: ref || undefined, headers: extraHeaders, signal: AbortSignal.timeout(15000) }, laneList[li]);
         if (!r.ok) continue;
         const body = (await r.text()).replace(/^\uFEFF/, '');
         if (!/#EXTM3U/i.test(body)) continue;
+        const resolvedUrl = r.sbFinalUrl || r.url || pr.url || url;
         if (/#EXT-X-STREAM-INF/i.test(body)) {
-          const master = parseMasterVariants(body, pr.url || url);
+          const master = parseMasterVariants(body, resolvedUrl);
           const audioNames = master.audios.map((a) => a.name).filter(Boolean);
           for (const v of master.variants) {
             variants.push({
@@ -449,17 +496,17 @@ async function probeStreamForPicker(opts) {
           // Sample duration from first variant so size estimates are real
           if (master.variants.length) {
             try {
-              const vr = await req(master.variants[0].url, { referer: ref || undefined, signal: AbortSignal.timeout(10000) }, laneList[li]);
+              const vr = await req(master.variants[0].url, { referer: ref || undefined, headers: extraHeaders, signal: AbortSignal.timeout(10000) }, laneList[li]);
               if (vr.ok) {
                 const vBody = (await vr.text()).replace(/^\uFEFF/, '');
-                duration = parseMediaPlaylist(vBody, master.variants[0].url).duration || 0;
+                duration = parseMediaPlaylist(vBody, vr.sbFinalUrl || master.variants[0].url).duration || 0;
               }
             } catch (e) {}
           }
         } else {
-          duration = parseMediaPlaylist(body, pr.url || url).duration || 0;
+          duration = parseMediaPlaylist(body, resolvedUrl).duration || 0;
           variants.push({
-            url: pr.url || url,
+            url: resolvedUrl,
             label: 'Auto',
             height: 0,
             bandwidth: 0,
@@ -502,8 +549,35 @@ async function probeStreamForPicker(opts) {
     total: pr.total || 0,
     totalHuman: pr.total > 0 ? humanBytes(pr.total) : '',
     duration,
+    headers: extraHeaders,
     variants
   };
+}
+
+let activeMediaContext = null;
+function setActiveMedia(ctx) {
+  if (!ctx || typeof ctx !== 'object' || !ctx.title) {
+    activeMediaContext = null;
+    return null;
+  }
+  activeMediaContext = {
+    title: safeName(ctx.title),
+    seriesTitle: ctx.seriesTitle ? safeName(ctx.seriesTitle) : '',
+    mediaType: String(ctx.mediaType || ''),
+    season: ctx.season !== undefined && ctx.season !== null && ctx.season !== '' ? Number(ctx.season) : undefined,
+    episode: ctx.episode !== undefined && ctx.episode !== null && ctx.episode !== '' ? Number(ctx.episode) : undefined,
+    poster: String(ctx.poster || '').slice(0, 500),
+    providerId: String(ctx.providerId || '').slice(0, 80),
+    adult: !!ctx.adult,
+    ts: now()
+  };
+  return activeMediaContext;
+}
+function getActiveMedia() {
+  if (activeMediaContext && (now() - activeMediaContext.ts) > 6 * 3600 * 1000) {
+    activeMediaContext = null;
+  }
+  return activeMediaContext;
 }
 
 function sniff(url, opts) {
@@ -519,11 +593,23 @@ function sniff(url, opts) {
   if (kind === 'file' && !o.force) return null;
   if (kind === 'mp4' && !o.force && size > 0 && size < MIN_SNIFF_BYTES) return null;
 
+  const ctx = getActiveMedia();
+  const effTitle = (o.title && String(o.title).trim()) ? safeName(o.title) : (ctx && ctx.title ? ctx.title : '');
+  const effPoster = o.poster || (ctx && ctx.poster) || '';
+  const effSeriesTitle = o.seriesTitle || (ctx && ctx.seriesTitle) || '';
+  const effSeason = o.season !== undefined ? Number(o.season) : (ctx ? ctx.season : undefined);
+  const effEpisode = o.episode !== undefined ? Number(o.episode) : (ctx ? ctx.episode : undefined);
+  const effHeaders = (o.headers && typeof o.headers === 'object') ? o.headers : undefined;
+
   const key = canonicalUrl(raw);
   const found = state.sniff.find((x) => canonicalUrl(x.url) === key || x.url === key);
   if (found) {
-    if (o.title && String(o.title).trim()) found.title = safeName(o.title);
-    if (o.poster) found.poster = String(o.poster).slice(0, 500);
+    if (effTitle) found.title = effTitle;
+    if (effPoster) found.poster = String(effPoster).slice(0, 500);
+    if (effSeriesTitle) found.seriesTitle = safeName(effSeriesTitle);
+    if (effSeason !== undefined) found.season = effSeason;
+    if (effEpisode !== undefined) found.episode = effEpisode;
+    if (effHeaders) found.headers = Object.assign({}, found.headers || {}, effHeaders);
     if (o.quality) found.quality = String(o.quality).slice(0, 32);
     if (Array.isArray(o.qualities) && o.qualities.length) found.qualities = o.qualities.slice(0, 8);
     if (size > 0) { found.size = size; found.sizeHuman = humanBytes(size); }
@@ -535,16 +621,20 @@ function sniff(url, opts) {
     id: uid(),
     url: key,
     kind,
-    title: safeName(o.title || 'Detected stream'),
-    poster: String(o.poster || '').slice(0, 500),
+    title: effTitle || 'Detected stream',
+    seriesTitle: effSeriesTitle ? safeName(effSeriesTitle) : undefined,
+    season: effSeason,
+    episode: effEpisode,
+    poster: String(effPoster).slice(0, 500),
     quality: String(o.quality || 'Auto').slice(0, 32),
     qualities: Array.isArray(o.qualities) ? o.qualities.slice(0, 8) : [],
     page: String(o.page || '').slice(0, 500),
-    ref: String(o.ref || '').slice(0, 500),
+    ref: String(o.ref || (effHeaders && effHeaders.referer) || '').slice(0, 500),
+    headers: effHeaders,
     type,
     size,
     sizeHuman: size > 0 ? humanBytes(size) : '',
-    adult: !!o.adult,
+    adult: !!(o.adult || (ctx && ctx.adult)),
     ts: now(),
     lastSeen: now()
   };
@@ -772,6 +862,9 @@ async function maybeReResolve(it) {
     if (fresh && fresh.url && /^https?:\/\//i.test(fresh.url)) {
       it.url = fresh.url;
       if (fresh.ref) it.ref = fresh.ref;
+      if (fresh.headers && typeof fresh.headers === 'object') {
+        it.headers = normalizeHeaderBag(fresh.ref || it.ref || '', fresh.headers);
+      }
       if (fresh.kind) it.kind = fresh.kind;
       it._bypassShield = true;
       return true;
@@ -1598,14 +1691,16 @@ async function start(opts) {
   probeInternetInterfaces(false).catch(() => {});
 
   const explicitKind = String((opts && opts.kind) || '').toLowerCase();
-  let inspected = await inspectStream(url, (opts && opts.ref) || '', explicitKind === 'mp4' ? 'video/mp4' : (explicitKind === 'hls' ? 'application/vnd.apple.mpegurl' : ''));
+  const normHeaders = normalizeHeaderBag((opts && opts.ref) || '', opts && opts.headers);
+  let inspected = await inspectStream(url, normHeaders.Referer || '', explicitKind === 'mp4' ? 'video/mp4' : (explicitKind === 'hls' ? 'application/vnd.apple.mpegurl' : ''), normHeaders);
   let targetUrl = inspected.url || url;
   if ((inspected.throttled || inspected.status === 429 || inspected.status === 403) && opts && opts.meta && externalResolver) {
-    const tmp = { url: targetUrl, ref: (opts && opts.ref) || '', meta: opts.meta, kind: explicitKind };
+    const tmp = { url: targetUrl, ref: normHeaders.Referer || '', headers: normHeaders, meta: opts.meta, kind: explicitKind };
     const refreshed = await maybeReResolve(tmp);
     if (refreshed) {
       targetUrl = tmp.url;
-      inspected = await inspectStream(targetUrl, tmp.ref || (opts && opts.ref) || '', explicitKind);
+      const mergedHdr = normalizeHeaderBag(tmp.ref || normHeaders.Referer || '', tmp.headers || normHeaders);
+      inspected = await inspectStream(targetUrl, mergedHdr.Referer || '', explicitKind, mergedHdr);
       targetUrl = inspected.url || targetUrl;
     }
   }
@@ -1639,7 +1734,8 @@ async function start(opts) {
     adult: !!(opts && opts.adult),
     maxConnections: opts && opts.maxConnections ? clamp(Number(opts.maxConnections), 1, 12) : undefined,
     page: String((opts && opts.page) || ''),
-    ref: String((opts && opts.ref) || ''),
+    ref: String(normHeaders.Referer || (opts && opts.ref) || ''),
+    headers: Object.keys(normHeaders).length ? normHeaders : undefined,
     activeWorkers: 0,
     maxWorkers: 0,
     createdAt: now(),
@@ -1872,7 +1968,8 @@ hydrate();
 
 module.exports = {
   start, pause, resume, pauseAll, resumeAll, cancel, remove, list, get, publicItem,
-  sniff, sniffList, sniffClear, inspectStream, probeStreamForPicker, isSegmentUrl,
+  sniff, sniffList, sniffClear, setActiveMedia, getActiveMedia, normalizeHeaderBag,
+  inspectStream, probeStreamForPicker, isSegmentUrl,
   isVirtualOrLanName, isDisallowedIp,
   getConfig, setConfig, probeInternetInterfaces, setStreamResolver,
   serve, events, bus, ROOT, humanBytes, guessKind

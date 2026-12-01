@@ -661,7 +661,7 @@
     for (var i = 0; i < mirrors.length; i++) {
       try {
         var html = await fetchText(mirrors[i] + path, 14000);
-        var items = parseAnchorCards(html, mirrors[i], { kind: 'anx', slugFilter: /\/v1\//i });
+        var items = parseAnchorCards(html, mirrors[i], { kind: 'anx', slugFilter: /\/(?:v1|watch)\//i });
         if (items.length) { anHost = mirrors[i]; return items; }
       } catch (e) {}
     }

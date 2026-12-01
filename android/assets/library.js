@@ -233,7 +233,7 @@
     return list.map(function (m) {
       var title = m.title || {};
       return {
-        kind: 'tmdb', tmdb: m.id, mt: 'tv', anilist: true,
+        kind: 'tmdb', tmdb: 0, alId: m.id, mt: 'tv', anilist: true,
         t: clean(title.english || title.romaji || ''),
         poster: (m.coverImage && m.coverImage.large) || '',
         year: (m.startDate && m.startDate.year) || '',
@@ -1032,6 +1032,22 @@
   async function loadTmdbDetail(it) {
     var mt = it.mt === 'tv' ? 'tv' : 'movie';
     try {
+      if ((it.anilist || !it.tmdb) && it.t) {
+        var sq = await getJson('/tmdb/3/search/multi?query=' + enc(clean(it.t)));
+        var pool = (sq && Array.isArray(sq.results)) ? sq.results.filter(function (x) {
+          return x && x.id && (x.media_type === 'tv' || x.media_type === 'movie');
+        }) : [];
+        var hit = (it.mt === 'tv' && pool.find(function (x) { return x.media_type === 'tv'; })) || pool[0];
+        if (hit && hit.id) {
+          it.tmdb = hit.id;
+          it.mt = hit.media_type === 'tv' ? 'tv' : 'movie';
+          mt = it.mt;
+        }
+      }
+      if (!it.tmdb) {
+        renderCustomDetail(it, null);
+        return;
+      }
       var j = await getJson('/tmdb/3/' + mt + '/' + enc(it.tmdb) + '?append_to_response=external_ids');
       if (st.current !== it) return;
       if (!j || (!j.id && j.fallback)) {
@@ -1236,10 +1252,61 @@
     });
   }
 
-  function playTmdb(it) {
+  async function playTmdb(it) {
     var list = providersFor(it);
     if (!list.length) { App.toast('No provider is configured for this title'); return; }
-    App.openLadder(ladderFor(it, 0), tmdbTitle(it));
+    var ladders = ladderFor(it, 0);
+    var titleFull = tmdbTitle(it);
+    var seN = Number(st.season || 1) || 1;
+    var epN = Number(st.ep || 1) || 1;
+    var excluded = [], excludedUrls = [];
+    var tryResolve = async function (skipCache) {
+      try {
+        var r = await fetch('/api/dl/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            item: { tmdb: it.tmdb || 0, al: it.alId || 0, mt: it.mt === 'tv' ? 'tv' : 'movie', t: it.t || '', img: it.poster || '' },
+            season: seN,
+            episode: epN,
+            title: titleFull,
+            poster: it.poster || '',
+            skipCache: !!skipCache,
+            excludeProviders: excluded.slice(),
+            excludeUrls: excludedUrls.slice(),
+            allowHiddenEmbed: true
+          })
+        });
+        var res = r.ok ? await r.json() : null;
+        if (res && res.ok && res.url) {
+          var rawUrl = res.masterUrl || res.url;
+          var isHls = res.kind === 'hls' || /\.m3u8(?:[?#]|$)/i.test(rawUrl);
+          App.playDirect(rawUrl, titleFull, {
+            format: isHls ? 'hls' : 'mp4',
+            hls: isHls,
+            ref: res.ref || '',
+            hid: res.hid || '',
+            poster: it.poster || '',
+            onFail: function () {
+              if (rawUrl && excludedUrls.indexOf(rawUrl) < 0) excludedUrls.push(rawUrl);
+              var pn = res.providerName || res.source || '';
+              if (pn && excluded.indexOf(pn) < 0) excluded.push(pn);
+              if (excludedUrls.length < 4) {
+                App.toast('Switching to backup source…');
+                tryResolve(true);
+              } else {
+                App.openLadder(ladders, titleFull);
+              }
+            }
+          });
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    };
+    App.toast('Finding fastest stream…');
+    var ok = await tryResolve(false);
+    if (!ok) App.openLadder(ladders, titleFull);
   }
 
   /* The overlay rotates to the next provider when one answers with a dead
@@ -1517,46 +1584,26 @@
 
   async function resolveCustomEpisodeDl(it, partUrl, epTitle, extraOpts) {
     extraOpts = extraOpts || {};
-    var optsDl = { skipPicker: !!extraOpts.skipPicker, silent: !!extraOpts.silent };
     var target = partUrl || it.page || it.url || '';
-    if (!target) { if (!extraOpts.silent) App.toast('Tap Play once to capture stream into Downloads.'); return; }
-    if (extraOpts.direct || /\.(?:mp4|m3u8|webm|mkv)(?:[?#]|$)/i.test(target)) {
-      window.SB_DL.start({
-        url: target, title: epTitle, poster: it.poster || '', ref: it.page || it.url || '',
-        quality: extraOpts.pickHeight ? (extraOpts.pickHeight + 'p') : 'Auto',
-        season: extraOpts.season, episode: extraOpts.episode, seriesTitle: extraOpts.seriesTitle,
-        meta: { page: target, title: epTitle },
+    var directStream = extraOpts.direct || /\.(?:mp4|m3u8|webm|mkv)(?:[?#]|$)/i.test(target) ? target : '';
+    if (window.SB_DL && window.SB_DL.resolveAndDownload) {
+      return window.SB_DL.resolveAndDownload({
+        item: it,
+        season: extraOpts.season,
+        episode: extraOpts.episode,
+        seriesTitle: extraOpts.seriesTitle || clean(it.t || ''),
+        title: epTitle,
+        poster: it.poster || '',
+        pageUrl: target,
+        streamUrl: directStream,
+        preferredQuality: extraOpts.pickHeight ? (extraOpts.pickHeight + 'p') : '',
+        skipPicker: !!extraOpts.skipPicker,
+        silent: !!extraOpts.silent,
         adult: /^(jav|ep|ai|htv)$/.test(it.kind || '')
-      }, optsDl);
-      return;
+      });
     }
-    try {
-      if (!extraOpts.silent) App.toast('Searching downloadable stream for ' + epTitle + '…');
-      var r = await fetch('/api/extract?url=' + encodeURIComponent(target) + '&title=' + encodeURIComponent(epTitle));
-      var j = await r.json();
-      if (j && j.ok && j.url && window.SB_DL && window.SB_DL.start) {
-        window.SB_DL.start({
-          url: j.url, title: epTitle, poster: it.poster || '', ref: target,
-          quality: extraOpts.pickHeight ? (extraOpts.pickHeight + 'p') : 'Auto',
-          season: extraOpts.season, episode: extraOpts.episode, seriesTitle: extraOpts.seriesTitle,
-          meta: { page: target, title: epTitle },
-          adult: /^(jav|ep|ai|htv)$/.test(it.kind || '')
-        }, optsDl);
-      } else if (!extraOpts.silent) {
-        App.toast('Tap Play once to capture stream into Downloads.');
-      }
-    } catch (e) {
-      if (!extraOpts.silent) App.toast('Tap Play once to capture stream into Downloads.');
-    }
-  }
-
-  async function lookupMbByTitle(title) {
-    try {
-      var r = await fetch('/api/search?keyword=' + encodeURIComponent(clean(title)) + '&page=1&perPage=6');
-      var j = await r.json();
-      var hits = (j && j.data && j.data.items) || (j && j.items) || [];
-      return hits[0] || null;
-    } catch (e) { return null; }
+    if (!extraOpts.silent) App.toast('No downloadable source found.');
+    return false;
   }
 
   function openLibBatchPicker(it, dlTitle) {
@@ -1566,13 +1613,10 @@
       var mt = it.mt === 'tv' ? 'tv' : 'movie';
       var baseTitle = clean(d.title || d.name || it.t || dlTitle);
       if (mt !== 'tv') {
-        App.toast('Searching downloadable stream for ' + baseTitle + '…');
-        lookupMbByTitle(baseTitle).then(function (sub) {
-          if (sub && sub.subjectId && window.SB_DL.dlSubjectStream) {
-            window.SB_DL.dlSubjectStream(sub, it, 0, 0);
-          } else {
-            App.toast('No direct stream available — open player to capture stream.');
-          }
+        window.SB_DL.resolveAndDownload({
+          item: Object.assign({}, it, { t: baseTitle, mt: mt }),
+          title: baseTitle,
+          poster: it.poster || ''
         });
         return;
       }
@@ -1593,16 +1637,18 @@
           });
         },
         onQueueEpisodes: async function (selectedList, chosenHeight) {
-          App.toast('Resolving ' + baseTitle + '…');
-          var sub = await lookupMbByTitle(baseTitle);
-          if (!sub || !sub.subjectId || !window.SB_DL.dlSubjectStream) {
-            App.toast('No downloadable source found for ' + baseTitle);
-            return;
-          }
           var jobs = selectedList.map(function (ep) {
             return function (qh) {
-              return window.SB_DL.dlSubjectStream(sub, it, ep.season, ep.episode, {
-                skipPicker: true, silent: true, pickHeight: qh
+              return window.SB_DL.resolveAndDownload({
+                item: Object.assign({}, it, { t: baseTitle, mt: 'tv' }),
+                season: ep.season,
+                episode: ep.episode,
+                seriesTitle: baseTitle,
+                title: baseTitle + ' · S' + ep.season + 'E' + ep.episode,
+                poster: it.poster || '',
+                preferredQuality: qh ? (qh + 'p') : '',
+                skipPicker: true,
+                silent: true
               });
             };
           });
@@ -1664,14 +1710,16 @@
       var epN = Number(epDlBtn.getAttribute('data-wad-epdl')) || 1;
       var seN = st.season || 1;
       var titleBase = clean((st.tmdb && (st.tmdb.name || st.tmdb.title)) || it.t || 'Series');
-      App.toast('Fetching stream for ' + titleBase + ' · S' + seN + 'E' + epN + '…');
-      lookupMbByTitle(titleBase).then(function (sub) {
-        if (sub && sub.subjectId && window.SB_DL && window.SB_DL.dlSubjectStream) {
-          window.SB_DL.dlSubjectStream(sub, it, seN, epN);
-        } else {
-          App.toast('No downloadable stream available right now.');
-        }
-      });
+      if (window.SB_DL && window.SB_DL.resolveAndDownload) {
+        window.SB_DL.resolveAndDownload({
+          item: Object.assign({}, it, { t: titleBase, mt: 'tv' }),
+          season: seN,
+          episode: epN,
+          seriesTitle: titleBase,
+          title: titleBase + ' · S' + seN + 'E' + epN,
+          poster: it.poster || ''
+        });
+      }
       return;
     }
     var partDlBtn = e.target.closest('[data-wad-partdl]');

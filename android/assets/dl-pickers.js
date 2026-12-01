@@ -288,12 +288,12 @@
     return exact || lower || list[0];
   }
 
-  async function defaultProbe(baseUrl, url, ref, kind) {
+  async function defaultProbe(baseUrl, url, ref, kind, headers) {
     var prefix = baseUrl ? String(baseUrl).replace(/\/+$/, '') : '';
     var r = await fetch(prefix + '/api/dl/probe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: url, ref: ref || '', kind: kind || '' })
+      body: JSON.stringify({ url: url, ref: ref || '', kind: kind || '', headers: headers || undefined })
     });
     if (!r || !r.ok) return null;
     return await r.json();
@@ -307,7 +307,7 @@
         var pUrl = opts.url || variants[0].url;
         var pRef = opts.ref || (variants[0] && variants[0].ref) || '';
         var pKind = opts.kind || (variants[0] && variants[0].kind) || '';
-        var probeRes = opts.probe ? await opts.probe(pUrl, pRef, pKind) : await defaultProbe(opts.apiBase, pUrl, pRef, pKind);
+        var probeRes = opts.probe ? await opts.probe(pUrl, pRef, pKind, opts.headers) : await defaultProbe(opts.apiBase, pUrl, pRef, pKind, opts.headers);
         if (probeRes && Array.isArray(probeRes.variants) && probeRes.variants.length) {
           variants = normalizeVariants(probeRes.variants.map(function (pv) {
             return Object.assign({}, pv, { ref: pRef, audio: opts.audio || '' });

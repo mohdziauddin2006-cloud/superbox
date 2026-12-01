@@ -28,15 +28,20 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
@@ -84,9 +89,17 @@ public class LocalServer {
     private static final long HLS_CACHE_MS = 20L * 1000L;
     private static final long TMDB_CACHE_MS = 12L * 60L * 60L * 1000L;
 
+    public interface EmbedExtractor {
+        JSONObject extract(String url, String referer, int timeoutMs);
+    }
+
     private final Context context;
     private final VpnManager vpn;
     private final DownloadManager downloads;
+    private volatile EmbedExtractor embedExtractor = null;
+    private final LinkedHashMap<String, CacheEntry> sessionStreamCache = new LinkedHashMap<>(64, 0.75f, true);
+    private volatile JSONObject activeMediaContext = null;
+    private static final long SESSION_STREAM_TTL = 20L * 60L * 1000L;
     private final ExecutorService clients = Executors.newCachedThreadPool();
     /* Access-ordered maps are LRU: the oldest entry is evicted first and the
        byte budget below keeps page/image bodies from growing without bound.
@@ -133,6 +146,10 @@ public class LocalServer {
                 return resolveFreshStream(it);
             }
         });
+    }
+
+    public void setEmbedExtractor(EmbedExtractor extractor) {
+        this.embedExtractor = extractor;
     }
 
     /** Session token injected into index.html; every privileged route needs it. */
@@ -359,23 +376,29 @@ public class LocalServer {
                 }
             }
             if ("/stream".equals(path) || "/raw".equals(path)) {
-                handleStream(out, headers, qs.get("url"), qs.get("ref"));
+                JSONObject ph = resolveProxyHeaders(qs);
+                ACTIVE_PROXY_HDR.set(ph);
+                try {
+                    handleStream(out, headers, qs.get("url"), firstNonEmpty(qs.get("ref"), ph != null ? ph.optString("referer", "") : ""));
+                } finally {
+                    ACTIVE_PROXY_HDR.remove();
+                }
                 return;
             }
             if ("/hls".equals(path)) {
-                handleHls(out, qs.get("url"), qs.get("ref"));
+                handleHls(out, qs);
                 return;
             }
             if ("/hlsseg".equals(path)) {
-                handleSegment(out, headers, qs.get("url"), qs.get("ref"), null);
+                handleSegment(out, headers, qs, null);
                 return;
             }
             if ("/dash".equals(path)) {
-                handleDash(out, qs.get("url"), qs.get("ref"));
+                handleDash(out, qs);
                 return;
             }
             if ("/dashseg".equals(path)) {
-                handleSegment(out, headers, qs.get("url"), qs.get("ref"), "video/mp4");
+                handleSegment(out, headers, qs, "video/mp4");
                 return;
             }
             if (path.startsWith("/api/")) {
@@ -569,6 +592,28 @@ public class LocalServer {
             }
             if ("/api/dl/probe".equals(path)) {
                 sendJson(out, 200, downloads.probeForPicker(p).toString());
+                return;
+            }
+            if ("/api/dl/resolve".equals(path)) {
+                JSONObject resolved = resolveDownloadableSource(p);
+                if (resolved == null || !resolved.optBoolean("ok", false) || resolved.optString("url", "").isEmpty()) {
+                    sendJson(out, 200, "{\"ok\":false,\"error\":\"No downloadable source found\"}");
+                } else {
+                    sendJson(out, 200, resolved.toString());
+                }
+                return;
+            }
+            if ("/api/dl/cache-stream".equals(path)) {
+                boolean saved = recordSessionStream(p) != null;
+                if (p.has("title") || p.has("seriesTitle")) setActiveMedia(p);
+                sendJson(out, 200, new JSONObject().put("ok", saved).toString());
+                return;
+            }
+            if ("/api/dl/active-media".equals(path)) {
+                JSONObject cur = setActiveMedia(p.optBoolean("clear", false) ? null : p);
+                JSONObject r = new JSONObject().put("ok", true);
+                if (cur != null) r.put("active", cur);
+                sendJson(out, 200, r.toString());
                 return;
             }
             if ("/api/dl/pause".equals(path)) {
@@ -1086,6 +1131,76 @@ public class LocalServer {
         return false;
     }
 
+    private static final class HttpResult {
+        final byte[] body;
+        final String finalUrl;
+        HttpResult(byte[] body, String finalUrl) {
+            this.body = body;
+            this.finalUrl = finalUrl;
+        }
+    }
+
+    private final Map<String, JSONObject> proxyHdrMap = new ConcurrentHashMap<>();
+    private final AtomicInteger proxyHdrSeq = new AtomicInteger(0);
+    private static final ThreadLocal<JSONObject> ACTIVE_PROXY_HDR = new ThreadLocal<>();
+
+    private static String firstNonEmpty(String a, String b) {
+        return (a != null && !a.trim().isEmpty()) ? a.trim() : (b != null ? b.trim() : "");
+    }
+
+    private String registerProxyHeaders(JSONObject hdrs) {
+        if (hdrs == null || hdrs.length() == 0) return "";
+        try {
+            JSONObject bag = new JSONObject();
+            String r = firstNonEmpty(hdrs.optString("referer", ""), hdrs.optString("Referer", ""));
+            String o = firstNonEmpty(hdrs.optString("origin", ""), hdrs.optString("Origin", ""));
+            String ck = firstNonEmpty(hdrs.optString("cookie", ""), hdrs.optString("Cookie", ""));
+            String ua = firstNonEmpty(hdrs.optString("userAgent", ""),
+                    firstNonEmpty(hdrs.optString("user-agent", ""), hdrs.optString("User-Agent", "")));
+            if (!r.isEmpty()) bag.put("referer", r);
+            if (!o.isEmpty()) bag.put("origin", o);
+            if (!ck.isEmpty()) bag.put("cookie", ck);
+            if (!ua.isEmpty()) bag.put("userAgent", ua);
+            if (bag.length() == 0) return "";
+            long now = System.currentTimeMillis();
+            if (proxyHdrMap.size() > 400) {
+                for (Iterator<Map.Entry<String, JSONObject>> it = proxyHdrMap.entrySet().iterator(); it.hasNext(); ) {
+                    Map.Entry<String, JSONObject> e = it.next();
+                    if (now - e.getValue().optLong("_ts", 0L) > 1800000L) it.remove();
+                }
+            }
+            bag.put("_ts", now);
+            String hid = "ah" + proxyHdrSeq.incrementAndGet() + "_" + Long.toString(now, 36);
+            proxyHdrMap.put(hid, bag);
+            return hid;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private JSONObject resolveProxyHeaders(Map<String, String> qs) {
+        JSONObject out = new JSONObject();
+        try {
+            String hid = qs != null ? qs.get("hid") : null;
+            if (hid != null && !hid.isEmpty()) {
+                JSONObject saved = proxyHdrMap.get(hid);
+                if (saved != null) {
+                    if (!saved.optString("referer", "").isEmpty()) out.put("referer", saved.optString("referer"));
+                    if (!saved.optString("origin", "").isEmpty()) out.put("origin", saved.optString("origin"));
+                    if (!saved.optString("cookie", "").isEmpty()) out.put("cookie", saved.optString("cookie"));
+                    if (!saved.optString("userAgent", "").isEmpty()) out.put("userAgent", saved.optString("userAgent"));
+                }
+            }
+            if (qs != null) {
+                if (qs.get("ref") != null && !qs.get("ref").isEmpty()) out.put("referer", qs.get("ref"));
+                if (qs.get("origin") != null && !qs.get("origin").isEmpty()) out.put("origin", qs.get("origin"));
+                if (qs.get("ck") != null && !qs.get("ck").isEmpty()) out.put("cookie", qs.get("ck"));
+                if (qs.get("ua") != null && !qs.get("ua").isEmpty()) out.put("userAgent", qs.get("ua"));
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
     private byte[] httpGetJsonBytes(String url, String ref, int timeoutMs) {
         return httpGetWithFallback(url, ref, timeoutMs, true);
     }
@@ -1095,6 +1210,11 @@ public class LocalServer {
     }
 
     private byte[] httpGetWithFallback(String url, String ref, int timeoutMs, boolean requireJson) {
+        HttpResult r = httpGetWithFallbackMeta(url, ref, timeoutMs, requireJson);
+        return r != null ? r.body : null;
+    }
+
+    private HttpResult httpGetWithFallbackMeta(String url, String ref, int timeoutMs, boolean requireJson) {
         List<Proxy> chain = buildRouteChain(url);
         for (int ri = 0; ri < chain.size(); ri++) {
             Proxy px = chain.get(ri);
@@ -1109,11 +1229,12 @@ public class LocalServer {
                             : openWithRedirects(url, ref, null, px, connectMs, timeoutMs);
                     if (c == null) continue;
                     int code = c.getResponseCode();
+                    String finalUrl = c.getURL() != null ? c.getURL().toString() : url;
                     InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();
                     if (is == null) continue;
                     byte[] body = readHttpBody(c, is, 12 * 1024 * 1024);
                     if (code >= 200 && code < 300 && body.length > 0) {
-                        if (!requireJson || isValidJson(body)) return body;
+                        if (!requireJson || isValidJson(body)) return new HttpResult(body, finalUrl);
                         Log.w(TAG, "non-json 2xx from " + (px == Proxy.NO_PROXY ? "direct" : "proxy") + " " + url);
                         break;
                     }
@@ -1490,6 +1611,22 @@ public class LocalServer {
             if (hit != null) {
                 sendJson(out, 200, hit.toString());
                 return;
+            }
+            if (url.toLowerCase(Locale.US).contains("animixplay.") && title != null && !title.trim().isEmpty()) {
+                long[] ti = resolveTmdbIdForMeta(new JSONObject(), title, 1, 1);
+                if (ti != null && ti[0] > 0) {
+                    JSONObject tr = new JSONObject();
+                    tr.put("ok", true);
+                    tr.put("type", "tmdb");
+                    tr.put("tmdb", String.valueOf(ti[0]));
+                    tr.put("mt", ti[1] == 1 ? "tv" : "movie");
+                    tr.put("season", 1);
+                    tr.put("episode", 1);
+                    tr.put("title", title);
+                    tr.put("source", "animix-tmdb");
+                    sendJson(out, 200, tr.toString());
+                    return;
+                }
             }
             sendJson(out, 200, res.toString());
         } catch (Exception e) {
@@ -1872,14 +2009,19 @@ public class LocalServer {
 
     // ----------------------------------------------------------------- HLS
 
-    private void handleHls(OutputStream out, String url, String ref) throws IOException {
-        url = normalizeUrl(url);
+    private void handleHls(OutputStream out, Map<String, String> qs) throws IOException {
+        String url = normalizeUrl(qs != null ? qs.get("url") : "");
         if (url == null || url.isEmpty() || !isSafeUrl(url)) {
             send(out, 400, "text/plain", bytes("missing playlist"), null);
             return;
         }
-        String referer = ref == null || ref.isEmpty() ? null : ref;
-        String key = "hls:" + url + "|" + referer;
+        JSONObject ph = resolveProxyHeaders(qs);
+        String referer = firstNonEmpty(ph.optString("referer", ""), qs != null ? qs.get("ref") : "");
+        if (!referer.isEmpty() && !ph.has("referer")) {
+            try { ph.put("referer", referer); } catch (Exception ignored) {}
+        }
+        String hid = firstNonEmpty(qs != null ? qs.get("hid") : "", registerProxyHeaders(ph));
+        String key = "hls:" + url + "|" + hid + "|" + referer;
         CacheEntry hit = apiCacheGet(key, HLS_CACHE_MS);
         if (hit == null) {
             byte[] disk = diskGet(key, HLS_CACHE_MS);
@@ -1889,17 +2031,25 @@ public class LocalServer {
             send(out, 200, hit.type, hit.body, "Cache-Control: private, max-age=10\r\nX-SuperBox-Cache: HIT\r\n");
             return;
         }
-        byte[] body = httpGetBytes(url, referer, 18000);
-        if (body == null) {
+        ACTIVE_PROXY_HDR.set(ph);
+        HttpResult res;
+        try {
+            res = httpGetWithFallbackMeta(url, referer.isEmpty() ? null : referer, 18000, false);
+        } finally {
+            ACTIVE_PROXY_HDR.remove();
+        }
+        if (res == null || res.body == null) {
             send(out, 502, "text/plain", bytes("playlist unavailable"), null);
             return;
         }
-        String text = new String(body, "UTF-8").replace("\uFEFF", "");
+        String baseUrl = (res.finalUrl != null && !res.finalUrl.isEmpty()) ? res.finalUrl : url;
+        String text = new String(res.body, "UTF-8").replace("\uFEFF", "");
         if (!text.trim().startsWith("#EXTM3U")) {
-            send(out, 200, "application/octet-stream", body, "Cache-Control: no-store\r\n");
+            send(out, 200, "application/octet-stream", res.body, "Cache-Control: no-store\r\n");
             return;
         }
         boolean master = text.contains("#EXT-X-STREAM-INF");
+        boolean hasFmp4 = text.contains("#EXT-X-MAP");
         StringBuilder sb = new StringBuilder();
         String[] lines = text.split("\\r?\\n", -1);
         for (String line : lines) {
@@ -1910,13 +2060,13 @@ public class LocalServer {
             }
             if (trimmed.startsWith("#")) {
                 if (trimmed.contains("URI=\"")) {
-                    sb.append(rewriteUriAttributes(line, url, referer)).append('\n');
+                    sb.append(rewriteUriAttributes(line, baseUrl, referer, hid, hasFmp4)).append('\n');
                 } else {
                     sb.append(line).append('\n');
                 }
             } else {
-                String abs = resolve(url, trimmed);
-                String proxied = localHls(master ? "/hls" : "/hlsseg", abs, referer);
+                String abs = resolve(baseUrl, trimmed);
+                String proxied = localHls(master ? "/hls" : "/hlsseg", abs, referer, hid, !master && hasFmp4);
                 sb.append(proxied).append('\n');
             }
         }
@@ -1927,70 +2077,91 @@ public class LocalServer {
     }
 
     private void handleSegment(OutputStream out, Map<String, String> headers,
-                               String url, String ref, String defaultType) throws IOException {
-        url = normalizeUrl(url);
+                               Map<String, String> qs, String defaultType) throws IOException {
+        String url = normalizeUrl(qs != null ? qs.get("url") : "");
         if (url == null || url.isEmpty() || !isSafeUrl(url)) {
             send(out, 400, "text/plain", bytes("missing segment"), null);
             return;
         }
-        String referer = ref == null || ref.isEmpty() ? null : ref;
-        List<Proxy> chain = buildRouteChain(url);
-        for (int ri = 0; ri < chain.size(); ri++) {
-            HttpURLConnection c = null;
-            try {
-                c = openWithRedirects(url, referer, headers.get("range"), chain.get(ri), 9000, 45000);
-                int code = c.getResponseCode();
-                if (code < 200 || code >= 400) continue;
-                long len = parseLong(c.getHeaderField("Content-Length"), -1);
-                String type = c.getContentType();
-                if (type == null || type.contains("octet-stream")) type = defaultType == null ? "application/octet-stream" : defaultType;
-                StringBuilder h = new StringBuilder();
-                String cr = c.getHeaderField("Content-Range");
-                if (cr != null) h.append("Content-Range: ").append(cr).append("\r\n");
-                h.append("Accept-Ranges: bytes\r\nCache-Control: private, max-age=60\r\n");
-                writeHeaders(out, code, type, len, h.toString());
-                InputStream is = c.getInputStream();
-                byte[] buf = new byte[65536];
-                int n;
-                while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
-                out.flush();
-                return;
-            } catch (IOException e) {
-                if (ri + 1 >= chain.size()) throw e;
-            } finally {
-                if (c != null) c.disconnect();
+        JSONObject ph = resolveProxyHeaders(qs);
+        String referer = firstNonEmpty(ph.optString("referer", ""), qs != null ? qs.get("ref") : "");
+        boolean fmp4Hint = "1".equals(qs != null ? qs.get("fmp4") : null);
+        ACTIVE_PROXY_HDR.set(ph);
+        try {
+            List<Proxy> chain = buildRouteChain(url);
+            for (int ri = 0; ri < chain.size(); ri++) {
+                HttpURLConnection c = null;
+                try {
+                    c = openWithRedirects(url, referer.isEmpty() ? null : referer, headers.get("range"), chain.get(ri), 9000, 45000);
+                    int code = c.getResponseCode();
+                    if (code < 200 || code >= 400) continue;
+                    long len = parseLong(c.getHeaderField("Content-Length"), -1);
+                    String type = c.getContentType();
+                    if (type == null || type.contains("octet-stream") || type.startsWith("image/") || type.startsWith("text/")) {
+                        String ul = url.toLowerCase(Locale.US);
+                        if (defaultType != null && !defaultType.isEmpty()) type = defaultType;
+                        else if (fmp4Hint || ul.contains(".m4s") || ul.contains(".mp4") || ul.contains(".m4a")) type = "video/mp4";
+                        else type = "video/mp2t";
+                    }
+                    StringBuilder h = new StringBuilder();
+                    String cr = c.getHeaderField("Content-Range");
+                    if (cr != null) h.append("Content-Range: ").append(cr).append("\r\n");
+                    h.append("Accept-Ranges: bytes\r\nCache-Control: private, max-age=60\r\n");
+                    writeHeaders(out, code, type, len, h.toString());
+                    InputStream is = c.getInputStream();
+                    byte[] buf = new byte[65536];
+                    int n;
+                    while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
+                    out.flush();
+                    return;
+                } catch (IOException e) {
+                    if (ri + 1 >= chain.size()) throw e;
+                } finally {
+                    if (c != null) c.disconnect();
+                }
             }
+            send(out, 502, "text/plain", bytes("segment unavailable"), null);
+        } finally {
+            ACTIVE_PROXY_HDR.remove();
         }
-        send(out, 502, "text/plain", bytes("segment unavailable"), null);
     }
 
-    private String rewriteUriAttributes(String line, String base, String ref) {
+    private String rewriteUriAttributes(String line, String base, String ref, String hid, boolean hasFmp4) {
         Pattern p = Pattern.compile("URI=\"([^\"]+)\"");
         Matcher m = p.matcher(line);
         StringBuffer sb = new StringBuffer();
+        boolean isMap = line.toUpperCase(Locale.US).startsWith("#EXT-X-MAP");
         while (m.find()) {
             String abs = resolve(base, m.group(1));
-            String replacement = "URI=\"" + localHls("/hlsseg", abs, ref) + "\"";
+            boolean isPl = abs.toLowerCase(Locale.US).contains(".m3u8")
+                    || line.toUpperCase(Locale.US).contains("TYPE=AUDIO")
+                    || line.toUpperCase(Locale.US).contains("TYPE=SUBTITLES");
+            String replacement = "URI=\"" + localHls(isPl ? "/hls" : "/hlsseg", abs, ref, hid, isMap || (!isPl && hasFmp4)) + "\"";
             m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
         }
         m.appendTail(sb);
         return sb.toString();
     }
 
-    private String localHls(String path, String url, String ref) {
-        return path + "?url=" + enc(url) + "&ref=" + enc(ref) + "&t=" + enc(token);
+    private String localHls(String path, String url, String ref, String hid, boolean fmp4) {
+        return path + "?url=" + enc(url) +
+                (hid != null && !hid.isEmpty() ? "&hid=" + enc(hid) : "&ref=" + enc(ref)) +
+                (fmp4 ? "&fmp4=1" : "") +
+                "&t=" + enc(token);
     }
 
     // ----------------------------------------------------------------- DASH
 
-    private void handleDash(OutputStream out, String url, String ref) throws IOException {
-        url = normalizeUrl(url);
+    private void handleDash(OutputStream out, Map<String, String> qs) throws IOException {
+        String url = normalizeUrl(qs != null ? qs.get("url") : "");
         if (url == null || url.isEmpty() || !isSafeUrl(url)) {
             send(out, 400, "text/plain", bytes("missing manifest"), null);
             return;
         }
-        String referer = ref == null || ref.isEmpty() ? null : ref;
-        String key = "dash:" + url + "|" + referer;
+        JSONObject ph = resolveProxyHeaders(qs);
+        String referer = firstNonEmpty(ph.optString("referer", ""), qs != null ? qs.get("ref") : "");
+        String hid = firstNonEmpty(qs != null ? qs.get("hid") : "", registerProxyHeaders(ph));
+        String key = "dash:" + url + "|" + hid + "|" + referer;
         CacheEntry hit = apiCacheGet(key, HLS_CACHE_MS);
         if (hit == null) {
             byte[] disk = diskGet(key, HLS_CACHE_MS);
@@ -2000,7 +2171,13 @@ public class LocalServer {
             send(out, 200, hit.type, hit.body, "Cache-Control: private, max-age=10\r\nX-SuperBox-Cache: HIT\r\n");
             return;
         }
-        byte[] body = httpGetBytes(url, referer, 18000);
+        ACTIVE_PROXY_HDR.set(ph);
+        byte[] body;
+        try {
+            body = httpGetBytes(url, referer.isEmpty() ? null : referer, 18000);
+        } finally {
+            ACTIVE_PROXY_HDR.remove();
+        }
         if (body == null) {
             send(out, 502, "text/plain", bytes("manifest unavailable"), null);
             return;
@@ -2207,63 +2384,537 @@ public class LocalServer {
         c.setRequestProperty("Connection", "close");
         if (ref != null && !ref.isEmpty()) c.setRequestProperty("Referer", ref);
         if (range != null) c.setRequestProperty("Range", range);
+        JSONObject extra = ACTIVE_PROXY_HDR.get();
+        if (extra != null) {
+            String exUa = extra.optString("userAgent", "");
+            if (!exUa.isEmpty()) c.setRequestProperty("User-Agent", exUa);
+            String exOrigin = extra.optString("origin", "");
+            if (!exOrigin.isEmpty()) c.setRequestProperty("Origin", exOrigin);
+            String exCookie = extra.optString("cookie", "");
+            if (!exCookie.isEmpty()) c.setRequestProperty("Cookie", exCookie);
+            String exRef = extra.optString("referer", "");
+            if (!exRef.isEmpty() && (ref == null || ref.isEmpty())) c.setRequestProperty("Referer", exRef);
+        }
         return c;
     }
 
-    private JSONObject resolveFreshStream(DownloadManager.Item it) throws Exception {
-        if (it == null || it.meta == null) return null;
-        String sid = it.meta.optString("subjectId", "");
-        String dp = it.meta.optString("detailPath", "");
-        if (!sid.isEmpty()) {
-            if (dp.isEmpty()) dp = resolveDetailPath(sid, it.meta.optString("title", it.title));
-            String se = String.valueOf(it.meta.optInt("se", it.season >= 0 ? it.season : 0));
-            String ep = String.valueOf(it.meta.optInt("ep", it.episode >= 0 ? it.episode : 0));
-            String ref = detailUrl(dp);
-            String pq = buildPairQuery("subjectId", sid, "detailPath", dp, "se", se, "ep", ep);
-            byte[] body = httpGetJsonBytes(API_BASE + "/subject/play?" + pq, ref, 22000);
-            if (body != null && body.length > 0 && isValidJson(body)) {
-                byte[] enriched = enrichPlayPayload(body, null, sid, dp, se, ep);
-                JSONObject root = new JSONObject(new String(enriched, "UTF-8"));
-                JSONObject sb = root.optJSONObject("sb");
-                JSONArray qs = sb != null ? sb.optJSONArray("qualities") : null;
-                if (qs != null && qs.length() > 0) {
-                    int wantH = 0;
-                    try { wantH = Integer.parseInt(it.quality.replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
-                    JSONObject chosen = qs.optJSONObject(0);
-                    if (wantH > 0) {
-                        for (int i = 0; i < qs.length(); i++) {
-                            JSONObject q = qs.optJSONObject(i);
-                            if (q != null && q.optInt("height", 0) == wantH) { chosen = q; break; }
+    private static String normKeyPart(String s) {
+        return s == null ? "" : s.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", " ").trim();
+    }
+
+    private List<String> buildStreamCacheKeys(JSONObject m) {
+        List<String> keys = new ArrayList<>();
+        if (m == null) return keys;
+        JSONObject item = m.optJSONObject("item");
+        if (item == null) item = m;
+        int se = m.has("season") ? m.optInt("season", 0) : item.optInt("season", m.optInt("se", 0));
+        int ep = m.has("episode") ? m.optInt("episode", 0) : item.optInt("episode", m.optInt("ep", 0));
+        long tmdb = m.has("tmdb") ? m.optLong("tmdb", 0) : item.optLong("tmdb", 0);
+        boolean alFlag = item.optBoolean("anilist", false) || m.optLong("al", 0) > 0 || item.optLong("alId", 0) > 0;
+        String mtRaw = m.has("mt") ? m.optString("mt", "") : item.optString("mt", "");
+        String mt = ("tv".equalsIgnoreCase(mtRaw) || se > 0 || ep > 0) ? "tv" : "movie";
+        if (tmdb > 0 && !alFlag) keys.add("tmdb:" + tmdb + ":" + mt + ":" + se + ":" + ep);
+        long alId = m.has("al") ? m.optLong("al", 0) : (item.has("alId") ? item.optLong("alId", 0) : item.optLong("al", 0));
+        if (alId > 0) keys.add("al:" + alId + ":" + se + ":" + ep);
+        String sid = m.has("subjectId") ? m.optString("subjectId", "") : item.optString("subjectId", "");
+        if (!sid.isEmpty()) keys.add("mb:" + sid + ":" + se + ":" + ep);
+        String pg = m.has("pageUrl") ? m.optString("pageUrl", "") : m.optString("page", item.optString("page", item.optString("u", "")));
+        if (pg.startsWith("http://") || pg.startsWith("https://")) keys.add("page:" + pg + ":" + se + ":" + ep);
+        String title = normKeyPart(m.optString("seriesTitle", m.optString("title", item.optString("t", item.optString("title", "")))));
+        if (!title.isEmpty()) keys.add("title:" + title + ":" + se + ":" + ep);
+        return keys;
+    }
+
+    private JSONObject setActiveMedia(JSONObject ctx) {
+        if (ctx == null || ctx.optString("title", "").trim().isEmpty()) {
+            activeMediaContext = null;
+            return null;
+        }
+        try {
+            JSONObject copy = new JSONObject(ctx.toString());
+            copy.put("ts", System.currentTimeMillis());
+            activeMediaContext = copy;
+            return copy;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private JSONObject recordSessionStream(JSONObject p) {
+        if (p == null) return null;
+        String url = p.optString("url", "");
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
+        List<String> keys = buildStreamCacheKeys(p);
+        if (keys.isEmpty()) return null;
+        try {
+            JSONObject entry = new JSONObject();
+            entry.put("url", url);
+            entry.put("masterUrl", p.optString("masterUrl", url));
+            entry.put("kind", p.optString("kind", url.toLowerCase(Locale.US).contains(".m3u8") ? "hls" : "mp4"));
+            entry.put("ref", p.optString("ref", ""));
+            if (p.has("headers") && p.optJSONObject("headers") != null) entry.put("headers", p.optJSONObject("headers"));
+            if (p.has("variants") && p.optJSONArray("variants") != null) entry.put("variants", p.optJSONArray("variants"));
+            entry.put("quality", p.optString("quality", ""));
+            entry.put("source", p.optString("source", "session-cache"));
+            byte[] raw = entry.toString().getBytes("UTF-8");
+            synchronized (sessionStreamCache) {
+                for (String k : keys) {
+                    sessionStreamCache.put(k, new CacheEntry(raw, "application/json"));
+                }
+                while (sessionStreamCache.size() > 260) {
+                    String eldest = sessionStreamCache.keySet().iterator().next();
+                    sessionStreamCache.remove(eldest);
+                }
+            }
+            return entry;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private JSONObject lookupSessionStream(JSONObject p) {
+        List<String> keys = buildStreamCacheKeys(p);
+        long now = System.currentTimeMillis();
+        synchronized (sessionStreamCache) {
+            for (String k : keys) {
+                CacheEntry ce = sessionStreamCache.get(k);
+                if (ce != null) {
+                    if (now - ce.at > SESSION_STREAM_TTL) {
+                        sessionStreamCache.remove(k);
+                        continue;
+                    }
+                    try { return new JSONObject(new String(ce.body, "UTF-8")); } catch (Exception ignored) {}
+                }
+            }
+        }
+        return null;
+    }
+
+    private static JSONObject selectPreferredVariant(JSONArray variants, String preferredQuality) {
+        if (variants == null || variants.length() == 0) return null;
+        int wantH = 0;
+        if (preferredQuality != null) {
+            try { wantH = Integer.parseInt(preferredQuality.replaceAll("[^0-9]", "")); } catch (Exception ignored) {}
+        }
+        JSONObject best = null;
+        int bestScore = -1;
+        JSONObject exact = null;
+        JSONObject lower = null;
+        int lowerH = -1;
+        for (int i = 0; i < variants.length(); i++) {
+            JSONObject v = variants.optJSONObject(i);
+            if (v == null || v.optString("url", "").isEmpty()) continue;
+            int h = v.optInt("height", 0);
+            int bw = v.optInt("bandwidth", 0);
+            int sc = h * 10000 + bw;
+            if (best == null || sc > bestScore) { best = v; bestScore = sc; }
+            if (wantH > 0) {
+                if (h == wantH && exact == null) exact = v;
+                if (h > 0 && h <= wantH && h > lowerH) { lower = v; lowerH = h; }
+            }
+        }
+        if (wantH > 0) return exact != null ? exact : (lower != null ? lower : best);
+        return best;
+    }
+
+    private long[] resolveTmdbIdForMeta(JSONObject item, String title, int season, int episode) {
+        long existing = item != null ? item.optLong("tmdb", 0) : 0;
+        boolean isAl = item != null && (item.optBoolean("anilist", false) || "al".equalsIgnoreCase(item.optString("src", "")) || item.optLong("al", 0) > 0 || item.optLong("alId", 0) > 0);
+        int isTv = (item != null && ("tv".equalsIgnoreCase(item.optString("mt", "")) || season > 0 || episode > 0 || isAl)) ? 1 : 0;
+        if (existing > 0 && !isAl) {
+            return new long[]{existing, isTv};
+        }
+        String[] rawCands = new String[] {
+            item != null ? item.optString("t", "") : "",
+            item != null ? item.optString("title", "") : "",
+            item != null ? item.optString("en", "") : "",
+            item != null ? item.optString("romaji", "") : "",
+            title != null ? title : ""
+        };
+        List<String> cands = new ArrayList<>();
+        for (String rc : rawCands) {
+            if (rc == null) continue;
+            String s = rc.replaceAll("(?i)\\s*(?:\\u00B7|-)\\s*S\\d+E\\d+.*$", "")
+                    .replaceAll("(?i)\\s+S\\d+E\\d+\\b.*$", "")
+                    .replaceAll("\\(\\d{4}\\)", "").trim();
+            if (!s.isEmpty() && !cands.contains(s)) cands.add(s);
+        }
+        for (String clean : cands) {
+            try {
+                String pathQ = "/3/search/multi?query=" + enc(clean) + "&api_key=" + TMDB_KEY + "&language=en-US";
+                String tmdbUrl = "https://api.themoviedb.org" + pathQ;
+                byte[] body = null;
+                HttpURLConnection c = null;
+                try {
+                    c = openWithDoh(tmdbUrl, "https://www.themoviedb.org/", null, 6000, 8000);
+                    if (c != null && c.getResponseCode() == 200) body = readHttpBody(c, c.getInputStream(), 2 * 1024 * 1024);
+                } catch (Exception ignored) {
+                } finally { if (c != null) c.disconnect(); }
+                if (body == null) body = httpGetJsonBytes(tmdbUrl, "https://www.themoviedb.org/", 8000);
+                if (body == null) continue;
+                JSONObject jr = new JSONObject(new String(body, "UTF-8"));
+                JSONArray results = jr.optJSONArray("results");
+                if (results == null || results.length() == 0) continue;
+                String want = normKeyPart(clean);
+                JSONObject top = null;
+                int topScore = -1;
+                for (int i = 0; i < results.length(); i++) {
+                    JSONObject r = results.optJSONObject(i);
+                    if (r == null) continue;
+                    String mt = r.optString("media_type", "");
+                    if (!"tv".equals(mt) && !"movie".equals(mt)) continue;
+                    int sc = Math.max(0, 20 - i * 2);
+                    String rt = normKeyPart(r.optString("name", r.optString("title", "")));
+                    if (rt.equals(want)) sc += 40;
+                    else if (!rt.isEmpty() && !want.isEmpty() && (rt.contains(want) || want.contains(rt))) sc += 15;
+                    if (isTv == 1 && "tv".equals(mt)) sc += 30;
+                    else if (isTv == 0 && "movie".equals(mt)) sc += 20;
+                    if (sc > topScore) { topScore = sc; top = r; }
+                }
+                if (top != null && top.optLong("id", 0) > 0) {
+                    return new long[]{top.optLong("id"), "tv".equals(top.optString("media_type")) ? 1 : 0};
+                }
+            } catch (Exception ignored) {}
+        }
+        return null;
+    }
+
+    private JSONObject resolveDownloadableSource(JSONObject p) {
+        if (p == null) p = new JSONObject();
+        JSONObject item = p.optJSONObject("item");
+        if (item == null) item = new JSONObject();
+        int se = p.has("season") ? p.optInt("season", 0) : item.optInt("season", p.optInt("se", 0));
+        int ep = p.has("episode") ? p.optInt("episode", 0) : item.optInt("episode", p.optInt("ep", 0));
+        String prefQ = p.optString("preferredQuality", p.optString("quality", "")).trim();
+        String title = p.optString("title", item.optString("t", item.optString("title", ""))).trim();
+        String pageUrl = p.optString("pageUrl", p.optString("page", item.optString("page", item.optString("u", "")))).trim();
+        String directUrl = p.optString("streamUrl", p.optString("url", item.optString("directUrl", ""))).trim();
+        String poster = p.optString("poster", item.optString("img", item.optString("poster", ""))).trim();
+        boolean skipCache = p.optBoolean("skipCache", false);
+        boolean allowEmbed = p.optBoolean("allowHiddenEmbed", true);
+
+        /* Step 1: Session stream cache */
+        if (!skipCache) {
+            JSONObject cached = lookupSessionStream(p);
+            if (cached != null && !cached.optString("url", "").isEmpty()) {
+                JSONObject done = finalizeResolvedStream(p, item, se, ep, title, poster, pageUrl, prefQ, cached);
+                if (done != null) return done;
+            }
+        }
+
+        /* Step 2a: Direct stream URL */
+        if ((directUrl.startsWith("http://") || directUrl.startsWith("https://"))
+                && !directUrl.matches("(?i).*\\.(?:html?|php|aspx?|jsp)(?:[?#]|$).*")) {
+            JSONObject raw = new JSONObject();
+            try {
+                raw.put("url", directUrl);
+                raw.put("kind", directUrl.toLowerCase(Locale.US).contains(".m3u8") ? "hls" : "mp4");
+                raw.put("ref", pageUrl);
+                if (p.has("headers")) raw.put("headers", p.optJSONObject("headers"));
+                raw.put("source", "direct");
+            } catch (Exception ignored) {}
+            JSONObject done = finalizeResolvedStream(p, item, se, ep, title, poster, pageUrl, prefQ, raw);
+            if (done != null) return done;
+        }
+
+        /* Step 2b: Archive.org identifier resolution */
+        String arc = item.optString("arc", p.optString("arc", "")).trim();
+        if (!arc.isEmpty()) {
+            try {
+                byte[] ab = httpGetJsonBytes("https://archive.org/metadata/" + enc(arc), "https://archive.org/", 12000);
+                if (ab != null) {
+                    JSONObject aj = new JSONObject(new String(ab, "UTF-8"));
+                    JSONArray files = aj.optJSONArray("files");
+                    if (files != null) {
+                        String bestArc = null;
+                        long bestSz = -1;
+                        for (int i = 0; i < files.length(); i++) {
+                            JSONObject f = files.optJSONObject(i);
+                            if (f == null) continue;
+                            String fn = f.optString("name", "");
+                            if (fn.matches("(?i).*\\.(?:mp4|m4v)$") && !fn.toLowerCase(Locale.US).contains("thumb") && !fn.toLowerCase(Locale.US).contains("sample")) {
+                                long sz = parseLong(f.optString("size", "0"), 0);
+                                if (sz > bestSz) { bestSz = sz; bestArc = fn; }
+                            }
+                        }
+                        if (bestArc != null) {
+                            JSONObject raw = new JSONObject();
+                            raw.put("url", "https://archive.org/download/" + enc(arc) + "/" + bestArc.replace(" ", "%20"));
+                            raw.put("kind", "mp4");
+                            raw.put("ref", "https://archive.org/");
+                            raw.put("source", "archive");
+                            JSONObject done = finalizeResolvedStream(p, item, se, ep, title, poster, pageUrl, prefQ, raw);
+                            if (done != null) return done;
                         }
                     }
-                    if (chosen != null) {
-                        String u = chosen.optString("url", "");
-                        if (u.startsWith("//")) u = "https:" + u;
-                        if (u.startsWith("http://") || u.startsWith("https://")) {
-                            JSONObject out = new JSONObject();
-                            out.put("url", u);
-                            out.put("ref", ref);
-                            String fmt = chosen.optString("format", "");
-                            out.put("kind", fmt.toUpperCase(Locale.US).contains("HLS") || u.contains(".m3u8") ? "hls" : "mp4");
-                            return out;
+                }
+            } catch (Exception ignored) {}
+        }
+
+        /* Step 2c: MovieBox API resolution */
+        String sid = p.optString("subjectId", item.optString("subjectId", "")).trim();
+        String dp = p.optString("detailPath", item.optString("detailPath", "")).trim();
+        if (!sid.isEmpty()) {
+            try {
+                if (dp.isEmpty()) dp = resolveDetailPath(sid, title);
+                String ref = detailUrl(dp);
+                String pq = buildPairQuery("subjectId", sid, "detailPath", dp, "se", String.valueOf(Math.max(0, se)), "ep", String.valueOf(Math.max(0, ep)));
+                byte[] body = httpGetJsonBytes(API_BASE + "/subject/play?" + pq, ref, 20000);
+                if (body != null && isValidJson(body)) {
+                    byte[] enriched = enrichPlayPayload(body, null, sid, dp, String.valueOf(se), String.valueOf(ep));
+                    JSONObject root = new JSONObject(new String(enriched, "UTF-8"));
+                    JSONObject sb = root.optJSONObject("sb");
+                    JSONArray qs = sb != null ? sb.optJSONArray("qualities") : null;
+                    if (qs == null || qs.length() == 0) {
+                        int altSe = (se <= 0 && ep <= 0) ? 1 : 0;
+                        int altEp = (se <= 0 && ep <= 0) ? 1 : 0;
+                        String pq2 = buildPairQuery("subjectId", sid, "detailPath", dp, "se", String.valueOf(altSe), "ep", String.valueOf(altEp));
+                        byte[] body2 = httpGetJsonBytes(API_BASE + "/subject/play?" + pq2, ref, 15000);
+                        if (body2 != null && isValidJson(body2)) {
+                            byte[] enriched2 = enrichPlayPayload(body2, null, sid, dp, String.valueOf(altSe), String.valueOf(altEp));
+                            JSONObject root2 = new JSONObject(new String(enriched2, "UTF-8"));
+                            JSONObject sb2 = root2.optJSONObject("sb");
+                            JSONArray qs2 = sb2 != null ? sb2.optJSONArray("qualities") : null;
+                            if (qs2 != null && qs2.length() > 0) qs = qs2;
                         }
+                    }
+                    if (qs != null && qs.length() > 0) {
+                        JSONArray normVs = new JSONArray();
+                        for (int i = 0; i < qs.length(); i++) {
+                            JSONObject q = qs.optJSONObject(i);
+                            if (q == null) continue;
+                            String qu = q.optString("url", "");
+                            if (qu.startsWith("//")) qu = "https:" + qu;
+                            if (!qu.startsWith("http://") && !qu.startsWith("https://")) continue;
+                            JSONObject nv = new JSONObject();
+                            nv.put("url", qu);
+                            int h = q.optInt("height", 0);
+                            nv.put("height", h);
+                            nv.put("label", h > 0 ? (h + "p") : q.optString("format", "Original"));
+                            String fmt = q.optString("format", "MP4");
+                            nv.put("format", fmt);
+                            nv.put("kind", fmt.toUpperCase(Locale.US).contains("HLS") || qu.contains(".m3u8") ? "hls" : "mp4");
+                            nv.put("size", q.optLong("size", 0));
+                            normVs.put(nv);
+                        }
+                        JSONObject best = selectPreferredVariant(normVs, prefQ);
+                        if (best != null) {
+                            JSONObject raw = new JSONObject();
+                            raw.put("url", best.getString("url"));
+                            raw.put("kind", best.getString("kind"));
+                            raw.put("ref", ref);
+                            raw.put("variants", normVs);
+                            raw.put("source", "moviebox");
+                            JSONObject done = finalizeResolvedStream(p, item, se, ep, title, poster, pageUrl, prefQ, raw);
+                            if (done != null) return done;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+
+        /* Step 2d: Custom / Vault / Series page extractor + offscreen WebView fallback */
+        EmbedExtractor ext = this.embedExtractor;
+        if (isSafeUrl(pageUrl)) {
+            JSONObject hit = sniff(pageUrl, null, 0);
+            if (hit != null && hit.optBoolean("ok", false)) {
+                String u = hit.optString("file", "");
+                String type = hit.optString("type", "");
+                if (!u.isEmpty() && ("direct".equals(type) || "hls".equals(type))) {
+                    try {
+                        JSONObject raw = new JSONObject();
+                        raw.put("url", u);
+                        raw.put("kind", "hls".equals(type) ? "hls" : "mp4");
+                        raw.put("ref", hit.optString("ref", pageUrl));
+                        raw.put("source", "page-extract");
+                        JSONObject done = finalizeResolvedStream(p, item, se, ep, title, poster, pageUrl, prefQ, raw);
+                        if (done != null) return done;
+                    } catch (Exception ignored) {}
+                } else if ("embed".equals(type) && allowEmbed && ext != null && !hit.optString("embed", "").isEmpty()) {
+                    JSONObject wv = ext.extract(hit.optString("embed"), pageUrl, 12000);
+                    if (wv != null && !wv.optString("url", "").isEmpty()) {
+                        try { wv.put("source", "offscreen-custom-embed"); } catch (Exception ignored) {}
+                        JSONObject done = finalizeResolvedStream(p, item, se, ep, title, poster, pageUrl, prefQ, wv);
+                        if (done != null) return done;
+                    }
+                }
+            }
+            if (allowEmbed && ext != null) {
+                JSONObject wv = ext.extract(pageUrl, pageUrl, 12000);
+                if (wv != null && !wv.optString("url", "").isEmpty()) {
+                    try { wv.put("source", "offscreen-page"); } catch (Exception ignored) {}
+                    JSONObject done = finalizeResolvedStream(p, item, se, ep, title, poster, pageUrl, prefQ, wv);
+                    if (done != null) return done;
+                }
+            }
+        }
+
+        /* Step 3: AniList/TMDB multi-provider offscreen muted WebView capture */
+        long[] tmdbInfo = resolveTmdbIdForMeta(item, title, se, ep);
+        if (tmdbInfo != null && tmdbInfo[0] > 0 && allowEmbed && ext != null) {
+            boolean isTv = tmdbInfo[1] == 1;
+            int sUse = se > 0 ? se : 1;
+            int eUse = ep > 0 ? ep : 1;
+            String idStr = String.valueOf(tmdbInfo[0]);
+            String[] templates = isTv ? new String[]{
+                "https://vidsrc.pm/embed/tv/" + idStr + "/" + sUse + "/" + eUse,
+                "https://vidfast.pro/tv/" + idStr + "/" + sUse + "/" + eUse,
+                "https://vidlink.pro/tv/" + idStr + "/" + sUse + "/" + eUse,
+                "https://player.videasy.net/tv/" + idStr + "/" + sUse + "/" + eUse,
+                "https://vidcore.org/embed/tv/" + idStr + "/" + sUse + "/" + eUse,
+                "https://embedwave.cc/embed/tv/" + idStr + "/" + sUse + "/" + eUse,
+                "https://vidsrc.to/embed/tv/" + idStr + "/" + sUse + "/" + eUse
+            } : new String[]{
+                "https://vidsrc.pm/embed/movie/" + idStr,
+                "https://vidfast.pro/movie/" + idStr,
+                "https://vidlink.pro/movie/" + idStr,
+                "https://player.videasy.net/movie/" + idStr,
+                "https://vidcore.org/embed/movie/" + idStr,
+                "https://embedwave.cc/embed/movie/" + idStr,
+                "https://vidsrc.to/embed/movie/" + idStr
+            };
+            Set<String> excluded = new HashSet<>();
+            JSONArray exArr = p.optJSONArray("excludeProviders");
+            if (exArr != null) {
+                for (int i = 0; i < exArr.length(); i++) {
+                    String ex = exArr.optString(i, "").toLowerCase(Locale.US).trim();
+                    if (!ex.isEmpty()) excluded.add(ex);
+                }
+            }
+            for (String emb : templates) {
+                String h = hostOf(emb).toLowerCase(Locale.US);
+                if (excluded.contains(h)) continue;
+                JSONObject wv = ext.extract(emb, emb, 12000);
+                if (wv != null && !wv.optString("url", "").isEmpty()) {
+                    try {
+                        wv.put("source", "offscreen:" + h);
+                        wv.put("providerName", h);
+                    } catch (Exception ignored) {}
+                    JSONObject done = finalizeResolvedStream(p, item, se, ep, title, poster, pageUrl, prefQ, wv);
+                    if (done != null) {
+                        try { done.put("providerName", h); } catch (Exception ignored) {}
+                        return done;
                     }
                 }
             }
         }
-        String page = it.meta.optString("page", "");
-        if (!page.isEmpty() && isSafeUrl(page)) {
-            JSONObject hit = sniff(page, null, 0);
-            if (hit != null && hit.optBoolean("ok", false)) {
-                String u = hit.optString("url", "");
-                if (!u.isEmpty()) {
-                    JSONObject out = new JSONObject();
-                    out.put("url", u);
-                    out.put("ref", page);
-                    out.put("kind", u.contains(".m3u8") ? "hls" : "mp4");
-                    return out;
+        return null;
+    }
+
+    private JSONObject finalizeResolvedStream(JSONObject p, JSONObject item, int se, int ep,
+                                              String title, String poster, String pageUrl,
+                                              String prefQ, JSONObject raw) {
+        if (raw == null) return null;
+        String url = raw.optString("url", "").trim();
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
+        if (url.toLowerCase(Locale.US).contains(".mpd")) return null;
+        try {
+            JSONArray exU = p != null ? p.optJSONArray("excludeUrls") : null;
+            if (exU != null) {
+                for (int i = 0; i < exU.length(); i++) {
+                    if (url.equals(exU.optString(i, "").trim())) return null;
                 }
             }
+            JSONArray exP = p != null ? p.optJSONArray("excludeProviders") : null;
+            String rawSrc = raw.optString("source", "").toLowerCase(Locale.US).trim();
+            if (exP != null && !rawSrc.isEmpty()) {
+                for (int i = 0; i < exP.length(); i++) {
+                    if (rawSrc.equals(exP.optString(i, "").toLowerCase(Locale.US).trim())) return null;
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            JSONObject hdrs = raw.optJSONObject("headers");
+            String ref = raw.optString("ref", hdrs != null ? hdrs.optString("referer", "") : "");
+            if (hdrs == null) {
+                hdrs = new JSONObject();
+                if (!ref.isEmpty()) hdrs.put("referer", ref);
+            }
+            if (hdrs.has("referer") && !hdrs.has("origin")) {
+                try {
+                    URL ru = new URL(hdrs.getString("referer"));
+                    hdrs.put("origin", ru.getProtocol() + "://" + ru.getHost() + (ru.getPort() > 0 ? ":" + ru.getPort() : ""));
+                } catch (Exception ignored) {}
+            }
+            String kind = raw.optString("kind", url.toLowerCase(Locale.US).contains(".m3u8") ? "hls" : "mp4");
+            if ("dash".equals(kind)) return null;
+            JSONArray variants = raw.optJSONArray("variants");
+            long size = raw.optLong("size", 0);
+            int duration = raw.optInt("duration", 0);
+            if (variants == null || variants.length() == 0) {
+                JSONObject probeIn = new JSONObject();
+                probeIn.put("url", url);
+                probeIn.put("ref", ref);
+                probeIn.put("headers", hdrs);
+                probeIn.put("kind", kind);
+                probeIn.put("quality", prefQ);
+                JSONObject pr = downloads.probeForPicker(probeIn);
+                if (pr != null && pr.optBoolean("ok", false)) {
+                    kind = pr.optString("kind", kind);
+                    if ("dash".equals(kind)) return null;
+                    if (pr.has("variants")) variants = pr.optJSONArray("variants");
+                    duration = pr.optInt("duration", 0);
+                    if (pr.optLong("total", 0) > 0 && size == 0) size = pr.optLong("total", 0);
+                }
+            }
+            JSONObject picked = selectPreferredVariant(variants, prefQ);
+            String chosenUrl = (picked != null && !picked.optString("url", "").isEmpty()) ? picked.optString("url") : url;
+            String chosenQ = (picked != null && !picked.optString("label", "").isEmpty()) ? picked.optString("label") : (prefQ.isEmpty() ? "Auto" : prefQ);
+            String chosenKind = (picked != null && !picked.optString("kind", "").isEmpty()) ? picked.optString("kind") : kind;
+
+            String hid = registerProxyHeaders(hdrs);
+            JSONObject out = new JSONObject();
+            out.put("ok", true);
+            out.put("url", chosenUrl);
+            out.put("masterUrl", url);
+            out.put("kind", "hls".equals(chosenKind) ? "hls" : ("audio".equals(chosenKind) ? "audio" : "mp4"));
+            out.put("ref", ref);
+            out.put("headers", hdrs);
+            if (!hid.isEmpty()) out.put("hid", hid);
+            out.put("quality", chosenQ);
+            out.put("variants", variants == null ? new JSONArray() : variants);
+            out.put("duration", duration);
+            out.put("size", (picked != null && picked.optLong("size", 0) > 0) ? picked.optLong("size", 0) : size);
+            out.put("source", raw.optString("source", "resolver"));
+            out.put("title", title);
+            out.put("poster", poster);
+
+            JSONObject cacheObj = new JSONObject(out.toString());
+            cacheObj.put("item", item);
+            cacheObj.put("tmdb", p.optLong("tmdb", item.optLong("tmdb", 0)));
+            cacheObj.put("mt", p.optString("mt", item.optString("mt", "")));
+            cacheObj.put("al", p.optLong("al", item.optLong("alId", item.optLong("al", 0))));
+            cacheObj.put("subjectId", p.optString("subjectId", item.optString("subjectId", "")));
+            cacheObj.put("season", se);
+            cacheObj.put("episode", ep);
+            cacheObj.put("pageUrl", pageUrl);
+            recordSessionStream(cacheObj);
+            return out;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private JSONObject resolveFreshStream(DownloadManager.Item it) throws Exception {
+        if (it == null || it.meta == null) return null;
+        JSONObject req = new JSONObject();
+        JSONObject item = new JSONObject(it.meta.toString());
+        if (!item.has("t") && !it.title.isEmpty()) item.put("t", it.title);
+        req.put("item", item);
+        req.put("season", it.meta.optInt("se", it.season >= 0 ? it.season : 0));
+        req.put("episode", it.meta.optInt("ep", it.episode >= 0 ? it.episode : 0));
+        req.put("preferredQuality", it.quality == null ? "" : it.quality);
+        req.put("pageUrl", it.meta.optString("page", ""));
+        req.put("skipCache", true);
+        req.put("allowHiddenEmbed", true);
+        JSONObject res = resolveDownloadableSource(req);
+        if (res != null && res.optBoolean("ok", false) && !res.optString("url", "").isEmpty()) {
+            JSONObject out = new JSONObject();
+            out.put("url", res.optString("url"));
+            out.put("ref", res.optString("ref", ""));
+            if (res.has("headers")) out.put("headers", res.optJSONObject("headers"));
+            out.put("kind", res.optString("kind", "mp4"));
+            return out;
         }
         return null;
     }
@@ -2314,6 +2965,17 @@ public class LocalServer {
         c.setRequestProperty("Connection", "close");
         if (ref != null && !ref.isEmpty()) c.setRequestProperty("Referer", ref);
         if (range != null) c.setRequestProperty("Range", range);
+        JSONObject extra = ACTIVE_PROXY_HDR.get();
+        if (extra != null) {
+            String exUa = extra.optString("userAgent", "");
+            if (!exUa.isEmpty() && !isMdApi) c.setRequestProperty("User-Agent", exUa);
+            String exOrigin = extra.optString("origin", "");
+            if (!exOrigin.isEmpty() && !isMb) c.setRequestProperty("Origin", exOrigin);
+            String exCookie = extra.optString("cookie", "");
+            if (!exCookie.isEmpty()) c.setRequestProperty("Cookie", exCookie);
+            String exRef = extra.optString("referer", "");
+            if (!exRef.isEmpty() && (ref == null || ref.isEmpty())) c.setRequestProperty("Referer", exRef);
+        }
         if (isMb) {
             c.setRequestProperty("Content-Type", "application/json");
             c.setRequestProperty("Origin", SITE);
@@ -2479,12 +3141,25 @@ public class LocalServer {
        nhplayer's r2 CDN (1hanime.com) throttles WARP the same way, so its
        verified media bytes are fetched directly while player.php, the API
        and artwork stay on the tunnel. */
+    private static boolean isDirectMediaHost(String h) {
+        if (h == null) return false;
+        String[] direct = new String[] {
+            "hakunaymatata.com", "aoneroom.com", "1hanime.com",
+            "flixcdn.cyou", "fcxmb.com", "vidprime.top", "goldenkite.top", "mintblade.top",
+            "vidfast.pro", "vidfast.vc", "vidlink.pro", "videasy.net", "videasy.to",
+            "vidsrc.pm", "vidsrc.to", "vidsrc.mov", "vidsrc.cc", "vixsrc.to",
+            "embedwave.cc", "vidcore.org", "archive.org", "googlevideo.com",
+            "boldmaal.com", "huangguo.chat", "huangguodrama.ai"
+        };
+        for (String d : direct) {
+            if (h.equals(d) || h.endsWith("." + d)) return true;
+        }
+        return false;
+    }
+
     private Proxy routeFor(String url) {
         String h = hostOf(url);
-        if (h != null && (h.equals("hakunaymatata.com") || h.endsWith(".hakunaymatata.com"))) {
-            return Proxy.NO_PROXY;
-        }
-        if (h != null && (h.equals("1hanime.com") || h.endsWith(".1hanime.com"))) {
+        if (isDirectMediaHost(h)) {
             return Proxy.NO_PROXY;
         }
         /* MangaDex rejects WARP egress with a bot challenge. Its API, at-home
@@ -2511,6 +3186,7 @@ public class LocalServer {
         if (length >= 0) h.append("Content-Length: ").append(length).append("\r\n");
         h.append("Access-Control-Allow-Origin: *\r\n");
         h.append("Access-Control-Allow-Headers: *\r\n");
+        h.append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n");
         h.append("Connection: close\r\n");
         if (extra != null) h.append(extra);
         h.append("\r\n");

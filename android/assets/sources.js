@@ -73,12 +73,12 @@
     ],
     webseries: [
       { t:'Trending Web Series', p:'/trending/tv/week' },
-      { t:'Indian Web Series', p:'/discover/tv', q:{ with_origin_country:'IN', sort_by:'popularity.desc' } },
-      { t:'Korean Web Series', p:'/discover/tv', q:{ with_original_language:'ko', sort_by:'popularity.desc' } }
+      { t:'Indian Web Series', p:'/discover/tv', q:{ with_origin_country:'IN', with_genres:'18', without_genres:'10767,10764,10763', sort_by:'popularity.desc' } },
+      { t:'Korean Web Series', p:'/discover/tv', q:{ with_original_language:'ko', with_genres:'18', without_genres:'10767,10764,10763', sort_by:'popularity.desc' } }
     ],
     kdrama: [
       { t:'Trending Korean Dramas', p:'/trending/tv/week' },
-      { t:'K-Dramas on TMDB', p:'/discover/tv', q:{ with_original_language:'ko', sort_by:'popularity.desc' } }
+      { t:'K-Dramas on TMDB', p:'/discover/tv', q:{ with_original_language:'ko', with_genres:'18', without_genres:'10767,10764,10763', sort_by:'popularity.desc' } }
     ],
     anime: [
       { t:'Trending Anime', al:'TRENDING_DESC' },
@@ -179,9 +179,9 @@
 
   /* ---------------- Anime: AniMixPlay scrape rows ---------------- */
   var ANIMIX = {
-    mirrors: ['https://animixplay.la','https://animixplay.cz'],
+    mirrors: ['https://animixplay.cz'],
     rows: [
-      ['/','Latest Episodes'],
+      ['/home','Latest Episodes'],
       ['/list','A-Z List']
     ]
   };

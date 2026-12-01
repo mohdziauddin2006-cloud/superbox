@@ -1,10 +1,10 @@
 /* preload.js - minimal bridge. The renderer gets THREE things and nothing else:
    openExternal (browser launch) and a version tag. No filesystem, no node.
-   Guarded: exposed ONLY in the app's top window - never inside guest frames
-   (Electron runs preloads in every frame; exposing privileged IPC into
-   third-party player iframes is exactly the "conflicting preload" class of
-   problem that trips renderer IPC validation). */
-if (window.top === window) {
+   Guarded: exposed ONLY in the app's own file:// top window - never inside
+   guest frames or offscreen https:// probe windows (Electron runs preloads
+   in every frame; exposing privileged IPC into third-party player contexts is
+   dangerous and confuses player pages). */
+if (window.top === window && location.protocol === 'file:') {
   const { contextBridge, ipcRenderer } = require('electron');
 
   contextBridge.exposeInMainWorld('bridge', {

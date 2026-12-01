@@ -1895,9 +1895,9 @@
     }
   }
 
-  function engineUrl(format, q, ref) {
+  function engineUrl(format, q, ref, hid) {
     var path = format === "hls" ? "/hls" : (format === "dash" ? "/dash" : "/stream");
-    return withToken(path + "?url=" + enc(q.url) + "&ref=" + enc(ref || ""));
+    return withToken(path + "?url=" + enc(q.url) + "&ref=" + enc(ref || "") + (hid ? "&hid=" + enc(hid) : ""));
   }
 
   function tryNextQuality(reason) {
@@ -2107,7 +2107,7 @@
     var directCdn = format === "mp4" && /^https?:\/\/[^\/]*1hanime\.com\//i.test(q.url);
     /* Offline items are served by this same LocalServer; wrapping them in
        /hls or /stream would ask the proxy to fetch its own loopback URL. */
-    var src = (directCdn || pb.local) ? q.url : engineUrl(format, q, ref);
+    var src = (directCdn || pb.local) ? q.url : engineUrl(format, q, ref, pb.hid || "");
     S.lastStream = {
       url: q.url,
       title: pb.title || "SuperBox",
@@ -2133,7 +2133,24 @@
         window.SBPick.markWatched(pb.subject.title || pb.title, pb.se || 1, pb.ep);
       }
     } catch (e) {}
-    if (!pb.local) sniffStream(q.url, pb.title);
+    if (!pb.local) {
+      sniffStream(q.url, pb.title);
+      dlFetch("/api/dl/cache-stream", {
+        url: q.url,
+        masterUrl: q.url,
+        kind: format,
+        title: S.lastStream.title,
+        seriesTitle: S.lastStream.seriesTitle,
+        season: pb.se,
+        episode: pb.ep,
+        poster: S.lastStream.poster,
+        ref: ref || "",
+        variants: S.lastStream.variants,
+        quality: S.lastStream.quality,
+        subjectId: pb.subject && pb.subject.subjectId ? pb.subject.subjectId : "",
+        source: "playback"
+      }).catch(function () {});
+    }
     autoVpnForUrl(src);
     pb.streamSrc = src;
     pb.format = format;
@@ -2156,10 +2173,10 @@
       if (S.playback !== pb || pb._loadGen !== loadGen) return;
       if (video.readyState >= 2 || (!video.paused && video.currentTime > 0.2)) { pb._watch = null; return; }
       var idle = Date.now() - watchedAt;
-      if (idle >= 45000 || (idle >= 18000 && video.networkState !== 2)) { failed("This stream is not responding — trying another"); return; }
-      pb._watch = setTimeout(watch, 3000);
+      if (idle >= 45000 || (idle >= 7000 && video.networkState !== 2)) { failed("This stream is not responding — trying another"); return; }
+      pb._watch = setTimeout(watch, 2000);
     };
-    pb._watch = setTimeout(watch, 6000);
+    pb._watch = setTimeout(watch, 4000);
 
     function nativePlay() {
       try {
@@ -2195,11 +2212,18 @@
           playDirect(fb, pb.title, {
             hls: /\.m3u8(?:[?#]|$)/i.test(fb),
             ref: pb.waRef || pb.page || "",
+            hid: pb.hid || "",
+            onFail: pb.onFail || null,
             embed: pb.embed || "",
             page: pb.page || "",
             poster: pb.poster || ""
           });
           return;
+        }
+        if (typeof pb.onFail === "function") {
+          var cbFail = pb.onFail;
+          pb.onFail = null;
+          try { cbFail(); return; } catch (e) {}
         }
         if (pb.embed) { toast("Opening the source player…"); openWeb(pb.embed, pb.title); return; }
         if (pb.page) { toast("Opening the source page…"); openWeb(pb.page, pb.title); return; }
@@ -2262,27 +2286,38 @@
             backBufferLength: 60,
             maxBufferLength: 40,
             maxMaxBufferLength: 120,
-            manifestLoadingTimeOut: 20000,
-            manifestLoadingMaxRetry: 4,
-            levelLoadingMaxRetry: 4,
-            fragLoadingMaxRetry: 6,
+            manifestLoadingTimeOut: 10000,
+            manifestLoadingMaxRetry: 1,
+            levelLoadingMaxRetry: 1,
+            fragLoadingMaxRetry: 2,
             startLevel: -1,
             capLevelToPlayerSize: true,
             testBandwidth: true
           });
+          video.onerror = function () {
+            if (S.playback === pb) failed("This stream failed — trying another");
+          };
           hlsEngine.on(window.Hls.Events.MANIFEST_PARSED, function () {
             if (S.playback !== pb) return;
             showSpinner(false);
             if (pb.wantPlay) tryPlay();
           });
           hlsEngine.on(window.Hls.Events.ERROR, function (evt, data) {
-            if (S.playback !== pb || !data || !data.fatal) return;
+            if (S.playback !== pb || !data) return;
+            var code = Number((data.response && data.response.code) || 0) || 0;
+            var started = video.readyState >= 2 || (!video.paused && video.currentTime > 0.2);
+            if (!started && (code === 401 || code === 403 || code === 404 || code === 410 ||
+                (data.fatal && (code === 429 || code >= 500)))) {
+              failed("Source error HTTP " + code + " — switching source");
+              return;
+            }
+            if (!data.fatal) return;
             var type = String(data.type || "");
             if (type.indexOf("media") >= 0 && !pb._mediaFix) {
               pb._mediaFix = 1;
               try { hlsEngine.recoverMediaError(); return; } catch (e) {}
             }
-            if (type.indexOf("network") >= 0 && !pb._netFix) {
+            if (type.indexOf("network") >= 0 && started && !pb._netFix) {
               pb._netFix = 1;
               try { hlsEngine.startLoad(); return; } catch (e) {}
             }
@@ -2580,6 +2615,8 @@
       tried: {}, failCount: 0, trailer: false,
       poster: opts.poster || "",
       waRef: opts.ref || "",
+      hid: opts.hid || "",
+      onFail: typeof opts.onFail === "function" ? opts.onFail : null,
       fallback: opts.fallback || "",
       embed: opts.embed || "",
       page: opts.page || "",
@@ -4422,6 +4459,7 @@
       meta: item.meta || undefined,
       adult: !!item.adult || String(S.activeSection || "").indexOf("adult") >= 0,
       ref: item.ref || "",
+      headers: item.headers || undefined,
       page: item.page || "",
       size: item.size || 0
     }).then(function () {
@@ -4439,6 +4477,7 @@
       poster: item.poster || "",
       url: item.url || "",
       ref: item.ref || "",
+      headers: item.headers || undefined,
       kind: item.kind || "",
       audio: item.audio || "",
       variants: item.variants || [],
@@ -4453,6 +4492,65 @@
         }));
       }
     });
+  }
+  async function resolveAndDownload(opts) {
+    opts = opts || {};
+    var it = opts.item || {};
+    var label = opts.title || it.t || it.title || "SuperBox";
+    if (!opts.silent) toast("Resolving downloadable stream for " + label + "…");
+    try {
+      var res = await dlFetch("/api/dl/resolve", {
+        item: it,
+        season: opts.season,
+        episode: opts.episode,
+        preferredQuality: opts.preferredQuality || "",
+        pageUrl: opts.pageUrl || it.page || it.u || "",
+        streamUrl: opts.streamUrl || "",
+        title: opts.seriesTitle || label,
+        poster: opts.poster || it.poster || ""
+      });
+      if (!res || !res.ok || !res.url) {
+        if (!opts.silent) toast("No downloadable source found for " + label);
+        return false;
+      }
+      var se = opts.season != null ? Number(opts.season) : undefined;
+      var ep = opts.episode != null ? Number(opts.episode) : undefined;
+      var isSeries = (se && se > 0) || (ep && ep > 0);
+      var payload = {
+        url: res.masterUrl || res.url,
+        title: label,
+        poster: opts.poster || res.poster || it.poster || "",
+        quality: res.quality || opts.preferredQuality || "Auto",
+        kind: res.kind || (/\.m3u8(?:[?#]|$)/i.test(res.url) ? "hls" : "mp4"),
+        variants: Array.isArray(res.variants) ? res.variants : [],
+        qualities: Array.isArray(res.variants) ? res.variants.map(function (v) { return v.label; }) : [],
+        season: isSeries ? se : undefined,
+        episode: isSeries ? ep : undefined,
+        seriesTitle: isSeries ? (opts.seriesTitle || it.t || it.title || label) : undefined,
+        meta: {
+          tmdb: it.tmdb,
+          mt: it.mt,
+          alId: it.alId || it.al,
+          anilist: !!it.anilist,
+          subjectId: it.subjectId,
+          detailPath: it.detailPath,
+          se: se || 0,
+          ep: ep || 0,
+          page: opts.pageUrl || it.page || it.u || "",
+          title: label
+        },
+        ref: res.ref || "",
+        headers: res.headers || undefined,
+        size: Number(res.size || 0) || 0,
+        adult: !!opts.adult || String(S.activeSection || "").indexOf("adult") >= 0
+      };
+      if (opts.skipPicker) await enqueueDlDirect(payload);
+      else await dlStart(payload, opts);
+      return true;
+    } catch (e) {
+      if (!opts.silent) toast("No downloadable source found for " + label);
+      return false;
+    }
   }
   async function dlSubjectStream(s, item, se, ep, opts) {
     if (!s || !s.subjectId) return;
@@ -4472,7 +4570,19 @@
       var audioName = (j && j.sb && j.sb.audio && j.sb.audio[0] && (j.sb.audio[0].lanName || j.sb.audio[0].lanCode)) || "";
       var wantH = opts.pickHeight || qualityWant();
       var q = chooseQuality(qs, wantH) || qs[0];
-      if (!q || !q.url) { if (!opts.silent) toast("No downloadable stream available right now."); return; }
+      if (!q || !q.url) {
+        return resolveAndDownload({
+          item: Object.assign({}, item || {}, { subjectId: s.subjectId, detailPath: s.detailPath || "", t: baseTitle, mt: isSeries ? "tv" : "movie" }),
+          season: isSeries ? se : 0,
+          episode: isSeries ? ep : 0,
+          seriesTitle: isSeries ? baseTitle : "",
+          title: label,
+          poster: mediaUrl(s.cover) || (item && item.poster) || "",
+          preferredQuality: opts.pickHeight ? (opts.pickHeight + "p") : "",
+          skipPicker: !!opts.skipPicker,
+          silent: !!opts.silent
+        });
+      }
       var payload = {
         url: q.url,
         title: label,
@@ -4640,6 +4750,7 @@
     sniff: sniffStream,
     start: dlStart,
     enqueueDirect: enqueueDlDirect,
+    resolveAndDownload: resolveAndDownload,
     dlSubjectStream: dlSubjectStream,
     queueBatch: queueBatchMob,
     items: function () { return DL.items || []; }

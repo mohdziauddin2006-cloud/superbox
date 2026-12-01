@@ -275,7 +275,7 @@ class VpnManager {
         self.startedAt = Date.now();
         self.lastProbe = Date.now();
         self._watchFails = 0;
-        try { setGlobalDispatcher(agent); } catch (e) {}
+        try { setGlobalDispatcher(self.directAgent() || new Agent()); } catch (e) {}
         if (old) { try { old.close(); } catch (e) {} }
         self.startWatchdog();
         self.notify();
@@ -286,9 +286,9 @@ class VpnManager {
         var reason = (e && e.message) || ('No live ' + wanted + ' exit');
         self.mode = 'warp';
         self.relay = null;
+        try { setGlobalDispatcher(self.directAgent() || undefined); } catch (err) {}
         if (self.child && self.state === 'on') {
           /* WARP is healthy; keep the app online and report the mismatch. */
-          try { setGlobalDispatcher(self.agent()); } catch (err) {}
           self.phase = 'WARP fallback';
           self.error = reason;
           self.notify();
@@ -301,6 +301,7 @@ class VpnManager {
           self.state = 'error';
           self.phase = 'No exit answered';
           self.error = reason;
+          try { if (self.directAgent()) setGlobalDispatcher(self.directAgent()); } catch (err) {}
         }
         self.notify();
         return self.status();
@@ -335,28 +336,34 @@ class VpnManager {
   }
 
   /* Install one process-wide dispatch rule. Local control-plane requests stay
-     on the native fetch (loopback), every other fetch rides the WARP proxy.
-     Electron's renderer session is pointed at the same proxy in main.js. */
+     on native fetch (loopback); traffic uses the tunnel ONLY when the tunnel is
+     actually up (`state === 'on'`), falling back cleanly to direct while
+     provisioning/connecting or on proxy errors so playback never stalls on an
+     unready proxy socket. */
   installDispatcher() {
     if (this._dispatcherInstalled) return;
     this._dispatcherInstalled = true;
-    try { setGlobalDispatcher(this.agent()); } catch (e) { this.log('dispatcher: ' + e.message); }
+    try { if (this.directAgent()) setGlobalDispatcher(this.directAgent()); } catch (e) { this.log('dispatcher: ' + e.message); }
     var nativeFetch = globalThis.fetch;
     var self = this;
     globalThis.fetch = function (input, init) {
       var u = typeof input === 'string' ? input : (input && input.url) || '';
-      /* Manual OFF means honest direct routing: no dead local proxy in the
-         path, no accidental kill-switch. Local control-plane stays native. */
-      if (!self.enabled) {
-        var d = self.directAgent();
-        return d ? BASE_FETCH(input, Object.assign({}, init, { dispatcher: d })) : BASE_FETCH(input, init);
-      }
       if (/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::|\/|$)/i.test(u)) {
         return nativeFetch(input, init);
       }
-      return proxyFetch(input, init);
+      var tunnelReady = self.enabled && self.state === 'on' && (self.warp || !!self._relayAgent);
+      if (!tunnelReady) {
+        var d = self.directAgent();
+        return d ? BASE_FETCH(input, Object.assign({}, init, { dispatcher: d })) : BASE_FETCH(input, init);
+      }
+      var activeAgent = (self.mode === 'relay' && self._relayAgent) ? self._relayAgent : self.agent();
+      return proxyFetch(input, Object.assign({}, init, { dispatcher: activeAgent })).catch(function (err) {
+        if (init && init.signal && init.signal.aborted) throw err;
+        var d2 = self.directAgent();
+        return d2 ? BASE_FETCH(input, Object.assign({}, init, { dispatcher: d2 })) : BASE_FETCH(input, init);
+      });
     };
-    this.log('process dispatcher -> ' + PROXY_URL);
+    this.log('process dispatcher installed (direct until tunnel ready -> ' + PROXY_URL + ')');
   }
 
   writeEndpoint(region, ip) {
@@ -540,6 +547,7 @@ class VpnManager {
       try {
         if (await this.probe()) {
           this.setPhase('on', 'Tunnel live', 100);
+          this.notify();
           this.startedAt = this.startedAt || Date.now();
           this.error = '';
           this._watchFails = 0;
@@ -618,7 +626,7 @@ class VpnManager {
     var wanted = normRegion(region || this.region);
     this.installDispatcher();
     if (this.mode === 'relay') this._clearRelay();
-    try { setGlobalDispatcher(this.agent()); } catch (e) {}
+    try { if (this.directAgent()) setGlobalDispatcher(this.directAgent()); } catch (e) {}
     this.stopWatchdog();
     this.setPhase('connecting', 'Preparing the Shield', 2);
     this.error = '';
@@ -728,7 +736,7 @@ class VpnManager {
     var wanted = normRegion(region || this.region);
     if (wanted !== 'auto') return this._activateRelay(wanted);
     if (this._starting) return this._starting;
-    try { setGlobalDispatcher(this.agent()); } catch (e) {}
+    this.installDispatcher();
     var self = this;
     this._starting = (async function () {
       try {

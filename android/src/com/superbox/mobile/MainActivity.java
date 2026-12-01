@@ -50,8 +50,13 @@ import java.net.URL;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 public class MainActivity extends Activity {
 
@@ -222,6 +227,12 @@ public class MainActivity extends Activity {
                         }
                     });
                     server = new LocalServer(getApplicationContext(), vpn);
+                    server.setEmbedExtractor(new LocalServer.EmbedExtractor() {
+                        @Override
+                        public JSONObject extract(String url, String referer, int timeoutMs) {
+                            return extractStreamFromEmbed(url, referer, timeoutMs);
+                        }
+                    });
                     final int port = server.start();
                     localPort = port;
                     runOnUiThread(new Runnable() {
@@ -270,12 +281,26 @@ public class MainActivity extends Activity {
                 android.util.Log.w("SuperBoxShield", "WebView proxy override not supported");
                 return;
             }
-            ProxyConfig cfg = new ProxyConfig.Builder()
+            ProxyConfig.Builder pb = new ProxyConfig.Builder()
                     .addProxyRule(target)
                     .addBypassRule("127.0.0.1")
                     .addBypassRule("localhost")
                     .addBypassRule("<local>")
-                    .build();
+                    .addBypassRule("image.tmdb.org");
+            String[] bypassHosts = new String[] {
+                "hakunaymatata.com", "1hanime.com", "aoneroom.com", "archive.org",
+                "googlevideo.com", "ytimg.com", "youtube.com", "youtube-nocookie.com",
+                "vidfast.pro", "vidfast.vc", "goldenkite.top", "mintblade.top",
+                "vidlink.pro", "videasy.net", "videasy.to",
+                "vidsrc.pm", "vidsrc.to", "vidsrc.mov", "vidsrc.cc",
+                "vidprime.top", "flixcdn.cyou", "fcxmb.com",
+                "vidcore.org", "embedwave.cc", "vixsrc.to",
+                "boldmaal.com", "eporner.com", "twinrdengine.com"
+            };
+            for (String bh : bypassHosts) {
+                pb.addBypassRule(bh).addBypassRule("*." + bh);
+            }
+            ProxyConfig cfg = pb.build();
             final ExecutorService ex = Executors.newSingleThreadExecutor();
             ProxyController.getInstance().setProxyOverride(cfg, ex, new Runnable() {
                 @Override public void run() { ex.shutdown(); }
@@ -309,7 +334,8 @@ public class MainActivity extends Activity {
     private final Runnable proxySync = new Runnable() {
         @Override public void run() {
             if (vpn != null) {
-                if (vpn.isBypassed()) clearWebViewProxy();
+                boolean ready = !vpn.isBypassed() && (vpn.isOn() || vpn.isTunnelPortOpen() || vpn.isRelayOn());
+                if (!ready) clearWebViewProxy();
                 else installWebViewProxy();
             }
             overlayHandler.postDelayed(this, 1800L);
@@ -459,6 +485,224 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Hidden muted offscreen 1x1 WebView stream extractor for JS-obfuscated embed URLs.
+     * Captures live .m3u8/.mp4 URL + exact request headers (Referer, Origin, Cookie, User-Agent)
+     * and destroys the offscreen WebView immediately upon capture or timeout.
+     */
+    private JSONObject extractStreamFromEmbed(final String embedUrl, final String referer, int timeoutMs) {
+        if (embedUrl == null || (!embedUrl.startsWith("http://") && !embedUrl.startsWith("https://"))) {
+            return null;
+        }
+        final int capMs = Math.max(4000, Math.min(18000, timeoutMs > 0 ? timeoutMs : 12000));
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicReference<JSONObject> resultRef = new AtomicReference<>(null);
+        final AtomicBoolean finished = new AtomicBoolean(false);
+        final AtomicReference<WebView> wvRef = new AtomicReference<>(null);
+        final String[] uaHolder = new String[1];
+
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                try {
+                    final WebView wv = new WebView(MainActivity.this);
+                    wvRef.set(wv);
+                    WebSettings ws = wv.getSettings();
+                    ws.setJavaScriptEnabled(true);
+                    ws.setDomStorageEnabled(true);
+                    ws.setDatabaseEnabled(true);
+                    ws.setMediaPlaybackRequiresUserGesture(false);
+                    ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+                    ws.setJavaScriptCanOpenWindowsAutomatically(false);
+                    ws.setSupportMultipleWindows(false);
+                    ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+                    try {
+                        String ua = ws.getUserAgentString();
+                        if (ua != null) {
+                            ua = ua.replace("; wv", "").replace("Version/4.0 ", "");
+                            ws.setUserAgentString(ua);
+                            uaHolder[0] = ua;
+                        }
+                    } catch (Exception ignored) {}
+                    CookieManager.getInstance().setAcceptCookie(true);
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
+
+                    final Runnable cleanupUi = new Runnable() {
+                        @Override public void run() {
+                            WebView cur = wvRef.getAndSet(null);
+                            if (cur != null) {
+                                try { root.removeView(cur); } catch (Exception ignored) {}
+                                try { cur.stopLoading(); } catch (Exception ignored) {}
+                                try { cur.destroy(); } catch (Exception ignored) {}
+                            }
+                        }
+                    };
+
+                    final Runnable[] settleTick = new Runnable[1];
+                    final AtomicReference<JSONObject> pendingBest = new AtomicReference<>(null);
+
+                    final ValueCallback<JSONObject> finishCapture = new ValueCallback<JSONObject>() {
+                        @Override public void onReceiveValue(JSONObject payload) {
+                            if (!finished.compareAndSet(false, true)) return;
+                            resultRef.set(payload);
+                            latch.countDown();
+                            runOnUiThread(cleanupUi);
+                        }
+                    };
+
+                    wv.setWebViewClient(new WebViewClient() {
+                        @Override
+                        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                            try {
+                                Uri u = request == null ? null : request.getUrl();
+                                if (u == null) return null;
+                                String s = u.toString();
+                                String low = s.toLowerCase(Locale.US);
+                                String clean = low.split("[?#]")[0];
+                                if (!(s.startsWith("http://") || s.startsWith("https://"))) return null;
+                                if (s.contains("127.0.0.1") || s.contains("localhost")) return null;
+                                if (DownloadManager.isSegmentUrl(s, "", 0)) return null;
+                                if (clean.matches(".*\\.(?:ts|m4s|key|bin|vtt|srt|ass|jpg|jpeg|png|webp|gif|svg|css|js|woff2?|mpd)$")) {
+                                    return null;
+                                }
+                                if (low.matches(".*(?:/notifications/|/custom-banner/|/banner/|/ads?/|/promo/|/(?:icon|ad|logo|thumb|preview)\\.(?:mp4|webm|m4v)).*")) {
+                                    return null;
+                                }
+                                boolean isHls = clean.endsWith(".m3u8") || low.contains(".m3u8?") || low.contains("mpegurl");
+                                boolean isDirect = clean.matches(".*\\.(?:mp4|webm|m4v|mov|mkv)$");
+                                if (!isHls && !isDirect) return null;
+
+                                JSONObject out = new JSONObject();
+                                out.put("url", s);
+                                out.put("kind", isHls ? "hls" : "mp4");
+                                JSONObject hdrs = new JSONObject();
+                                Map<String, String> rh = request.getRequestHeaders();
+                                String capRef = referer != null && !referer.isEmpty() ? referer : embedUrl;
+                                String capOrig = "";
+                                if (rh != null) {
+                                    for (Map.Entry<String, String> e : rh.entrySet()) {
+                                        if (e.getKey() == null || e.getValue() == null) continue;
+                                        String lk = e.getKey().toLowerCase(Locale.US);
+                                        if ("referer".equals(lk) && !e.getValue().isEmpty()) capRef = e.getValue();
+                                        else if ("origin".equals(lk) && !e.getValue().isEmpty()) capOrig = e.getValue();
+                                        else if ("user-agent".equals(lk) && !e.getValue().isEmpty()) hdrs.put("userAgent", e.getValue());
+                                    }
+                                }
+                                if (capOrig.isEmpty() && capRef != null && !capRef.isEmpty()) {
+                                    try {
+                                        URL ru = new URL(capRef);
+                                        int port = ru.getPort();
+                                        capOrig = ru.getProtocol() + "://" + ru.getHost() + (port > 0 ? (":" + port) : "");
+                                    } catch (Exception ignored) {}
+                                }
+                                if (capRef != null && !capRef.isEmpty()) hdrs.put("referer", capRef);
+                                if (!capOrig.isEmpty()) hdrs.put("origin", capOrig);
+                                if (!hdrs.has("userAgent") && uaHolder[0] != null) hdrs.put("userAgent", uaHolder[0]);
+                                try {
+                                    String ck = CookieManager.getInstance().getCookie(s);
+                                    if (ck == null || ck.isEmpty()) ck = CookieManager.getInstance().getCookie(capRef);
+                                    if (ck != null && !ck.isEmpty()) hdrs.put("cookie", ck);
+                                } catch (Exception ignored) {}
+                                out.put("headers", hdrs);
+                                out.put("ref", capRef == null ? "" : capRef);
+
+                                boolean isMaster = low.contains("master.m3u8") || (isHls && !low.contains("index-s") && !low.contains("index_s"));
+                                if (isMaster || isDirect) {
+                                    finishCapture.onReceiveValue(out);
+                                } else {
+                                    if (pendingBest.get() == null) pendingBest.set(out);
+                                    if (settleTick[0] != null) overlayHandler.postDelayed(settleTick[0], 350L);
+                                }
+                            } catch (Exception ignored) {}
+                            return null;
+                        }
+                    });
+
+                    settleTick[0] = new Runnable() {
+                        @Override public void run() {
+                            JSONObject best = pendingBest.get();
+                            if (best != null) finishCapture.onReceiveValue(best);
+                        }
+                    };
+
+                    FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(1, 1);
+                    lp.leftMargin = -2;
+                    lp.topMargin = -2;
+                    wv.setAlpha(0f);
+                    root.addView(wv, lp);
+
+                    final Runnable[] poll = new Runnable[1];
+                    poll[0] = new Runnable() {
+                        private int n = 0;
+                        @Override public void run() {
+                            if (finished.get() || wvRef.get() != wv) return;
+                            if (++n > 14) return;
+                            try {
+                                wv.evaluateJavascript(
+                                    "(function(){try{"
+                                    + "var vs=document.querySelectorAll('video,audio');"
+                                    + "for(var i=0;i<vs.length;i++){vs[i].muted=true;vs[i].volume=0;if(vs[i].paused&&vs[i].play)vs[i].play().catch(function(){});}"
+                                    + "var sels=['.jw-icon-display','.plyr__control--overlaid','.vjs-big-play-button','[aria-label*=\\\"play\\\" i]','button[class*=\\\"play\\\" i]','.play-btn'];"
+                                    + "for(var s=0;s<sels.length;s++){var b=document.querySelector(sels[s]);if(b&&b.click){try{b.click();}catch(e){}}}"
+                                    + "var v=document.querySelector('video');if(v){var u=v.currentSrc||v.src||'';if(/^https?:\\/\\//i.test(u))return u;}"
+                                    + "}catch(e){}return '';})()",
+                                    new ValueCallback<String>() {
+                                        @Override public void onReceiveValue(String value) {
+                                            if (finished.get()) return;
+                                            String u = "";
+                                            try {
+                                                Object o = value == null ? null : new org.json.JSONTokener(value).nextValue();
+                                                if (o instanceof String) u = (String) o;
+                                            } catch (Exception ignored) {}
+                                            if (!u.isEmpty() && !u.toLowerCase(Locale.US).contains(".mpd")) {
+                                                try {
+                                                    JSONObject out = new JSONObject();
+                                                    out.put("url", u);
+                                                    out.put("kind", u.toLowerCase(Locale.US).contains(".m3u8") ? "hls" : "mp4");
+                                                    JSONObject hdrs = new JSONObject();
+                                                    String capRef = referer != null && !referer.isEmpty() ? referer : embedUrl;
+                                                    hdrs.put("referer", capRef);
+                                                    if (uaHolder[0] != null) hdrs.put("userAgent", uaHolder[0]);
+                                                    out.put("headers", hdrs);
+                                                    out.put("ref", capRef);
+                                                    finishCapture.onReceiveValue(out);
+                                                    return;
+                                                } catch (Exception ignored) {}
+                                            }
+                                            if (!finished.get() && wvRef.get() == wv) overlayHandler.postDelayed(poll[0], 900L);
+                                        }
+                                    });
+                            } catch (Exception ignored) {}
+                        }
+                    };
+                    overlayHandler.postDelayed(poll[0], 900L);
+                    overlayHandler.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            if (finished.compareAndSet(false, true)) {
+                                JSONObject best = pendingBest.get();
+                                resultRef.set(best);
+                                latch.countDown();
+                                cleanupUi.run();
+                            }
+                        }
+                    }, capMs);
+
+                    if (referer != null && !referer.isEmpty()) {
+                        wv.loadUrl(embedUrl, Collections.singletonMap("Referer", referer));
+                    } else {
+                        wv.loadUrl(embedUrl);
+                    }
+                } catch (Exception e) {
+                    if (finished.compareAndSet(false, true)) latch.countDown();
+                }
+            }
+        });
+
+        try {
+            latch.await(capMs + 1000L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {}
+        return resultRef.get();
+    }
+
     /* A provider shell is only a means to a stream. When one answers with a
        dead page (500, "something went wrong", player config error) the next
        source in the ladder is loaded automatically. */
@@ -483,10 +727,14 @@ public class MainActivity extends Activity {
                 ws.setDatabaseEnabled(true);
                 ws.setMediaPlaybackRequiresUserGesture(false);
                 ws.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-                ws.setJavaScriptCanOpenWindowsAutomatically(true);
+                ws.setJavaScriptCanOpenWindowsAutomatically(false);
                 ws.setSupportMultipleWindows(false);
                 ws.setLoadsImagesAutomatically(true);
                 ws.setCacheMode(WebSettings.LOAD_DEFAULT);
+                try {
+                    String ua = ws.getUserAgentString();
+                    if (ua != null) ws.setUserAgentString(ua.replace("; wv", "").replace("Version/4.0 ", ""));
+                } catch (Exception ignored) {}
                 CookieManager.getInstance().setAcceptCookie(true);
                 CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
                 wv.setWebChromeClient(new WebChromeClient() {
@@ -522,7 +770,6 @@ public class MainActivity extends Activity {
                         if (u == null) return false;
                         String s = u.toString();
                         if (s.startsWith("http://") || s.startsWith("https://") || s.startsWith("about:")) return false;
-                        try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
                         return true;
                     }
                     @Override

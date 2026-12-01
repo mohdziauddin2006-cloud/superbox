@@ -531,19 +531,22 @@ const YT_PIPED = [
 ];
 
 async function fetchJSONUrl(u, ms, headers) {
-  const ctl = new AbortController();
-  const tm = setTimeout(function () { ctl.abort(); }, ms || 12000);
-  try {
-    const r = await fetch(u, { headers: Object.assign({ 'User-Agent': UA, 'Accept': 'application/json' }, headers || {}), signal: ctl.signal, redirect: 'follow' });
-    if (!r.ok) return null;
-    const body = await r.text();
-    if (!body || body.trim().charAt(0) === '<') return null;
-    return JSON.parse(body);
-  } catch (e) {
-    return null;
-  } finally {
-    clearTimeout(tm);
-  }
+  const run = async (fn) => {
+    const ctl = new AbortController();
+    const tm = setTimeout(function () { ctl.abort(); }, ms || 8000);
+    try {
+      const r = await fn(u, { headers: Object.assign({ 'User-Agent': UA, 'Accept': 'application/json' }, headers || {}), signal: ctl.signal, redirect: 'follow' });
+      if (!r.ok) return null;
+      const body = await r.text();
+      if (!body || body.trim().charAt(0) === '<') return null;
+      return JSON.parse(body);
+    } catch (e) {
+      return null;
+    } finally {
+      clearTimeout(tm);
+    }
+  };
+  return (await run(fetch)) || (await run(directFetch));
 }
 
 async function ytInnertube(endpoint, body, ms) {
@@ -622,7 +625,11 @@ async function ytSearch(q, limit) {
 async function ytTrending(limit) {
   const j = await ytInnertube('browse', { context: { client: YT_CLIENT }, browseId: 'FEtrending' }, 14000);
   let items = ytVideos(j);
-  if (!items.length) items = await ytSearch('trending videos', limit || 30);
+  if (items.length < 10) {
+    const more = await ytSearch('trending music gaming movie trailers', limit || 30);
+    const seen = new Set(items.map(function (x) { return x.id; }));
+    more.forEach(function (x) { if (!seen.has(x.id)) { seen.add(x.id); items.push(x); } });
+  }
   return items.slice(0, limit || 30);
 }
 
@@ -655,10 +662,12 @@ async function ytStream(id) {
       const j = await fetchJSONUrl(h + '/streams/' + encodeURIComponent(vid), 8000);
       if (!j) return null;
       const vids = (j.videoStreams || []).filter(function (v) {
-        return v && v.url && /video\/mp4/i.test(v.mime || '') && v.videoOnly === false;
+        return v && v.url && /video\/mp4/i.test(v.mimeType || v.mime || '') && v.videoOnly === false;
       });
       const best = vids.filter(function (v) { return /360p|480p|720p/i.test(v.quality || ''); })[0] || vids[0];
-      return best && best.url ? { ok: true, type: 'direct', url: best.url, proxy: ytProxy(best.url, 'https://piped.video/'), source: 'piped', title: j.title || '' } : null;
+      if (best && best.url) return { ok: true, type: 'direct', url: best.url, proxy: ytProxy(best.url, 'https://piped.video/'), source: 'piped', title: j.title || '' };
+      if (j.hls) return { ok: true, type: 'hls', url: j.hls, proxy: 'http://127.0.0.1:' + LIVE_PORT + '/hls?url=' + encodeURIComponent(j.hls) + '&ref=' + encodeURIComponent('https://piped.video/'), source: 'piped-hls', title: j.title || '' };
+      return null;
     })());
   });
   YT_INVIDIOUS.forEach(function (h) {
@@ -674,8 +683,8 @@ async function ytStream(id) {
   });
   let out = await ytFirst(tasks);
   if (!out) {
-    const embed = 'https://www.youtube-nocookie.com/embed/' + encodeURIComponent(vid) + '?autoplay=1&rel=0&modestbranding=1&playsinline=1&iv_load_policy=3';
-    out = { ok: true, type: 'embed', url: embed, source: 'youtube-nocookie' };
+    const embed = 'http://127.0.0.1:' + LIVE_PORT + '/yt-embed?id=' + encodeURIComponent(vid);
+    out = { ok: true, type: 'embed', url: embed, source: 'youtube-embed' };
   }
   YT_STREAM_CACHE.set(vid, { t: Date.now(), v: out });
   if (YT_STREAM_CACHE.size > 80) { const now = Date.now(); for (const [k, v] of YT_STREAM_CACHE) { if (now - v.t > 600000) YT_STREAM_CACHE.delete(k); } }
@@ -806,7 +815,7 @@ async function epornerSources(pageUrl, html, force) {
     if (!vid) return null;
     /* The client aborts /extract at 13s. Bound all retries under that cap so a
        stalled mirror cannot eat the whole click window. */
-    const epDeadline = Date.now() + 11000;
+    const epDeadline = Date.now() + 9000;
     const epBudget = function (cap) { return Math.max(1200, Math.min(cap, epDeadline - Date.now())); };
 
     /* 1. Session continuity: the watch page is what sets the cookies the
@@ -1210,7 +1219,7 @@ function hindidramaCached(title) {
    the raw site page). */
 async function kdRoute(html, url, rawTitle) {
   const t0 = Date.now();
-  const left = function () { return 30000 - (Date.now() - t0); };
+  const left = function () { return 11000 - (Date.now() - t0); };
   const title = kdTitleFrom(html, url, rawTitle);
   const jobs = [];
   /* A) kdramasmaza's own file mirrors. */
@@ -1291,10 +1300,10 @@ function hdServers(embedHtml) {
    FOREIGN referer (hindidrama etc.) with a connection reset - only the site's
    own origin works, so that is what we send. */
 async function hdStreamtape(stpUrl) {
-  const deadline = Date.now() + 30000;
+  const deadline = Date.now() + 9000;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const ms = Math.max(5000, Math.min(10000, deadline - Date.now()));
+      const ms = Math.max(3500, Math.min(6000, deadline - Date.now()));
       const r = await grab(stpUrl, 'https://streamtape.com/', undefined, undefined, ms);
       if (r && r.ok) {
         const html = await r.text();
@@ -1316,7 +1325,18 @@ async function hdStreamtape(stpUrl) {
             } catch (e) { return ''; }
           }));
           const loc = locs.find((x) => x && /tapecontent|streamtape/i.test(x));
-          if (loc) return loc.replace(/^\/\//, 'https://');
+          if (loc) {
+            const fixed = loc.replace(/^\/\//, 'https://');
+            try {
+              const pr = await fetch(fixed, {
+                headers: { 'User-Agent': UA, Referer: 'https://streamtape.com/', Range: 'bytes=0-63' },
+                redirect: 'follow', signal: AbortSignal.timeout(6000)
+              });
+              const pct = String(pr.headers.get('content-type') || '');
+              try { if (pr.body) pr.body.cancel(); } catch (e) {}
+              if (pr.status >= 200 && pr.status < 400 && !/json|html|text/i.test(pct)) return fixed;
+            } catch (e) {}
+          }
         }
       }
     } catch (e) {}
@@ -2016,7 +2036,7 @@ async function r34Feed(tags) {
   ];
   const wanted = String(tags || 'animated').trim() || 'animated';
   const attempts = [wanted];
-  if (wanted.indexOf(' ') > 0) attempts.push(wanted.split(' ')[0]);
+  if (wanted !== 'mp4') attempts.push('mp4');
   /* Both upstream feeds are requested CONCURRENTLY. The previous sequential
      source loop waited out a slow/down first host before even trying the
      second one, which made the 18+ vault feel stuck. Promise.all keeps the
@@ -2069,6 +2089,7 @@ function sendJSON(res, code, obj) {
 function hdr(res){
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', '*');
+  res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
 }
 /* Cloudflare clearance cookies for scraper hosts - pushed from the app's
@@ -2088,7 +2109,7 @@ function cookFor(host) {
    MangaDex's API also refuses WARP egress with "Bot challenge not passed"
    while the same request succeeds from the host connection. Its catalogue,
    feed and cover hosts therefore ride the direct agent too. */
-const MEDIA_DIRECT_RE = /(^|\.)hakunaymatata\.com$/i;
+const MEDIA_DIRECT_RE = /(^|\.)(?:hakunaymatata\.com|aoneroom\.com|flixcdn\.cyou|fcxmb\.com|goldenkite\.top|mintblade\.top|vidprime\.top|vidfast\.pro|vidfast\.vc|vidlink\.pro|videasy\.net|videasy\.to|vidsrc\.pm|vidsrc\.to|vidsrc\.mov|vidsrc\.cc|vixsrc\.to|embedwave\.cc|vidcore\.org|archive\.org|googlevideo\.com|boldmaal\.com|huangguo\.chat|huangguodrama\.ai|1hanime\.com)$/i;
 const API_DIRECT_RE = /(^|\.)mangadex\.org$/i;
 let directAgent = null;
 function isMediaDirect(url) {
@@ -2158,7 +2179,40 @@ function pipeBody(r, res) {
   try { src.pipe(res); } catch (e) { kill(); try { res.end(); } catch (e2) {} }
 }
 
-async function grab(url, referer, range, ua, ms, externalSignal){
+const PROXY_HDR_MAP = new Map();
+let PROXY_HDR_SEQ = 0;
+function registerProxyHeaders(hdrs) {
+  if (!hdrs || typeof hdrs !== 'object') return '';
+  const bag = {};
+  if (hdrs.referer || hdrs.Referer) bag.referer = String(hdrs.referer || hdrs.Referer);
+  if (hdrs.origin || hdrs.Origin) bag.origin = String(hdrs.origin || hdrs.Origin);
+  if (hdrs.cookie || hdrs.Cookie) bag.cookie = String(hdrs.cookie || hdrs.Cookie);
+  if (hdrs.userAgent || hdrs['user-agent'] || hdrs['User-Agent']) {
+    bag.userAgent = String(hdrs.userAgent || hdrs['user-agent'] || hdrs['User-Agent']);
+  }
+  if (!Object.keys(bag).length) return '';
+  const keyStr = JSON.stringify(bag);
+  const now = Date.now();
+  for (const [id, ent] of PROXY_HDR_MAP) {
+    if (now - ent.t > 1800000) PROXY_HDR_MAP.delete(id);
+    else if (ent.key === keyStr) { ent.t = now; return id; }
+  }
+  while (PROXY_HDR_MAP.size >= 400) {
+    PROXY_HDR_MAP.delete(PROXY_HDR_MAP.keys().next().value);
+  }
+  const hid = 'h' + (++PROXY_HDR_SEQ).toString(36) + '_' + now.toString(36);
+  PROXY_HDR_MAP.set(hid, Object.assign({ key: keyStr, t: now }, bag));
+  return hid;
+}
+function getProxyHeaders(hid) {
+  if (!hid) return null;
+  const ent = PROXY_HDR_MAP.get(String(hid));
+  if (!ent) return null;
+  if (Date.now() - ent.t > 1800000) { PROXY_HDR_MAP.delete(String(hid)); return null; }
+  return ent;
+}
+
+async function grab(url, referer, range, ua, ms, externalSignal, extraOrigin, extraCookie){
   const budget = ms || 12000;
   /* MangaDex's API turns a browser UA away with a bot-challenge redirect
      ("if this isn't a browser, don't send a browser UA"), which left the
@@ -2175,10 +2229,9 @@ async function grab(url, referer, range, ua, ms, externalSignal){
   try {
     const o = new URL(url).origin;
     h.Referer = referer || (o + '/');
-    /* Do not synthesize Origin on plain GETs. A browser only sends it for
-       CORS/POST; some player CDNs (morencius) answer the synthetic header
-       with a Cloudflare stall, which timed out the vidhide HLS fallback. */
-    const ck = cookFor(new URL(url).hostname);
+    if (extraOrigin) h.Origin = String(extraOrigin);
+    /* Do not synthesize Origin on plain GETs unless caller passed an explicit CORS Origin. */
+    const ck = extraCookie ? String(extraCookie) : cookFor(new URL(url).hostname);
     if (ck) h['Cookie'] = ck;
   } catch (e) {}
   if (range) h.Range = range;
@@ -2195,10 +2248,18 @@ async function grab(url, referer, range, ua, ms, externalSignal){
     for (let attempt = 0; attempt <= 2; attempt++) {
       const ctl = new AbortController();
       const timer = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, budget);
+      /* On final retry, if primary Shield fetch failed or timed out, bypass cleanly to directFetch. */
+      const fn = (attempt === 2 && doFetch !== directFetch) ? directFetch : doFetch;
       try {
         const sig = externalSignal ? AbortSignal.any([ctl.signal, externalSignal]) : ctl.signal;
-        const resp = await doFetch(url, { headers: h, redirect: 'follow', signal: sig });
+        const resp = await fn(url, { headers: h, redirect: 'follow', signal: sig });
         clearTimeout(timer);
+        if (fn !== directFetch && (resp.status === 502 || resp.status === 504)) {
+          try { if (resp.body) resp.body.cancel(); } catch (e) {}
+          const dResp = await directFetch(url, { headers: h, redirect: 'follow', signal: sig });
+          try { if (global.__superboxLog) global.__superboxLog('GRAB', 'direct-fb ' + dResp.status + ' ' + String(url).slice(0, 100)); } catch (e) {}
+          return dResp;
+        }
         try { if (global.__superboxLog) global.__superboxLog('GRAB', 'ok ' + resp.status + ' ' + String(url).slice(0, 100)); } catch (e) {}
         return resp;
       } catch (e) {
@@ -2206,9 +2267,9 @@ async function grab(url, referer, range, ua, ms, externalSignal){
         lastErr = e;
         try { if (global.__superboxLog) global.__superboxLog('GRAB', 'err ' + String((e && e.message) || e).slice(0, 140) + ' ' + String(url).slice(0, 100)); } catch (e2) {}
         if (externalSignal && externalSignal.aborted) throw e;
-        if (attempt >= 2 || !isTransientNetError(e)) throw e;
+        if (attempt >= 2 || (!isTransientNetError(e) && doFetch === directFetch)) throw e;
         try { if (global.__superboxLog) global.__superboxLog('WARN', 'fetch retry ' + (attempt + 1) + '/2: ' + String((e && e.message) || e).slice(0, 140)); } catch (e2) {}
-        await netSleep(300 + attempt * 600);
+        await netSleep(250 + attempt * 400);
       }
     }
     throw lastErr || new Error('network error');
@@ -2405,9 +2466,9 @@ async function mediaStreamWindow(res, url, ref, start, reqEnd, total, ua) {
    window as a small header slice plus parallel siblings, then replay in order.
    Unlike the generic window cache this is per-request and never reused: signed
    URLs expire, and a failed set of slices must not wedge the next attempt. */
-const DIRECT_WINDOW = 16 * 1024 * 1024;
+const DIRECT_WINDOW = 6 * 1024 * 1024;
 const DIRECT_FIRST = 256 * 1024;
-const DIRECT_PARTS = 24;
+const DIRECT_PARTS = 8;
 async function directRangeBuffer(url, ref, start, end, ua, signal) {
   const want = end - start + 1;
   for (let i = 0; i < 3; i++) {
@@ -2424,10 +2485,11 @@ async function directRangeBuffer(url, ref, start, end, ua, signal) {
   }
   return null;
 }
-async function mediaDirectWindow(res, url, ref, start, total, ua, cap) {
+async function mediaDirectWindow(res, url, ref, start, total, ua, cap, wantEnd) {
   const maxWin = Math.min(cap || DIRECT_WINDOW, DIRECT_WINDOW);
   const bstart = Math.max(0, start);
-  const bend = Math.min(total - 1, bstart + maxWin - 1);
+  const capEnd = bstart + maxWin - 1;
+  const bend = Math.min(total - 1, wantEnd != null ? Math.min(wantEnd, capEnd) : capEnd);
   const len = bend - bstart + 1;
   if (len <= 0) return false;
   const parts = [];
@@ -2742,6 +2804,415 @@ function shield() {
   try { return require('./vpn'); } catch (e) { return null; }
 }
 
+const SESSION_STREAM_TTL = 20 * 60 * 1000;
+const SESSION_STREAM_CACHE = new Map();
+const TMDB_DL_PROVIDERS = [
+  { id: 'vidsrc_pm', name: 'VidSrc.pm', m: 'https://vidsrc.pm/embed/movie/{id}', t: 'https://vidsrc.pm/embed/tv/{id}/{s}/{e}' },
+  { id: 'vidfast', name: 'VidFast', m: 'https://vidfast.pro/movie/{id}', t: 'https://vidfast.pro/tv/{id}/{s}/{e}' },
+  { id: 'vidlink', name: 'VidLink', m: 'https://vidlink.pro/movie/{id}', t: 'https://vidlink.pro/tv/{id}/{s}/{e}' },
+  { id: 'videasy', name: 'Videasy', m: 'https://player.videasy.net/movie/{id}', t: 'https://player.videasy.net/tv/{id}/{s}/{e}' },
+  { id: 'vidcore', name: 'VidCore', m: 'https://vidcore.org/embed/movie/{id}', t: 'https://vidcore.org/embed/tv/{id}/{s}/{e}' },
+  { id: 'embedwave', name: 'EmbedWave', m: 'https://embedwave.cc/embed/movie/{id}', t: 'https://embedwave.cc/embed/tv/{id}/{s}/{e}' },
+  { id: 'vidsrc_to', name: 'VidSrc.to', m: 'https://vidsrc.to/embed/movie/{id}', t: 'https://vidsrc.to/embed/tv/{id}/{s}/{e}' },
+  { id: 'vixsrc', name: 'VixSrc', m: 'https://vixsrc.to/movie/{id}', t: 'https://vixsrc.to/tv/{id}/{s}/{e}' }
+];
+
+function normStreamKeyPart(s) {
+  return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+function buildStreamCacheKeys(meta) {
+  const m = meta || {};
+  const item = (m.item && typeof m.item === 'object') ? m.item : m;
+  const se = Number(m.season != null ? m.season : (item.season != null ? item.season : (m.se || 0))) || 0;
+  const ep = Number(m.episode != null ? m.episode : (item.episode != null ? item.episode : (m.ep || 0))) || 0;
+  const keys = [];
+  const tmdbId = Number(m.tmdb || item.tmdb || 0) || 0;
+  const mt = String(m.mt || item.mt || (se > 0 || ep > 0 ? 'tv' : 'movie')).toLowerCase() === 'tv' ? 'tv' : 'movie';
+  if (tmdbId > 0) keys.push('tmdb:' + tmdbId + ':' + mt + ':' + se + ':' + ep);
+  const alId = Number(m.al || m.alId || item.al || item.alId || 0) || 0;
+  if (alId > 0) keys.push('al:' + alId + ':' + se + ':' + ep);
+  const sid = String(m.subjectId || item.subjectId || (item.mb && item.mb.subjectId) || '').trim();
+  if (sid) keys.push('mb:' + sid + ':' + se + ':' + ep);
+  const pg = String(m.pageUrl || m.page || item.u || '').trim();
+  if (/^https?:/i.test(pg)) keys.push('page:' + (normPageKey(pg) || pg) + ':' + se + ':' + ep);
+  const title = normStreamKeyPart(m.seriesTitle || m.title || item.t || item.title || '');
+  if (title) keys.push('title:' + title + ':' + se + ':' + ep);
+  return keys;
+}
+function recordSessionStream(payload) {
+  if (!payload || !payload.url || !/^https?:/i.test(String(payload.url))) return null;
+  const keys = buildStreamCacheKeys(payload);
+  if (!keys.length) return null;
+  const entry = {
+    url: String(payload.url),
+    masterUrl: String(payload.masterUrl || payload.url),
+    kind: String(payload.kind || (/\.m3u8/i.test(payload.url) ? 'hls' : 'mp4')),
+    ref: String(payload.ref || (payload.headers && payload.headers.referer) || ''),
+    headers: payload.headers && typeof payload.headers === 'object' ? Object.assign({}, payload.headers) : {},
+    variants: Array.isArray(payload.variants) ? payload.variants.slice(0, 12) : [],
+    quality: String(payload.quality || ''),
+    source: String(payload.source || 'session-cache'),
+    ts: Date.now()
+  };
+  keys.forEach(function (k) { SESSION_STREAM_CACHE.set(k, entry); });
+  if (SESSION_STREAM_CACHE.size > 300) {
+    const cutoff = Date.now() - SESSION_STREAM_TTL;
+    for (const [k, v] of SESSION_STREAM_CACHE) {
+      if (v.ts < cutoff) SESSION_STREAM_CACHE.delete(k);
+    }
+  }
+  return entry;
+}
+function lookupSessionStream(params) {
+  const keys = buildStreamCacheKeys(params);
+  const now = Date.now();
+  for (let i = 0; i < keys.length; i++) {
+    const hit = SESSION_STREAM_CACHE.get(keys[i]);
+    if (hit) {
+      if (now - hit.ts > SESSION_STREAM_TTL) {
+        SESSION_STREAM_CACHE.delete(keys[i]);
+        continue;
+      }
+      return hit;
+    }
+  }
+  return null;
+}
+
+function selectPreferredVariant(variants, preferredQuality) {
+  const list = Array.isArray(variants) ? variants.filter(function (v) { return v && v.url; }) : [];
+  if (!list.length) return null;
+  const wantH = Number(String(preferredQuality || '').replace(/[^\d]/g, '')) || 0;
+  const sorted = list.slice().sort(function (a, b) {
+    return (Number(b.height) || 0) - (Number(a.height) || 0) || (Number(b.bandwidth) || 0) - (Number(a.bandwidth) || 0);
+  });
+  if (!wantH) return sorted[0];
+  const exact = sorted.find(function (v) { return Number(v.height) === wantH; });
+  if (exact) return exact;
+  const le = sorted.find(function (v) { return Number(v.height) > 0 && Number(v.height) <= wantH; });
+  return le || sorted[0];
+}
+
+async function resolveTmdbIdForMeta(item, title, season, episode) {
+  const it = item || {};
+  const existing = Number(it.tmdb || 0) || 0;
+  const isAl = it.src === 'al' || !!(it.al || it.alId);
+  if (existing > 0 && !isAl) {
+    const mt = (it.mt === 'tv' || it.mt === 'movie') ? it.mt : ((it.seasons || Number(season) > 0 || Number(episode) > 0) ? 'tv' : 'movie');
+    return { id: existing, mt: mt };
+  }
+  const candidates = [title, it.t, it.title, it.en, it.romaji]
+    .map(function (s) { return String(s || '').replace(/\s*\(\d{4}\)\s*$/, '').trim(); })
+    .filter(function (s, idx, arr) { return s.length > 0 && arr.indexOf(s) === idx; });
+  const wantTv = it.mt === 'tv' || Number(season) > 0 || Number(episode) > 0 || isAl || Number(it.episodes) > 1;
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      const hit = await tmdbByTitle(candidates[i], wantTv);
+      if (hit && hit.tmdb) {
+        return { id: Number(hit.tmdb), mt: hit.type === 'tv' ? 'tv' : 'movie' };
+      }
+    } catch (e) {}
+  }
+  return null;
+}
+
+async function raceOffscreenEmbeds(urls, opts) {
+  if (typeof global.__superboxEmbedExtract !== 'function' || !Array.isArray(urls) || !urls.length) return null;
+  const o = opts || {};
+  const pairTimeout = Number(o.timeoutMs) || 6500;
+  const concur = Math.max(1, Math.min(4, Number(o.concurrency) || 4));
+  const extSignal = o.signal || null;
+  for (let i = 0; i < urls.length; i += concur) {
+    if (extSignal && extSignal.aborted) return null;
+    const batch = urls.slice(i, i + concur);
+    const ac = new AbortController();
+    const onExtAbort = function () { try { ac.abort(); } catch (e) {} };
+    if (extSignal) extSignal.addEventListener('abort', onExtAbort, { once: true });
+    const res = await new Promise(function (resolve) {
+      let pending = batch.length;
+      let settled = false;
+      batch.forEach(function (entry) {
+        const u = typeof entry === 'string' ? entry : entry.url;
+        const name = typeof entry === 'string' ? '' : (entry.name || '');
+        Promise.resolve().then(function () {
+          return global.__superboxEmbedExtract(u, { referer: u, timeoutMs: pairTimeout, signal: ac.signal });
+        }).then(function (out) {
+          pending--;
+          if (!settled && out && out.url && /^https?:/i.test(out.url)) {
+            settled = true;
+            try { ac.abort(); } catch (e) {}
+            resolve(Object.assign({}, out, { embedUrl: u, providerName: name }));
+            return;
+          }
+          if (!settled && pending <= 0) resolve(null);
+        }).catch(function () {
+          pending--;
+          if (!settled && pending <= 0) resolve(null);
+        });
+      });
+    });
+    if (extSignal) extSignal.removeEventListener('abort', onExtAbort);
+    if (res && res.url) return res;
+  }
+  return null;
+}
+
+/**
+ * Shared stream resolver for Detail Download, Batch Episode Download, Player Download,
+ * and mid-download re-resolution. Mirrors Playback extraction order plus hidden
+ * offscreen embed capture and master HLS variant parsing.
+ */
+async function resolveDownloadableSource(params) {
+  const p = params || {};
+  const item = (p.item && typeof p.item === 'object') ? p.item : {};
+  const season = Number(p.season != null ? p.season : (item.season != null ? item.season : (p.se || 0))) || 0;
+  const episode = Number(p.episode != null ? p.episode : (item.episode != null ? item.episode : (p.ep || 0))) || 0;
+  const preferredQuality = String(p.preferredQuality || p.quality || '').trim();
+  const title = String(p.title || item.t || item.title || '').trim();
+  const pageUrl = String(p.pageUrl || p.page || item.u || '').trim();
+  const directCandidate = String(p.streamUrl || p.url || item.directUrl || '').trim();
+  const poster = String(p.poster || item.img || item.poster || '').trim();
+  const allowHiddenEmbed = p.allowHiddenEmbed !== false;
+  const exUrls = new Set((Array.isArray(p.excludeUrls) ? p.excludeUrls : []).map(function (x) { return String(x || '').trim(); }).filter(Boolean));
+  const exProvs = new Set((Array.isArray(p.excludeProviders) ? p.excludeProviders : []).map(function (x) { return String(x || '').toLowerCase().trim(); }).filter(Boolean));
+
+  const finalize = async function (raw) {
+    if (!raw || !raw.url || !/^https?:/i.test(raw.url)) return null;
+    if (exUrls.has(String(raw.url).trim())) return null;
+    if (raw.source && exProvs.has(String(raw.source).toLowerCase().trim())) return null;
+    const hdrs = Object.assign({}, raw.headers || {});
+    if (raw.ref && !hdrs.referer) hdrs.referer = raw.ref;
+    if (hdrs.referer && !hdrs.origin) {
+      try { hdrs.origin = new URL(hdrs.referer).origin; } catch (e) {}
+    }
+    let variants = Array.isArray(raw.variants) ? raw.variants.slice() : [];
+    let duration = Number(raw.duration) || 0;
+    let total = Number(raw.size) || 0;
+    let kind = String(raw.kind || (/\.m3u8(\?|#|$)/i.test(raw.url) ? 'hls' : (/\.mpd(\?|#|$)/i.test(raw.url) ? 'dash' : 'mp4')));
+    if (kind === 'dash') return null;
+    if (!variants.length && dl() && typeof dl().probeStreamForPicker === 'function') {
+      try {
+        const pr = await dl().probeStreamForPicker({
+          url: raw.url,
+          ref: hdrs.referer || raw.ref || '',
+          headers: hdrs,
+          kind: kind,
+          quality: preferredQuality
+        });
+        if (pr && pr.ok) {
+          kind = pr.kind || kind;
+          if (Array.isArray(pr.variants) && pr.variants.length) variants = pr.variants;
+          if (pr.duration > 0) duration = pr.duration;
+          if (pr.total > 0 && !total) total = pr.total;
+        }
+      } catch (e) {}
+    }
+    const picked = selectPreferredVariant(variants, preferredQuality);
+    const chosenUrl = (picked && picked.url) ? picked.url : raw.url;
+    const chosenLabel = (picked && picked.label) ? picked.label : (preferredQuality || 'Auto');
+    const chosenKind = (picked && picked.kind) ? picked.kind : kind;
+    const hid = registerProxyHeaders(hdrs);
+    const out = {
+      ok: true,
+      url: chosenUrl,
+      masterUrl: raw.url,
+      kind: chosenKind === 'hls' ? 'hls' : (chosenKind === 'audio' ? 'audio' : 'mp4'),
+      ref: hdrs.referer || raw.ref || '',
+      headers: hdrs,
+      hid: hid,
+      quality: chosenLabel,
+      variants: variants,
+      duration: duration,
+      size: (picked && picked.size) || total || 0,
+      source: raw.source || 'resolver',
+      title: title,
+      poster: poster
+    };
+    recordSessionStream({
+      item: item, tmdb: p.tmdb || item.tmdb, mt: p.mt || item.mt, al: p.al || item.al,
+      subjectId: p.subjectId || item.subjectId, season: season, episode: episode,
+      pageUrl: pageUrl, title: title, poster: poster,
+      url: out.masterUrl, masterUrl: out.masterUrl, kind: out.kind, ref: out.ref,
+      headers: out.headers, variants: out.variants, quality: out.quality, source: out.source
+    });
+    return out;
+  };
+
+  /* Step 1: Reuse already verified stream from the active playback session cache. */
+  if (!p.skipCache) {
+    const cached = lookupSessionStream({
+      item: item, tmdb: p.tmdb || item.tmdb, mt: p.mt || item.mt, al: p.al || item.al,
+      subjectId: p.subjectId || item.subjectId, season: season, episode: episode,
+      pageUrl: pageUrl, title: title
+    });
+    if (cached && cached.url) {
+      const done = await finalize(cached);
+      if (done) return done;
+    }
+  }
+
+  /* Step 2a: Direct stream URL passed explicitly or on item metadata. */
+  if (/^https?:\/\//i.test(directCandidate) && !isDirectBadUrl(directCandidate)) {
+    const done = await finalize({
+      url: directCandidate,
+      kind: /\.m3u8(\?|#|$)/i.test(directCandidate) ? 'hls' : 'mp4',
+      ref: pageUrl || '',
+      headers: p.headers,
+      source: 'direct'
+    });
+    if (done) return done;
+  }
+
+  /* Step 2b: YouTube stream resolver. */
+  const ytId = String(item.ytId || (item.src === 'yt' ? (item.u || item.id || '') : '') || '').trim();
+  if (ytId && /^[A-Za-z0-9_-]{8,15}$/.test(ytId)) {
+    try {
+      const yt = await ytStream(ytId);
+      const list = (yt && Array.isArray(yt.formats)) ? yt.formats : [];
+      if (list.length) {
+        const picked = selectPreferredVariant(list.map(function (f) {
+          return {
+            url: f.url,
+            label: f.label || (f.height ? (f.height + 'p') : 'MP4'),
+            height: Number(f.height) || 0,
+            bandwidth: Number(f.bitrate) || 0,
+            format: 'MP4',
+            kind: 'mp4',
+            size: Number(f.size) || 0
+          };
+        }), preferredQuality);
+        if (picked && picked.url) {
+          const done = await finalize({ url: picked.url, kind: 'mp4', ref: 'https://www.youtube.com/', source: 'youtube' });
+          if (done) return done;
+        }
+      }
+    } catch (e) {}
+  }
+
+  /* Step 2c: MovieBox native stream extractor. */
+  const sid = String(p.subjectId || item.subjectId || (item.mb && item.mb.subjectId) || '').trim();
+  const dp = String(p.detailPath || item.detailPath || (item.mb && item.mb.detailPath) || '').trim();
+  if (sid && dp) {
+    try {
+      const ref = mbDetailUrl(dp);
+      const se = season > 0 ? season : 0;
+      const ep = episode > 0 ? episode : 0;
+      let j = await mbGet('/subject/play?subjectId=' + encodeURIComponent(sid) +
+        '&detailPath=' + encodeURIComponent(dp) + '&se=' + encodeURIComponent(se) + '&ep=' + encodeURIComponent(ep), ref);
+      if (!mbPlayable((j && j.data) || {})) {
+        const alt = (se === 0 && ep === 0) ? [1, 1] : [0, 0];
+        try {
+          const j2 = await mbGet('/subject/play?subjectId=' + encodeURIComponent(sid) +
+            '&detailPath=' + encodeURIComponent(dp) + '&se=' + encodeURIComponent(alt[0]) + '&ep=' + encodeURIComponent(alt[1]), ref);
+          if (mbPlayable((j2 && j2.data) || {})) j = j2;
+        } catch (e) {}
+      }
+      const sb = mbNormalizePlay(j, null, sid, dp, se, ep);
+      const qs = (sb && sb.qualities) || [];
+      if (qs.length) {
+        const variants = qs.filter(function (q) { return q && q.url; }).map(function (q) {
+          const u = /^\/\//.test(q.url) ? 'https:' + q.url : q.url;
+          const isHls = /hls/i.test(q.format || '') || /\.m3u8/i.test(u);
+          return {
+            url: u,
+            label: q.height ? (q.height + 'p') : (q.format || 'Original'),
+            height: q.height || 0,
+            bandwidth: 0,
+            format: q.format || (isHls ? 'HLS' : 'MP4'),
+            kind: isHls ? 'hls' : 'mp4',
+            size: Number(q.size) || 0,
+            duration: Number(q.duration) || 0
+          };
+        });
+        const best = selectPreferredVariant(variants, preferredQuality) || variants[0];
+        if (best && best.url) {
+          const done = await finalize({ url: best.url, kind: best.kind, ref: ref, variants: variants, duration: best.duration || 0, source: 'moviebox' });
+          if (done) return done;
+        }
+      }
+    } catch (e) {}
+  }
+
+  /* Step 2d: Custom / Archive / Vault / Episodic Page URL extractor + offscreen embed fallback. */
+  let routedTmdb = null;
+  if (/^https?:\/\//i.test(pageUrl)) {
+    const ext = await extractStreamForUrl(pageUrl, title, {
+      useHiddenWindow: allowHiddenEmbed,
+      season: season,
+      episode: episode,
+      referer: pageUrl,
+      embedTimeoutMs: 12000
+    });
+    if (ext && ext.file) {
+      const done = await finalize({
+        url: ext.file,
+        kind: ext.type === 'hls' ? 'hls' : 'mp4',
+        ref: ext.ref || pageUrl,
+        headers: ext.headers,
+        source: ext.source || 'page-extract'
+      });
+      if (done) return done;
+    } else if (ext && ext.type === 'tmdb' && ext.tmdb) {
+      routedTmdb = { id: Number(ext.tmdb) || 0, mt: ext.mt === 'tv' ? 'tv' : 'movie' };
+    }
+  }
+
+  /* Step 3: Normalize AniList / title items into TMDB ID and run Play's provider ladder
+     (static extract + parallel hidden muted offscreen BrowserWindow capture). */
+  const tmdbResolved = routedTmdb && routedTmdb.id > 0 ? routedTmdb : await resolveTmdbIdForMeta(item, title, season, episode);
+  if (tmdbResolved && tmdbResolved.id > 0) {
+    const isTv = tmdbResolved.mt === 'tv';
+    const se = season > 0 ? season : 1;
+    const ep = episode > 0 ? episode : 1;
+    const excluded = new Set((Array.isArray(p.excludeProviders) ? p.excludeProviders : []).map(function (x) {
+      return String(x || '').toLowerCase().trim();
+    }));
+    const providerUrls = TMDB_DL_PROVIDERS.filter(function (pr) {
+      return !excluded.has(String(pr.name || '').toLowerCase()) && !excluded.has(String(pr.id || '').toLowerCase());
+    }).map(function (pr) {
+      const tpl = isTv ? pr.t : pr.m;
+      return {
+        name: pr.name,
+        url: tpl.replace('{id}', String(tmdbResolved.id)).replace('{s}', String(se)).replace('{e}', String(ep))
+      };
+    });
+    if (allowHiddenEmbed && typeof global.__superboxEmbedExtract === 'function') {
+      const hit = await raceOffscreenEmbeds(providerUrls, { timeoutMs: 6500, concurrency: 4, signal: p.signal || null });
+      if (hit && hit.url) {
+        const done = await finalize({
+          url: hit.url,
+          kind: hit.kind || (/\.m3u8/i.test(hit.url) ? 'hls' : 'mp4'),
+          ref: (hit.headers && hit.headers.referer) || hit.embedUrl,
+          headers: hit.headers,
+          source: 'offscreen:' + (hit.providerName || 'embed'),
+          providerName: hit.providerName || ''
+        });
+        if (done) {
+          done.providerName = hit.providerName || '';
+          return done;
+        }
+      }
+    }
+  }
+
+  /* Step 4: Static HindiDrama fallback when title is available. */
+  if (title && /[a-z]{3}/i.test(title)) {
+    try {
+      const hb = await within(5000, function () { return hindidramaCached(title); }, null);
+      if (hb && hb.file) {
+        const done = await finalize({ url: hb.file, kind: hb.type === 'hls' ? 'hls' : 'mp4', ref: hb.ref || '', source: 'hindidrama' });
+        if (done) return done;
+      }
+    } catch (e) {}
+  }
+
+  return null;
+}
+
+function isDirectBadUrl(u) {
+  return /\.(?:html?|php|aspx?|jsp)(?:[?#]|$)/i.test(String(u || ''));
+}
+
 /* Offline downloads + Soul-style media sniffer (shared engine for the UI). */
 let downloads = null;
 try {
@@ -2749,29 +3220,17 @@ try {
   if (downloads && typeof downloads.setStreamResolver === 'function') {
     downloads.setStreamResolver(async function (it) {
       const m = (it && it.meta) || {};
-      if (m.subjectId && m.detailPath) {
-        const se = m.se != null ? m.se : (it.season || 0);
-        const ep = m.ep != null ? m.ep : (it.episode || 0);
-        const ref = mbDetailUrl(m.detailPath);
-        const j = await mbGet('/subject/play?subjectId=' + encodeURIComponent(m.subjectId) +
-          '&detailPath=' + encodeURIComponent(m.detailPath) + '&se=' + encodeURIComponent(se) + '&ep=' + encodeURIComponent(ep), ref);
-        const sb = mbNormalizePlay(j, null, m.subjectId, m.detailPath, se, ep);
-        const qs = (sb && sb.qualities) || [];
-        const wantH = Number(String(it.quality || '').replace(/[^\d]/g, '')) || 0;
-        const pick = (wantH && qs.find((q) => q.height === wantH)) || qs[0];
-        if (pick && pick.url) {
-          const u = /^\/\//.test(pick.url) ? 'https:' + pick.url : pick.url;
-          return { url: u, ref: ref, kind: /hls/i.test(pick.format || '') || /\.m3u8/i.test(u) ? 'hls' : 'mp4' };
-        }
-      }
-      if (m.page && LIVE_PORT) {
-        const r = await fetch('http://127.0.0.1:' + LIVE_PORT + '/extract?url=' + encodeURIComponent(m.page) + (m.title ? '&title=' + encodeURIComponent(m.title) : ''));
-        if (r && r.ok) {
-          const j = await r.json();
-          if (j && j.ok && j.url) {
-            return { url: j.url, ref: m.page, kind: /\.m3u8/i.test(j.url) ? 'hls' : 'mp4' };
-          }
-        }
+      const resolved = await resolveDownloadableSource({
+        item: Object.assign({}, m, { t: it.title || m.title || '', u: m.page || m.u || '' }),
+        season: m.se != null ? m.se : (it.season || 0),
+        episode: m.ep != null ? m.ep : (it.episode || 0),
+        preferredQuality: it.quality || '',
+        pageUrl: m.page || '',
+        skipCache: true,
+        allowHiddenEmbed: true
+      });
+      if (resolved && resolved.url) {
+        return { url: resolved.url, ref: resolved.ref || '', headers: resolved.headers, kind: resolved.kind };
       }
       return null;
     });
@@ -2780,6 +3239,233 @@ try {
   try { if (global.__superboxLog) global.__superboxLog('ERROR', 'downloads module: ' + e.message); } catch (e2) {}
 }
 function dl() { return downloads; }
+
+/**
+ * Core page/embed extractor shared between `/extract` (Playback) and
+ * `resolveDownloadableSource` (Download). Handles direct media, Eporner, JAV,
+ * Dailymotion, file hosts, Huangguo, KatMovieHD, KDramasMaza, HindiDrama,
+ * episode ladders, and optional hidden muted offscreen BrowserWindow capture.
+ */
+async function extractStreamForUrl(targetUrl, rawTitle, opts) {
+  opts = opts || {};
+  targetUrl = String(targetUrl || '').trim();
+  rawTitle = String(rawTitle || '').trim();
+  const reqSe = Number(opts.season) || 0;
+  const reqEp = Number(opts.episode) || 0;
+
+  if (/\.(mp4|webm|m4v)(\?|#|$)/i.test(targetUrl)) return { type: 'direct', file: targetUrl };
+  if (/\.m3u8(\?|#|$)/i.test(targetUrl)) return { type: 'hls', file: targetUrl };
+
+  let epHostEarly = '';
+  try { epHostEarly = new URL(targetUrl).hostname; } catch (e) {}
+  if (/^(?:www\.)?eporner\.com$/i.test(epHostEarly)) {
+    const ep = await epornerSources(targetUrl, '');
+    return ep || { ok: false, error: 'eporner-session', page: targetUrl };
+  }
+  if (/^https?:\/\/(?:[\w-]+\.)*sadie-shop\.site\/e\/[a-z0-9_]+/i.test(targetUrl)) {
+    const jv = await javEmbedStream(targetUrl);
+    return jv || { ok: false, error: 'jav-session', page: targetUrl };
+  }
+  const mDm = targetUrl.match(/dailymotion\.com\/(?:embed\/)?video\/([a-zA-Z0-9]+)/i);
+  if (mDm) {
+    const dmEmbed = 'https://www.dailymotion.com/embed/video/' + mDm[1];
+    if (opts.useHiddenWindow && typeof global.__superboxEmbedExtract === 'function') {
+      const dmWin = await global.__superboxEmbedExtract(dmEmbed, { referer: targetUrl, timeoutMs: opts.embedTimeoutMs || 12000 });
+      if (dmWin && dmWin.url) {
+        return { type: dmWin.kind === 'hls' ? 'hls' : 'direct', file: dmWin.url, ref: (dmWin.headers && dmWin.headers.referer) || dmEmbed, headers: dmWin.headers, source: 'offscreen-dailymotion' };
+      }
+    }
+    return { type: 'embed', embed: dmEmbed, source: 'dailymotion', isolated: true };
+  }
+  try {
+    const h0 = new URL(targetUrl).hostname;
+    if (/^(?:www\.)?(?:streamtape\.(?:com|net)|dyarlinks\.[a-z]+)$/i.test(h0) ||
+        /hubcloud\./i.test(h0) || /vidara\.[a-z]+\/e\//i.test(targetUrl)) {
+      const hn = await streamHostResolve(targetUrl);
+      if (hn && hn.file) return hn;
+    }
+  } catch (e) {}
+
+  const isCustom = CUSTOM_SRC_RE.test(targetUrl);
+  let html = '', cfBlocked = false;
+  if (targetUrl) {
+    const tFetch = Date.now();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const r = await grab(targetUrl, opts.referer || undefined, undefined, undefined, 10000);
+        if (r) {
+          html = await r.text();
+          if (isCfChallenge(r.status, html) || ((r.status === 403 || r.status === 503) && !html)) { cfBlocked = true; html = ''; }
+        }
+      } catch (_) {}
+      if (html || cfBlocked || Date.now() - tFetch > 10000) break;
+      await new Promise((r2) => setTimeout(r2, 350));
+    }
+  }
+
+  let media = html ? findMedia(html, targetUrl) : null;
+  let pageEps = [];
+  if (html) { try { pageEps = findEpisodeLinks(html, targetUrl); } catch (e) {} }
+  let partEps = [];
+  if (html) { try { partEps = findPartLinks(html, targetUrl); } catch (e) {} }
+  if (partEps.length > 1) pageEps = mergeLadders(pageEps, partEps);
+
+  let epHost = '';
+  try { epHost = new URL(targetUrl).hostname; } catch (e) {}
+
+  if (/^(?:www\.)?123av\.com$/i.test(epHost) && html) {
+    const jv = await javStream(html);
+    return jv || { ok: false, error: 'jav-session', page: targetUrl };
+  }
+  if (/^(?:www\.)?huangguodrama\.(?:ai|com)$/i.test(epHost)) {
+    const hg = hgResolve(html, targetUrl);
+    return hg || { ok: false, error: 'ai-session', page: targetUrl };
+  }
+  if (/^(?:www\.)?katmoviehd\.[a-z]+$/i.test(epHost) && html) {
+    const kk = katRoute(html, rawTitle);
+    if (kk) return kk;
+  }
+  if (/^(?:www\.)?kdramasmaza\.[a-z.]+$/i.test(epHost) && html) {
+    const kd = await kdRoute(html, targetUrl, rawTitle);
+    if (kd) { if (kd.file && pageEps.length > 1) kd.eps = pageEps; return kd; }
+  }
+  if (/^(?:www\.)?hindidrama\.[a-z.]+$/i.test(epHost)) {
+    const hd = await hdResolve(targetUrl, html);
+    if (hd) { if (pageEps.length > 1) hd.eps = pageEps; return hd; }
+    if (!media && rawTitle && /[a-z]{3}/i.test(rawTitle)) {
+      const tHd = await tmdbByTitle(rawTitle, true);
+      if (tHd && tHd.tmdb) {
+        return { ok: true, type: 'tmdb', tmdb: String(tHd.tmdb), imdb: '', mt: tHd.type === 'movie' ? 'movie' : 'tv', season: 1, episode: 1, title: tHd.title || rawTitle, source: 'hindidrama-tmdb' };
+      }
+    }
+  }
+
+  if ((!media || media.type === 'embed') && rawTitle && /[a-z]{3}/i.test(rawTitle) &&
+      /^(?:www\.)?(?:vidfast\.pro|vidsrc\.(?:pm|cc|to|mov|xyz|net)|vidlink\.pro|(?:player\.)?videasy\.net|embedwave\.cc|vidcore\.org|2embed\.(?:cc|to|si)|vixsrc\.to|multiembed\.mov)$/i.test(epHost)) {
+    try {
+      const hb = await hindidramaCached(rawTitle);
+      if (hb && hb.file) return hb;
+    } catch (e) {}
+  }
+
+  /* Match a specific requested episode from series index / sibling ladder when resolving downloads. */
+  if (reqEp > 0 && pageEps.length > 0 && !opts._epFollowed) {
+    const matchEp = pageEps.find(function (x) {
+      return x && x.url && Number(x.n) === reqEp && (!reqSe || !x.s || Number(x.s) === reqSe);
+    }) || pageEps[reqEp - 1];
+    if (matchEp && matchEp.url) {
+      if (matchEp.d || MEDIA_EXT_RE.test(matchEp.url)) {
+        return {
+          type: /\.m3u8(?:[?#]|$)/i.test(matchEp.url) ? 'hls' : 'direct',
+          file: matchEp.url,
+          ref: targetUrl,
+          eps: pageEps.length > 1 ? pageEps : null
+        };
+      }
+      if (normPageKey(matchEp.url) !== normPageKey(targetUrl)) {
+        const sub = await extractStreamForUrl(matchEp.url, rawTitle, Object.assign({}, opts, {
+          _epFollowed: true,
+          referer: targetUrl
+        }));
+        if (sub && sub.file) {
+          if (pageEps.length > 1 && !sub.eps) sub.eps = pageEps;
+          return sub;
+        }
+      }
+    }
+  }
+
+  if (media && media.type === 'embed' && isCustom && media.embed && media.embed !== targetUrl) {
+    try {
+      const hn = await streamHostResolve(media.embed);
+      if (hn && hn.file) media = hn;
+      else {
+        const r2 = await grab(media.embed, targetUrl, undefined, undefined, 12000);
+        if (r2 && r2.ok) {
+          const raw2 = await r2.text();
+          const deep = findMedia(unpackEval(raw2) || raw2, media.embed);
+          if (deep && deep.type !== 'embed') media = deep;
+          else if (deep && deep.embed) {
+            const hn2 = await streamHostResolve(deep.embed);
+            media = (hn2 && hn2.file) ? hn2 : deep;
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  if ((!media || media.type === 'embed') && pageEps.length > 1 && targetUrl) {
+    const first = pageEps[0];
+    if (first && first.url && normPageKey(first.url) !== normPageKey(targetUrl)) {
+      try {
+        if (first.d || MEDIA_EXT_RE.test(first.url)) {
+          media = { type: /\.m3u8(?:[?#]|$)/i.test(first.url) ? 'hls' : 'direct', file: first.url };
+        } else {
+          const pr = await grab(first.url, targetUrl, undefined, undefined, 15000);
+          if (pr && pr.status === 200) {
+            const phtml = await pr.text();
+            const pm = findMedia(phtml, first.url);
+            if (pm && (pm.type !== 'embed' || pm.embed)) media = pm;
+          }
+        }
+      } catch (e) {}
+    }
+  }
+
+  /* When resolving a download and only an embed or JS player page is available,
+     capture the real stream via the hidden muted offscreen BrowserWindow. */
+  if ((!media || media.type === 'embed') && opts.useHiddenWindow && typeof global.__superboxEmbedExtract === 'function' && /^https?:/i.test(targetUrl)) {
+    const probeTarget = (media && media.type === 'embed' && media.embed) ? media.embed : targetUrl;
+    const winRes = await global.__superboxEmbedExtract(probeTarget, {
+      referer: opts.referer || targetUrl,
+      timeoutMs: opts.embedTimeoutMs || 12000,
+      signal: opts.signal
+    });
+    if (winRes && winRes.url) {
+      return {
+        type: winRes.kind === 'hls' ? 'hls' : 'direct',
+        file: winRes.url,
+        ref: (winRes.headers && winRes.headers.referer) || probeTarget,
+        headers: winRes.headers,
+        source: 'offscreen-embed',
+        eps: pageEps.length > 1 ? pageEps : null
+      };
+    }
+  }
+
+  if (media && media.type === 'embed') {
+    return { type: 'embed', embed: media.embed, isolated: true, source: isCustom ? 'custom-embed' : 'embed', eps: pageEps.length > 1 ? pageEps : null };
+  }
+  if (media) {
+    return { type: media.type, file: media.file, source: isCustom ? 'custom-stream' : 'page-stream', eps: pageEps.length > 1 ? pageEps : null };
+  }
+
+  if (/animixplay\.[a-z]+/i.test(epHost) && !media) {
+    const cleanAn = (rawTitle || ((html.match(/<title[^>]*>([^<]+)<\/title>/i) || [])[1] || ''))
+      .replace(/animixplay|watch|online|free|episode\s*\d+|subbed|dubbed/gi, ' ')
+      .replace(/[-|:]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (cleanAn && /[a-z]{2}/i.test(cleanAn)) {
+      const tAn = await tmdbByTitle(cleanAn, true);
+      if (tAn && tAn.tmdb) {
+        return { ok: true, type: 'tmdb', tmdb: String(tAn.tmdb), imdb: '', mt: tAn.type === 'movie' ? 'movie' : 'tv', season: 1, episode: reqEp > 0 ? reqEp : 1, title: tAn.title || cleanAn, source: 'animix-tmdb' };
+      }
+    }
+  }
+
+  if (DRM_RE.test(targetUrl)) {
+    const t2 = await tmdbByTitle(rawTitle);
+    if (t2) return Object.assign({}, t2);
+  }
+
+  if (cfBlocked) return { ok: false, cf: true, error: 'cloudflare', page: targetUrl, isolated: '' };
+  return {
+    ok: false,
+    error: 'No clean stream found',
+    page: targetUrl,
+    eps: pageEps.length > 1 ? pageEps : null,
+    isolated: targetUrl ? ('http://' + (ALT_OK ? '127.0.0.2' : '127.0.0.1') + ':' + LIVE_PORT + '/page?url=' + encodeURIComponent(targetUrl) + '&hide=1') : ''
+  };
+}
 
 async function handle(req, res){
   hdr(res);
@@ -2830,6 +3516,41 @@ async function handle(req, res){
         const raw = await reqBody(req, 128 * 1024, 8000);
         let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
         return sendJSON(res, 200, await dl().probeStreamForPicker(p));
+      }
+      if (path === '/api/dl/resolve' && req.method === 'POST') {
+        const raw = await reqBody(req, 256 * 1024, 8000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        const resolveCtl = new AbortController();
+        const onAbortClose = function () { if (!res.writableEnded) { try { resolveCtl.abort(); } catch (e) {} } };
+        req.on('close', onAbortClose);
+        res.on('close', onAbortClose);
+        let resolved = null;
+        try {
+          resolved = await resolveDownloadableSource(Object.assign({}, p, { signal: resolveCtl.signal }));
+        } finally {
+          req.removeListener('close', onAbortClose);
+          res.removeListener('close', onAbortClose);
+        }
+        if (res.writableEnded || res.destroyed) return;
+        if (!resolved || !resolved.url) {
+          return sendJSON(res, 200, { ok: false, error: 'No downloadable source found' });
+        }
+        return sendJSON(res, 200, resolved);
+      }
+      if (path === '/api/dl/cache-stream' && req.method === 'POST') {
+        const raw = await reqBody(req, 256 * 1024, 8000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        const saved = recordSessionStream(p);
+        if (dl() && typeof dl().setActiveMedia === 'function' && p && (p.title || p.seriesTitle)) {
+          dl().setActiveMedia(p);
+        }
+        return sendJSON(res, 200, { ok: !!saved });
+      }
+      if (path === '/api/dl/active-media' && req.method === 'POST') {
+        const raw = await reqBody(req, 64 * 1024, 5000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        const active = (dl() && typeof dl().setActiveMedia === 'function') ? dl().setActiveMedia(p && p.clear ? null : p) : null;
+        return sendJSON(res, 200, { ok: true, active: active });
       }
       if (path === '/api/dl/pause' && req.method === 'POST') {
         const raw = await reqBody(req, 64 * 1024, 5000);
@@ -3407,15 +4128,27 @@ async function handle(req, res){
           delete o.epv;
           o.file = 'http://127.0.0.1:' + LIVE_PORT + '/ep?vid=' + encodeURIComponent(epVid) + '&url=' + encodeURIComponent(o.file);
           o.native = true;
-        } else if (/tapecontent\.net/i.test(o.file)) { o.native = true; }
+        } else if (/tapecontent\.net/i.test(o.file)) {
+          o.play = 'http://127.0.0.1:' + LIVE_PORT + '/raw?url=' +
+                   encodeURIComponent(o.file) + '&ref=' + encodeURIComponent('https://streamtape.com/') + '&ua=' + encodeURIComponent(UA);
+        }
         else {
           /* A resolver can pin the exact upstream referer its CDN expects
              (Vidara/PixelDrain/StreamTape); otherwise the source page origin
              is the best generic guess. */
           let ref = String(o.ref || '');
           if (!ref) { try { ref = new URL(targetUrl).origin + '/'; } catch (e) {} }
+          const exHdrs = Object.assign({}, o.headers || {});
+          if (ref && !exHdrs.referer) exHdrs.referer = ref;
+          if (!exHdrs.userAgent) exHdrs.userAgent = UA;
+          const hid = registerProxyHeaders(exHdrs);
           o.play = 'http://127.0.0.1:' + LIVE_PORT + (o.type === 'hls' ? '/hls?url=' : '/raw?url=') +
-                   encodeURIComponent(o.file) + '&ref=' + encodeURIComponent(ref) + '&ua=' + encodeURIComponent(UA);
+                   encodeURIComponent(o.file) + '&ref=' + encodeURIComponent(ref) +
+                   (exHdrs.origin ? '&origin=' + encodeURIComponent(exHdrs.origin) : '') +
+                   '&ua=' + encodeURIComponent(exHdrs.userAgent) +
+                   (hid ? '&hid=' + encodeURIComponent(hid) : '');
+          if (hid) o.hid = hid;
+          if (Object.keys(exHdrs).length) o.headers = exHdrs;
         }
         delete o.ref;
       }
@@ -3468,229 +4201,24 @@ async function handle(req, res){
       return jsonOut(o);
     };
 
-    /* 1. targetUrl is already a direct media stream */
-    if (/\.(mp4|webm|m4v)(\?|#|$)/i.test(targetUrl)) return emit({ type: 'direct', file: targetUrl });
-    if (/\.m3u8(\?|#|$)/i.test(targetUrl)) return emit({ type: 'hls', file: targetUrl });
+    /* Extract using the unified shared extractor (playback /extract leaves
+       heavy offscreen windows for explicit download resolution). */
+    const out = await extractStreamForUrl(targetUrl, rawTitle, { useHiddenWindow: false });
+    return emit(out || { ok: false, error: 'No clean stream found', page: targetUrl });
+  }
 
-    /* 1a-ep. Eporner embed/watch URLs are resolved by their own bounded
-       session handshake. Fetching the page once with the generic grabber and
-       then AGAIN inside the resolver doubled the request count; while the
-       vault's rows are hydrating, Eporner rate-limits that burst and the
-       duplicate fetch pushed the first click into a ~20s retry loop. The
-       resolver keeps its own 11s ceiling, so a genuine failure still returns
-       immediately and the client's silent re-extract takes over. */
-    let epHostEarly = '';
-    try { epHostEarly = new URL(targetUrl).hostname; } catch (e) {}
-    if (/^(?:www\.)?eporner\.com$/i.test(epHostEarly)) {
-      const ep = await epornerSources(targetUrl, '');
-      if (ep) return emit(ep);
-      return emit({ ok: false, error: 'eporner-session', page: targetUrl });
-    }
-
-    /* 1a-jav. A 123av player part URL (sadie-shop.site/e/<id>) resolves
-       straight to the signed HLS: no page scrape needed. */
-    if (/^https?:\/\/(?:[\w-]+\.)*sadie-shop\.site\/e\/[a-z0-9_]+/i.test(targetUrl)) {
-      const jv = await javEmbedStream(targetUrl);
-      if (jv) return emit(jv);
-      return emit({ ok: false, error: 'jav-session', page: targetUrl });
-    }
-
-    /* 1b. Dailymotion watch pages map straight to the bare embed player. */
-    const mDm = targetUrl.match(/dailymotion\.com\/(?:embed\/)?video\/([a-zA-Z0-9]+)/i);
-    if (mDm) return emit({ type: 'embed', embed: 'https://www.dailymotion.com/embed/video/' + mDm[1], source: 'dailymotion', isolated: true });
-
-    /* 1c. File hosts that expose a raw stream directly: StreamTape (decoy
-       token page -> 302 MP4), Dyarlinks (play config -> StreamTape/video),
-       HubCloud (PixelDrain/FSL file), Vidara (own /api/stream HLS). */
-    try {
-      const h0 = new URL(targetUrl).hostname;
-      if (/^(?:www\.)?(?:streamtape\.(?:com|net)|dyarlinks\.[a-z]+)$/i.test(h0) ||
-          /hubcloud\./i.test(h0) || /vidara\.[a-z]+\/e\//i.test(targetUrl)) {
-        const hn = await streamHostResolve(targetUrl);
-        if (hn && hn.file) return emit(hn);
-      }
-    } catch (e) {}
-
-    const isCustom = CUSTOM_SRC_RE.test(targetUrl);
-
-    /* 2. Fetch the source page once. Each attempt gets a fast 10s socket
-          budget; a source that answers with a Cloudflare challenge is dropped
-          quietly: the app rotates to the next provider instead of painting a
-          challenge. */
-    let html = '', cfBlocked = false;
-    if (targetUrl) {
-      /* Custom mirrors flake at the DNS/TLS layer now and then; one fast
-         retry turns a transient name-resolution blip into a normal play
-         instead of a dead-end isolated page. Slow attempts are NOT retried
-         (each attempt already gets a fast 10s socket budget). */
-      const tFetch = Date.now();
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          const r = await grab(targetUrl, undefined, undefined, undefined, 10000);
-          if (r) {
-            html = await r.text();
-            if (isCfChallenge(r.status, html) || ((r.status === 403 || r.status === 503) && !html)) { cfBlocked = true; html = ''; }
-          }
-        } catch (_) {}
-        if (html || cfBlocked || Date.now() - tFetch > 10000) break;
-        await new Promise((r2) => setTimeout(r2, 350));
-      }
-    }
-
-    let media = html ? findMedia(html, targetUrl) : null;
-
-    /* Sibling-episode ladder of the fetched page: feeds the player's
-       Season/Episode selector + Prev Ep / Next Ep controls for every
-       episodic source (K-Drama / web series / AI drama pages...). Same-host
-       and same normalized path shape only, so only true siblings qualify. */
-    let pageEps = [];
-    if (html) { try { pageEps = findEpisodeLinks(html, targetUrl); } catch (e) {} }
-    /* Web-series pages list their parts as a titled grid ("Episode 3" /
-       "Part 2" / "Video 8") or hold every part as its OWN media file - the
-       same ladder read from different evidence, so both are merged into one
-       list. The Desi series providers all ride this path. */
-    let partEps = [];
-    if (html) { try { partEps = findPartLinks(html, targetUrl); } catch (e) {} }
-    if (partEps.length > 1) pageEps = mergeLadders(pageEps, partEps);
-
-    /* 2b. Eporner pages: the markup's gvideo URL is dead. Get the signed
-           streams from their /xhr/video endpoint instead. When the session
-           handshake fails, the provider FAILS (ok:false) - the page's own
-           markup only carries the dead gvideo URL or the "not available" stub
-           clip, and neither may ever reach the player. */
-    let epHost = '';
-    try { epHost = new URL(targetUrl).hostname; } catch (e) {}
-    /* The Eporner branch above returned before the generic page fetch, so
-       nothing else has to special-case its host here. */
-
-    /* 2b-jav. 123av video pages: the plyr embed's /stream endpoint carries the
-       signed HLS media. Resolved here so JAV plays in the app's own surface. */
-    if (/^(?:www\.)?123av\.com$/i.test(epHost) && html) {
-      const jv = await javStream(html);
-      if (jv) return emit(jv);
-      return emit({ ok: false, error: 'jav-session', page: targetUrl });
-    }
-
-    /* 2b-ter. Huangguo AI Video: the page embeds its COMPLETE free episode
-       list (number + direct MP4). The ladder is handed to the player with the
-       requested episode already selected; when the list exists but has no
-       playable episode the page is a paywall and is reported as unavailable -
-       a trailer is never substituted. */
-    if (/^(?:www\.)?huangguodrama\.(?:ai|com)$/i.test(epHost)) {
-      const hg = hgResolve(html, targetUrl);
-      if (hg) return emit(hg);
-      return emit({ ok: false, error: 'ai-session', page: targetUrl });
-    }
-
-    /* 2c. KatMovieHD (fmovie theme): movie pages ship a `var Servers = {...}`
-           blob with the TMDB/IMDB ids; series pages ship data-load-embed /
-           season / episode server buttons. Both route straight into the TMDB
-           provider race - real streams without a dead player middleman. */
-    if (/^(?:www\.)?katmoviehd\.[a-z]+$/i.test(epHost) && html) {
-      const kk = katRoute(html, rawTitle);
-      if (kk) return emit(kk);
-    }
-
-    /* 2c-bis. KDramasMaza: no streams on-site at all (episode buttons point at
-           a download mirror) - resolve the drama title to TMDB and race the
-           providers, exactly like KatMovieHD. */
-    if (/^(?:www\.)?kdramasmaza\.[a-z.]+$/i.test(epHost) && html) {
-      const kd = await kdRoute(html, targetUrl, rawTitle);
-      if (kd) { if (kd.file && pageEps.length > 1) kd.eps = pageEps; return emit(kd); }
-    }
-
-    /* 2c-ter. HindiDrama: watch page -> episode embed -> server table ->
-       raw Streamtape mp4 / vidhide HLS. The site's switcher page is never
-       mounted, so no server dropdown or site chrome can reach the player. */
-    if (/^(?:www\.)?hindidrama\.[a-z.]+$/i.test(epHost)) {
-      const hd = await hdResolve(targetUrl, html);
-      if (hd) { if (pageEps.length > 1) hd.eps = pageEps; return emit(hd); }
-    }
-
-    /* 2d. TMDB provider shells (VidFast / VidSrc / VidLink / Videasy / ...):
-       their pages hold only JS players this extractor cannot run, so when
-       the page itself yielded no raw media the SAME title is resolved
-       through the HindiDrama direct-stream chain instead - a real
-       .mp4/.m3u8 wins where a dead shell would otherwise answer. The strict
-       provider-hostname allowlist keeps this branch exclusive to the SFW
-       provider ladder: custom library and vault sources can never enter. */
-    if ((!media || media.type === 'embed') && rawTitle && /[a-z]{3}/i.test(rawTitle) &&
-        /^(?:www\.)?(?:vidfast\.pro|vidsrc\.(?:pm|cc|to|mov|xyz|net)|vidlink\.pro|(?:player\.)?videasy\.net|embedwave\.cc|vidcore\.org|2embed\.(?:cc|to|si)|vixsrc\.to|multiembed\.mov)$/i.test(epHost)) {
-      try {
-        const hb = await hindidramaCached(rawTitle);
-        if (hb && hb.file) return emit(hb);
-      } catch (e) {}
-    }
-
-    /* 3b. Custom sources: resolve an isolated player iframe ONE level deeper -
-       known file hosts through their own resolver, everything else by
-       unpacking the page and looking for raw media again. */
-    if (media && media.type === 'embed' && isCustom && media.embed && media.embed !== targetUrl) {
-      try {
-        const hn = await streamHostResolve(media.embed);
-        if (hn && hn.file) media = hn;
-        else {
-          const r2 = await grab(media.embed, targetUrl, undefined, undefined, 12000);
-          if (r2 && r2.ok) {
-            const raw2 = await r2.text();
-            const deep = findMedia(unpackEval(raw2) || raw2, media.embed);
-            if (deep && deep.type !== 'embed') media = deep;
-            else if (deep && deep.embed) {
-              const hn2 = await streamHostResolve(deep.embed);
-              media = (hn2 && hn2.file) ? hn2 : deep;
-            }
-          }
-        }
-      } catch (_) {}
-    }
-
-    /* 3b. Series INDEX pages of the Desi web-series providers carry the parts
-           but NO stream of their own: the card opens '/series/<slug>/' while
-           every part lives one hop down at '/<slug>/?ep=N'. When the page
-           proved to be such an index and nothing here plays, resolve the
-           ladder's FIRST part once and hand the whole ladder over - the click
-           plays episode 1 and the selector knows every part. A single extra
-           fetch, only for pages with no media of any kind. */
-    if ((!media || media.type === 'embed') && pageEps.length > 1 && targetUrl) {
-      const first = pageEps[0];
-      if (first && first.url && normPageKey(first.url) !== normPageKey(targetUrl)) {
-        try {
-          if (first.d || MEDIA_EXT_RE.test(first.url)) {
-            media = { type: /\.m3u8(?:[?#]|$)/i.test(first.url) ? 'hls' : 'direct', file: first.url };
-          } else {
-            const pr = await grab(first.url, targetUrl, undefined, undefined, 15000);
-            if (pr && pr.status === 200) {
-              const phtml = await pr.text();
-              const pm = findMedia(phtml, first.url);
-              if (pm && (pm.type !== 'embed' || pm.embed)) media = pm;
-            }
-          }
-        } catch (e) {}
-      }
-    }
-    if (media && media.type === 'embed') return emit({ type: 'embed', embed: media.embed, isolated: true, source: isCustom ? 'custom-embed' : 'embed', eps: pageEps.length > 1 ? pageEps : null });
-    if (media) return emit({ type: media.type, file: media.file, source: isCustom ? 'custom-stream' : 'page-stream', eps: pageEps.length > 1 ? pageEps : null });
-
-    /* 4. Nothing playable on the page. Only for DRM sources (MX Player /
-          Amazon miniTV...) resolve the title on TMDB - fuzzy-matching OTHER
-          sources' titles turns adult/junk pages into wrong movies. */
-    if (DRM_RE.test(targetUrl)) {
-      const t2 = await tmdbByTitle(rawTitle);
-      if (t2) return emit(Object.assign({}, t2));
-    }
-
-    /* 5. Still nothing: hand back the ISOLATED player URL (headers, sidebars
-          and trackers stripped by /page?hide=1) so the client shows the
-          source's own player - never a raw ad-filled page. Cloudflare-blocked
-          sources answer cf:true with no isolated URL at all, so the app can
-          never mount a challenge screen. */
-    if (cfBlocked) return emit({ ok: false, cf: true, error: 'cloudflare', page: targetUrl, isolated: '' });
-    /* A page whose stream failed still hands its PART LIST over: a series card
-       (the Desi web-series providers) lets the viewer pick another part
-       instead of dead-ending on the one that did not resolve. */
-    return emit({ ok: false, error: 'No clean stream found', page: targetUrl,
-                  eps: pageEps.length > 1 ? pageEps : null,
-                  isolated: targetUrl ? ('http://' + (ALT_OK ? '127.0.0.2' : '127.0.0.1') + ':' + LIVE_PORT + '/page?url=' + encodeURIComponent(targetUrl) + '&hide=1') : '' });
+  if (path === '/yt-embed') {
+    const vid = String(u.searchParams.get('id') || '').replace(/[^\w-]/g, '');
+    if (!vid) { res.writeHead(400, { 'Content-Type': 'text/plain' }); return res.end('missing id'); }
+    const origin = 'http://127.0.0.1:' + LIVE_PORT;
+    const html = '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SuperBox Tube</title>' +
+      '<style>html,body{margin:0;padding:0;height:100%;background:#000;overflow:hidden}#f{position:fixed;inset:0;width:100%;height:100%;border:0;background:#000}</style>' +
+      '</head><body><iframe id="f" allow="autoplay *; encrypted-media *; picture-in-picture *; fullscreen *" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" ' +
+      'src="https://www.youtube.com/embed/' + encodeURIComponent(vid) + '?autoplay=1&playsinline=1&rel=0&modestbranding=1&iv_load_policy=3&enablejsapi=1&origin=' + encodeURIComponent(origin) + '"></iframe>' +
+      '<script>var f=document.getElementById("f");function kick(){try{f.contentWindow.postMessage(JSON.stringify({event:"listening",id:1,channel:"widget"}),"*");f.contentWindow.postMessage(JSON.stringify({event:"command",func:"playVideo",args:[]}),"*");}catch(e){}}f.addEventListener("load",function(){kick();setTimeout(kick,700);setTimeout(kick,1800);});</script>' +
+      '</body></html>';
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+    return res.end(html);
   }
 
   if (!t && path !== '/reading/net'){ res.writeHead(400); return res.end('missing url'); }
@@ -3787,7 +4315,12 @@ async function handle(req, res){
            2. the window is fetched by 8 parallel connections and replayed in
               order - the CDN throttles a single socket to ~60-120 KB/s, so
               the 8-9 MB index arrives in seconds instead of minutes. */
-      const ref = pRef || autoRef || undefined;
+      const hdrTok = getProxyHeaders(u.searchParams.get('hid') || '');
+      const ref = pRef || (hdrTok && hdrTok.referer) || autoRef || undefined;
+      const effUA = pUA || (hdrTok && hdrTok.userAgent) || undefined;
+      const pOrigin = u.searchParams.get('origin') || (hdrTok && hdrTok.origin) || '';
+      const pCookie = u.searchParams.get('ck') || (hdrTok && hdrTok.cookie) || '';
+      const isFmp4Hint = u.searchParams.get('fmp4') === '1';
       let range = req.headers.range;
       let start = 0, wantEnd = null, isRange = false;
       try {
@@ -3799,19 +4332,14 @@ async function handle(req, res){
         }
       } catch (e) {}
       const CHUNK = Math.max(65536, Math.min(8 * 1024 * 1024, Number(u.searchParams.get('chunk')) || (2 * 1024 * 1024)));
-      /* Moviebox's signed media host is fetched directly (WARP is blocked with
-         427) and throttles ONE socket to ~100 KB/s. A plain passthrough would
-         take ~20 s just to deliver the first 2 MB, so the startup stalls.
-         Split the window into parallel ranges (a small first slice for the MP4
-         header, then 8 siblings), stream them in order, and send headers as
-         soon as that first slice lands. No shared-window cache: a dead signed
-         URL must never poison a fresh one. */
-      if (isMediaDirect(url)) {
+      const isSeg = u.searchParams.get('seg') === '1';
+      const explicitSmallRange = isRange && wantEnd != null && (wantEnd - start + 1) <= (1024 * 1024);
+      if (!isSeg && !explicitSmallRange && isMediaDirect(url)) {
         const cap = DIRECT_WINDOW;
         let dtotal = Number(u.searchParams.get('size')) || 0;
-        if (!dtotal) dtotal = await probeMediaSize(url, ref, pUA || undefined);
+        if (!dtotal) dtotal = await probeMediaSize(url, ref, effUA);
         if (dtotal > 0) {
-          const ddone = await mediaDirectWindow(res, url, ref, start, dtotal, pUA || undefined, cap);
+          const ddone = await mediaDirectWindow(res, url, ref, start, dtotal, effUA, cap, wantEnd);
           if (ddone) return;
         }
         let sendRange = req.headers.range;
@@ -3820,7 +4348,7 @@ async function handle(req, res){
         } else {
           sendRange = 'bytes=0-' + (cap - 1);
         }
-        const rd = await grab(url, ref, sendRange, pUA || undefined);
+        const rd = await grab(url, ref, sendRange, effUA, undefined, undefined, pOrigin || undefined, pCookie || undefined);
         const hd = {
           'Content-Type': rd.headers.get('content-type') || 'video/mp4',
           'Accept-Ranges': 'bytes',
@@ -3833,21 +4361,73 @@ async function handle(req, res){
         if (!rd.body) return res.end();
         return pipeBody(rd, res);
       }
-      let total = Number(u.searchParams.get('size')) || 0;
-      if (!total) total = await probeMediaSize(url, ref, pUA || undefined);
-      if (total > 0) {
-        const end = Math.min(total - 1,
-          (wantEnd != null && wantEnd - start + 1 <= MEDIA_STREAM_WINDOW) ? wantEnd : start + MEDIA_STREAM_WINDOW - 1);
-        if (end - start + 1 >= 2 * 1024 * 1024) {
-          const done = await mediaStreamWindow(res, url, ref, start, end, total, pUA || undefined);
-          if (done) return;
+      if (!isSeg && !explicitSmallRange) {
+        let total = Number(u.searchParams.get('size')) || 0;
+        if (!total) total = await probeMediaSize(url, ref, effUA);
+        if (total > 0) {
+          const end = Math.min(total - 1,
+            (wantEnd != null && wantEnd - start + 1 <= MEDIA_STREAM_WINDOW) ? wantEnd : start + MEDIA_STREAM_WINDOW - 1);
+          if (end - start + 1 >= 2 * 1024 * 1024) {
+            const done = await mediaStreamWindow(res, url, ref, start, end, total, effUA);
+            if (done) return;
+          }
+          range = 'bytes=' + start + '-' + end;
+        } else if (isRange) {
+          if (wantEnd == null || wantEnd - start + 1 > CHUNK) range = 'bytes=' + start + '-' + (start + CHUNK - 1);
         }
-        range = 'bytes=' + start + '-' + end;
-      } else if (isRange) {
-        if (wantEnd == null || wantEnd - start + 1 > CHUNK) range = 'bytes=' + start + '-' + (start + CHUNK - 1);
       }
-      const r = await grab(url, ref, range, pUA || undefined);
-      const h = {'Content-Type': r.headers.get('content-type') || 'video/mp4', 'Accept-Ranges':'bytes', 'Cache-Control':'public, max-age=3600', 'Content-Disposition':'inline'};
+      let r = null;
+      const segAbort = new AbortController();
+      res.once('close', function () { try { segAbort.abort(); } catch (e) {} });
+      if (isSeg && typeof global.__superboxChromiumFetch === 'function') {
+        try {
+          const cf = await global.__superboxChromiumFetch(url, {
+            referer: ref || undefined,
+            origin: pOrigin || undefined,
+            cookie: pCookie || undefined,
+            userAgent: effUA || undefined,
+            range: range || undefined,
+            timeoutMs: 16000,
+            signal: segAbort.signal
+          });
+          if (cf && cf.res && cf.res.status < 500) r = cf.res;
+        } catch (e) {}
+      }
+      if (!r || r.status === 403 || r.status === 429 || r.status >= 500) {
+        try {
+          const gr = await grab(url, ref, range, effUA, isSeg ? 16000 : undefined, segAbort.signal, pOrigin || undefined, pCookie || undefined);
+          if (gr && (!r || gr.status < 400)) r = gr;
+        } catch (e) {}
+      }
+      if ((!r || r.status === 403 || r.status === 429 || r.status >= 500) && !isSeg && typeof global.__superboxChromiumFetch === 'function') {
+        try {
+          const cf = await global.__superboxChromiumFetch(url, {
+            referer: ref || undefined,
+            origin: pOrigin || undefined,
+            cookie: pCookie || undefined,
+            userAgent: effUA || undefined,
+            range: range || undefined,
+            timeoutMs: 18000,
+            signal: segAbort.signal
+          });
+          if (cf && cf.res) r = cf.res;
+        } catch (e) {}
+      }
+      if (isSeg && (!r || r.status === 429 || r.status === 502 || r.status === 503 || r.status === 504) && !segAbort.signal.aborted) {
+        await netSleep(350);
+        if (!segAbort.signal.aborted) {
+          try {
+            const gr2 = await grab(url, ref, range, effUA, 12000, segAbort.signal, pOrigin || undefined, pCookie || undefined);
+            if (gr2 && gr2.status < 500) r = gr2;
+          } catch (e) {}
+        }
+      }
+      if (!r) { res.writeHead(502); return res.end('stream fetch failed'); }
+      let rawCt = r.headers.get('content-type') || 'video/mp4';
+      if (isSeg && /^(?:image\/|text\/|application\/octet-stream)/i.test(rawCt)) {
+        rawCt = (isFmp4Hint || /\.(?:m4s|mp4|m4a|cmf[av])(?:[?#]|$)/i.test(url)) ? 'video/mp4' : 'video/mp2t';
+      }
+      const h = {'Content-Type': rawCt, 'Accept-Ranges':'bytes', 'Cache-Control':'public, max-age=3600', 'Content-Disposition':'inline'};
       const cr = r.headers.get('content-range'); if (cr) h['Content-Range'] = cr;
       const cl = r.headers.get('content-length'); if (cl) h['Content-Length'] = cl;
       res.writeHead(r.status, h);
@@ -3930,27 +4510,77 @@ async function handle(req, res){
       return pipeBody(r, res);
     }
     if (path === '/hls'){
-      const r = await grab(url, pRef || undefined, undefined, pUA || undefined);
+      const hdrTok = getProxyHeaders(u.searchParams.get('hid') || '');
+      const effRef = pRef || (hdrTok && hdrTok.referer) || autoRef || '';
+      const pOrigin = u.searchParams.get('origin') || (hdrTok && hdrTok.origin) || '';
+      const pCookie = u.searchParams.get('ck') || (hdrTok && hdrTok.cookie) || '';
+      const effUA = pUA || (hdrTok && hdrTok.userAgent) || '';
+      let r = null, finalHlsUrl = url;
+      if ((effRef || pOrigin || pCookie) && typeof global.__superboxChromiumFetch === 'function') {
+        try {
+          const cf = await global.__superboxChromiumFetch(url, {
+            referer: effRef || undefined,
+            origin: pOrigin || undefined,
+            cookie: pCookie || undefined,
+            userAgent: effUA || undefined,
+            timeoutMs: 6000
+          });
+          if (cf && cf.res && cf.res.ok) { r = cf.res; finalHlsUrl = cf.finalUrl || url; }
+        } catch (e) {}
+      }
+      if (!r || !r.ok) {
+        try {
+          r = await grab(url, effRef || undefined, undefined, effUA || undefined, 16000, undefined, pOrigin || undefined, pCookie || undefined);
+          if (r && r.url) finalHlsUrl = r.url;
+        } catch (e) {}
+      }
+      if ((!r || !r.ok) && typeof global.__superboxChromiumFetch === 'function') {
+        try {
+          const cf = await global.__superboxChromiumFetch(url, {
+            referer: effRef || undefined,
+            origin: pOrigin || undefined,
+            cookie: pCookie || undefined,
+            userAgent: effUA || undefined,
+            timeoutMs: 18000
+          });
+          if (cf && cf.res) { r = cf.res; finalHlsUrl = cf.finalUrl || url; }
+        } catch (e) {}
+      }
+      if (!r || !r.ok) { res.writeHead(r ? r.status : 502); return res.end('hls unavailable'); }
       let t = Buffer.from(await r.arrayBuffer()).toString('utf8').replace(/^\uFEFF/, '');
-      if (t.indexOf('#EXTM3U') < 0) { const mm = t.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i); if (mm) { try { const r2 = await grab(mm[0]); const t2 = Buffer.from(await r2.arrayBuffer()).toString('utf8').replace(/^\uFEFF/, ''); if (t2.indexOf('#EXTM3U') >= 0) t = t2; } catch (e) {} } }
-      const ab = function (u2) { try { return new URL(u2, url).href; } catch (e) { return u2; } };
-      /* Segments and nested playlists are routed back through this server as
-         well when a channel ships its own Referer/User-Agent. Chromium then
-         never talks to a possibly-dead CDN host directly (no terminal ERR_*)
-         and hotlink-protected channels keep working. */
-      const proxyLine = function (u2) {
+      if (t.indexOf('#EXTM3U') < 0) { const mm = t.match(/https?:\/\/[^"'\s\\]+\.m3u8[^"'\s\\]*/i); if (mm) { try { const r2 = await grab(mm[0], effRef || undefined, undefined, effUA || undefined, 12000, undefined, pOrigin || undefined, pCookie || undefined); const t2 = Buffer.from(await r2.arrayBuffer()).toString('utf8').replace(/^\uFEFF/, ''); if (t2.indexOf('#EXTM3U') >= 0) { t = t2; finalHlsUrl = (r2 && r2.url) || mm[0]; } } catch (e) {} } }
+      if (t.indexOf('#EXTM3U') < 0) { res.writeHead(502); return res.end('invalid hls manifest'); }
+      const ab = function (u2) { try { return new URL(u2, finalHlsUrl).href; } catch (e) { return u2; } };
+      const hasFmp4Map = /#EXT-X-MAP\b/i.test(t);
+      const hid = registerProxyHeaders({ referer: effRef, origin: pOrigin, cookie: pCookie, userAgent: effUA });
+      const qs = (hid ? '&hid=' + encodeURIComponent(hid) :
+        ((effRef ? '&ref=' + encodeURIComponent(effRef) : '') +
+         (pOrigin ? '&origin=' + encodeURIComponent(pOrigin) : '') +
+         (effUA ? '&ua=' + encodeURIComponent(effUA) : ''))) +
+        (hasFmp4Map ? '&fmp4=1' : '');
+      const needsSegProxy = !!(effRef || pOrigin || pCookie || effUA || hasFmp4Map);
+      const proxyLine = function (u2, forceRaw, forceHls) {
         const a = ab(u2);
         if (!/^https?:/i.test(a) || a.indexOf('127.0.0.1:' + LIVE_PORT) === 0) return a;
-        const qs = (pRef ? '&ref=' + encodeURIComponent(pRef) : '') + (pUA ? '&ua=' + encodeURIComponent(pUA) : '');
-        if (/\.m3u8(\?|#|$)/i.test(a)) return 'http://127.0.0.1:' + LIVE_PORT + '/hls?url=' + encodeURIComponent(a) + qs;
-        if (!pRef && !pUA) return a;
-        return 'http://127.0.0.1:' + LIVE_PORT + '/raw?url=' + encodeURIComponent(a) + qs;
+        if (forceHls || /\.m3u8(\?|#|$)/i.test(a)) return 'http://127.0.0.1:' + LIVE_PORT + '/hls?url=' + encodeURIComponent(a) + (hid ? '&hid=' + encodeURIComponent(hid) : qs);
+        if (!forceRaw && !needsSegProxy) return a;
+        return 'http://127.0.0.1:' + LIVE_PORT + '/raw?url=' + encodeURIComponent(a) + '&seg=1' + qs;
       };
+      let nextIsPlaylist = false;
       t = t.split(/\r?\n/).map(function (ln) {
         const s = ln.trim();
         if (!s) return ln;
-        if (s.charAt(0) === '#') return ln.replace(/URI="([^"]+)"/g, function (m, u2) { return 'URI="' + proxyLine(u2) + '"'; });
-        return proxyLine(s);
+        if (s.charAt(0) === '#') {
+          if (/^#EXT-X-STREAM-INF\b/i.test(s)) nextIsPlaylist = true;
+          const isKeyOrMap = /^#EXT-X-(?:KEY|MAP)\b/i.test(s);
+          const isTagPlaylist = /^#EXT-X-(?:MEDIA|I-FRAME-STREAM-INF)\b/i.test(s);
+          return ln.replace(/URI="([^"]+)"/g, function (_m, u2) {
+            return 'URI="' + proxyLine(u2, isKeyOrMap, !isKeyOrMap && isTagPlaylist) + '"';
+          });
+        }
+        const isPl = nextIsPlaylist;
+        nextIsPlaylist = false;
+        return proxyLine(s, needsSegProxy, isPl);
       }).join('\n');
       res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-cache' });
       return res.end(t);
@@ -4197,6 +4827,7 @@ module.exports = {
   EP_SESS, EP_STUB_RE, findEpisodeLinks, epornerSources, epIsStubResponse,
   epNormPath, epNumOf, epStem, normPageKey, hgEpisodes, hgResolve,
   findPartLinks, mergeLadders, partNumOfText, folderBase, partsCountOf,
+  resolveDownloadableSource, recordSessionStream, extractStreamForUrl,
   LIVE_PORT: function () { return LIVE_PORT; },
   START_ERROR: function () { return START_ERROR; }
 };
