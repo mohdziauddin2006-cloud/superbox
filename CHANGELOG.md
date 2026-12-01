@@ -1,10 +1,10 @@
 <div align="center">
-  <img src="assets/hero-banner.svg" alt="SuperBox 1.4.5" width="640">
+  <img src="assets/hero-banner.svg" alt="SuperBox 1.5.0" width="640">
   <h1>CHANGELOG</h1>
   <p><b>One box. Every screen.</b></p>
   <p>
-    <img alt="Version 1.4.5" src="https://img.shields.io/badge/release-v1.4.5-FFC105?style=flat-square&labelColor=0B0B0F">
-    <img alt="Windows and Linux" src="https://img.shields.io/badge/desktop-Windows%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Version 1.5.0" src="https://img.shields.io/badge/release-v1.5.0-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Windows macOS Linux" src="https://img.shields.io/badge/desktop-Win%20%7C%20macOS%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Android and Android TV" src="https://img.shields.io/badge/mobile-Android%20%7C%20TV-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Offline ONNX AI" src="https://img.shields.io/badge/AI-offline%20ONNX-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Zero ads" src="https://img.shields.io/badge/ads-zero-FFC105?style=flat-square&labelColor=0B0B0F">
@@ -14,6 +14,43 @@
 All notable changes to SuperBox are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
+
+## [1.5.0] - 2026-12-01
+
+### Added
+
+- **Family-First Hidden `More Content` Vault (Zero Persistence)**: Replaced all visible `18+` tabs, Home `Deep` toggle pills, adult Source Directory cards, and `"18+ Offline Vault"` Settings toggles across Desktop, Android, and Android TV with a single neutral **`More Content`** entry gated every visit by password **`superbox@123`** (case-insensitive) plus explicit `18+` Yes/No confirmation in volatile memory (auto-relocks upon returning to any family section or restarting).
+- **Universal Platform Packaging & CI Matrix (`.github/workflows/release-universal.yml`)**: Added native builds for Windows (`win-x64`, `win-arm64`), macOS Universal (`dmg` + `zip` with `@img/sharp` and `onnxruntime-node` merged cleanly), and Linux (`x64` & `arm64` `.AppImage`, `.deb`, `.rpm`, `.tar.gz`), alongside universal Phone/Tablet/Chromebook and Android TV APKs (`versionCode=11`).
+- **Adaptive Tablet / Chromebook / Hybrid TV Support**: Optional `touchscreen`, `faketouch`, and `gamepad` features + expanded `configChanges` in Android manifests; `>=768px` (5-col) and `>=1024px` (6–7 col) responsive grids, hover row chevrons, `/` search & `Esc` back shortcuts, and TV Air-Mouse + Enter form submission.
+
+### Fixed
+
+- **PLAYit Controls Flash & Dual-Timer Bug (`player-playit.js`)**: Fixed the `pointerdown`/`toggleHud` self-cancellation race and unified Android competing timers into one `2500ms` idle delay; HUD clicks stop bubbling and controls remain pinned while paused, scrubbing, or in any sheet/drawer/menu.
+- **Invisible Smoothness & Performance Optimizations**: Kept every glass `backdrop-filter`, ambient glow, blur, and shadow pixel-identical while refactoring active downloads and VPN panels to patch DOM nodes in place by `data-dl-id` (zero poster `<img>` reloads), adding `content-visibility: auto`, `loading="lazy" decoding="async"`, standardized `180ms` search debounces, idle-chunked ONNX indexing, `View.LAYER_TYPE_HARDWARE`, and bounded HTTP/1.1 Keep-Alive in `LocalServer.java` for exact `Content-Length` responses.
+
+### Changed
+
+- **Arch-Aware Auto-Updater (`SB_UPDATER`)**: Exposed `bridge.arch` on Desktop and updated Desktop + Android asset pickers to select exact OS + CPU architecture (`win-x64`, `win-arm64`, `mac-universal`, `linux-x64`/`arm64`, Phone vs TV APK) verified against `SHA256SUMS.txt`.
+- Bumped Desktop, Android (`versionCode=11`), reading, and relay version strings cleanly to `1.5.0`.
+
+### Artifacts (SHA-256)
+
+| File | Size | SHA-256 |
+|---|---:|---|
+| `SuperBox-Setup-1.5.0-win-x64.exe` | 248,731,948 | `987499292443341a7615a9aa9981eddee556036a07e036f932480d0f0d200d26` |
+| `SuperBox-Setup-1.5.0-win-arm64.exe` | 243,117,117 | `d2067a5eccb45ccca71de533d1c00950fd88dffa992ea97302e5cb8fdf484dce` |
+| `SuperBox-1.5.0-mac-universal.dmg` | 343,209,643 | `b3a86484b6808022a1f6b12b1bce2431d07fb8cacc092f8d4a1c69fd54f5b3ed` |
+| `SuperBox-1.5.0-mac-universal.zip` | 330,852,993 | `30288d10eefd8763819a944168ebffd25d0ada429331099b8cb0b6fea2eca61c` |
+| `SuperBox-1.5.0-linux-x86_64.AppImage` | 449,072,120 | `adbc07bc3631dba5113c9f6873b7bbc1fa5612bf2dfff38e92114adb25069f28` |
+| `SuperBox-1.5.0-linux-amd64.deb` | 366,635,224 | `e47870f32fb909005a4909745cea83906f0bcead77e0f51873187f8da6085ef2` |
+| `SuperBox-1.5.0-linux-x86_64.rpm` | 330,247,150 | `cd2e5a0858877f7c40f72aa438d81a37cfe3fda65bbf11799aebac98d00d5e25` |
+| `SuperBox-1.5.0-linux-x64.tar.gz` | 447,975,526 | `c166eb3ba01d9cfb8aafcf9b99cdb4f0813235cae5afb4c011084c925c59db17` |
+| `SuperBox-1.5.0-linux-arm64.AppImage` | 226,840,977 | `f64f2cc4927d6b21502ec78f80f416a371c35f026f33919774de35ce4f69ece6` |
+| `SuperBox-1.5.0-linux-arm64.deb` | 180,199,224 | `c493e22b16b175ef11cb67a18ae44ae71fac5a798470490a001fc62160e3dfbf` |
+| `SuperBox-1.5.0-linux-aarch64.rpm` | 147,219,529 | `3145309e107dd9ec8c3e2109f2bc71d38c73bf3829e4e9392dea8a73e2122e96` |
+| `SuperBox-1.5.0-linux-arm64.tar.gz` | 226,734,649 | `aa58020ae0933471d72197bc14e9e2b7090d57badcbf60024ef93ce513112aa1` |
+| `SuperBox-1.5.0.apk` | 302,897,886 | `49575b5422d86a9c69d13810d5a7879f5a2563a6cca1d1332d82a6d519ce3863` |
+| `SuperBox-TV-1.5.0.apk` | 302,930,654 | `5ddc73f91d5155d7bb0da2735d732a9b6c126d2f004d9294d16118a3a6448202` |
 
 ## [1.4.5] - 2026-12-01
 
@@ -478,6 +515,7 @@ working HLS/DASH/MP4 playback and a hardened Android build.
 - Detail, catalogue sheet and native playback tested on the reference emulator.
 - APK signature and SHA-256 recorded in the release notes.
 
+[1.5.0]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.5.0
 [1.4.5]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.5
 [1.4.4]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.4
 [1.4.2]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.2

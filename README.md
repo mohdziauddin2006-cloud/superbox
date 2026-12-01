@@ -1,11 +1,11 @@
 <div align="center">
-  <img src="assets/hero-banner.svg" alt="SuperBox 1.4.5 — one library, every screen" width="100%">
+  <img src="assets/hero-banner.svg" alt="SuperBox 1.5.0 — Universal Family Edition" width="100%">
   <br>
   <h1>SUPERBOX</h1>
-  <p><b>A private library for films, series, anime, live TV and comics. On-device AI search, a verified VPN, resilient offline downloads and a cinema player built for every screen.</b></p>
+  <p><b>A family-first private library for films, series, anime, live TV and comics across Windows, macOS, Linux, Android Phone/Tablet/Chromebook and Android TV — with on-device AI search, a verified VPN, resilient offline downloads and zero ads.</b></p>
   <p>
-    <img alt="Version 1.4.5" src="https://img.shields.io/badge/release-v1.4.5-FFC105?style=flat-square&labelColor=0B0B0F">
-    <img alt="Windows and Linux" src="https://img.shields.io/badge/desktop-Windows%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Version 1.5.0" src="https://img.shields.io/badge/release-v1.5.0-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Windows macOS and Linux" src="https://img.shields.io/badge/desktop-Win%20%7C%20macOS%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Android and Android TV" src="https://img.shields.io/badge/mobile-Android%20%7C%20TV-FFC105?style=flat-square&labelColor=0B0B0F&logo=android&logoColor=0B0B0F">
     <img alt="Offline ONNX AI" src="https://img.shields.io/badge/AI-offline%20ONNX-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Verified relay VPN" src="https://img.shields.io/badge/VPN-verified%20relay-FFC105?style=flat-square&labelColor=0B0B0F">
@@ -13,19 +13,21 @@
     <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-FFC105?style=flat-square&labelColor=0B0B0F">
   </p>
   <p>
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.5/SuperBox-Setup-1.4.5.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download_for_Windows-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=windows&logoColor=0B0B0F"></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.5.0/SuperBox-Setup-1.5.0-win-x64.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download_Windows-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=windows&logoColor=0B0B0F"></a>
     &nbsp;
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.5/SuperBox-1.4.5.apk"><img alt="Download the universal APK" src="https://img.shields.io/badge/Download_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=android&logoColor=0B0B0F"></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.5.0/SuperBox-1.5.0-mac-universal.dmg"><img alt="Download for macOS" src="https://img.shields.io/badge/Download_macOS-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=apple&logoColor=0B0B0F"></a>
     &nbsp;
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.5/SuperBox-TV-1.4.5.apk"><img alt="Download the Android TV APK" src="https://img.shields.io/badge/Download_TV_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=androidtv&logoColor=0B0B0F"></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.5.0/SuperBox-1.5.0.apk"><img alt="Download the universal APK" src="https://img.shields.io/badge/Download_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=android&logoColor=0B0B0F"></a>
+    &nbsp;
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.5.0/SuperBox-TV-1.5.0.apk"><img alt="Download the Android TV APK" src="https://img.shields.io/badge/Download_TV_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=androidtv&logoColor=0B0B0F"></a>
   </p>
-  <p><sub>Windows 10/11 · Linux x86_64 · Android 6.0+ · Android TV · five signed builds · zero ads</sub></p>
+  <p><sub>Windows (x64/ARM64) · macOS Universal · Linux (x64/ARM64) · Android Phone/Tablet/Chromebook · Android TV · zero ads</sub></p>
   <p><sub>MOVIES &nbsp;·&nbsp; SERIES &nbsp;·&nbsp; ANIME &nbsp;·&nbsp; LIVE TV &nbsp;·&nbsp; READING &nbsp;·&nbsp; OFFLINE AI &nbsp;·&nbsp; VERIFIED VPN &nbsp;·&nbsp; DOWNLOADS</sub></p>
 </div>
 
 <p align="center">
-  <a href="#whats-new-in-145">What's new</a> &nbsp;·&nbsp;
-  <a href="#five-builds-one-library">Downloads</a> &nbsp;·&nbsp;
+  <a href="#whats-new-in-150">What's new</a> &nbsp;·&nbsp;
+  <a href="#universal-builds-one-library">Downloads</a> &nbsp;·&nbsp;
   <a href="#the-shield">VPN</a> &nbsp;·&nbsp;
   <a href="#offline-search">AI search</a> &nbsp;·&nbsp;
   <a href="#reading">Reading</a> &nbsp;·&nbsp;
@@ -35,7 +37,35 @@
   <a href="#build-from-source">Build</a>
 </p>
 
+## 🔑 More Content / Private Access Password: `superbox@123`
+
+> [!IMPORTANT]
+> **SuperBox v1.5.0 — Universal Family Edition** is 100% family-friendly out of the box across every screen. All restricted sections (`18+ Video`, `18+ Reading`, private search, and private offline downloads) are hidden behind the neutral **`More Content`** entry.
+>
+> - **Password:** **`superbox@123`** *(case-insensitive: `SUPERBOX@123`, `SuperBox@123`, `superbox@123` all work)*
+> - **Two-step unlock every visit:** Entering **`superbox@123`** opens the **18+ Age Verification** screen (**Yes, Continue** / **No, Go Back**).
+> - **Zero persistence:** Nothing is saved to disk or `localStorage`. Returning to any family section (`Home`, `Movies`, `Series`, `Downloads`, etc.) or restarting the app immediately re-locks it so the password + age check are required every single time.
+
 ---
+
+## What's new in 1.5.0
+
+**Universal Family Edition: password-protected `More Content` vault, `2.5s` PLAYit player HUD fix, invisible smoothness optimizations, adaptive Android layouts, and full Windows / macOS Universal / Linux (`x64` & `arm64`) support.**
+
+### Family-First `More Content` Vault
+
+- **100% clean default UI across every device.** Removed visible `18+` tabs, Home `Deep` search pill, adult cards in the Source Directory, and `"18+ Offline Vault"` toggles from family Settings across Windows, macOS, Linux, Android Phone/Tablet, and Android TV.
+- **Volatile two-step unlock (`superbox@123` -> 18+ confirmation).** Clicking **`More Content`** asks for `superbox@123` (case-insensitive, with eye toggle) followed by the 18+ confirmation screen every visit; leaving the Private Hub to any family tab or restarting immediately re-locks the session.
+
+### Smooth PLAYit HUD & Invisible Performance Polish
+
+- **Fixed PLAYit `2.5s` controls flash (`player-playit.js`).** Resolved the `pointerdown`/`toggleHud` self-cancel race and Android dual-timer conflict so controls cleanly stay visible for `2500ms` after tapping, stay pinned while paused/scrubbing/in menus, and respond to mouse hover cleanly without eating clicks.
+- **Under-the-hood speed with 100% pixel-identical glass UI.** Added in-place DOM progress/speed updates (`data-dl-id` patching) without wiping poster `<img>` nodes, off-screen `content-visibility: auto; contain-intrinsic-size: auto 290px`, `loading="lazy" decoding="async"` images, `180ms` standardized search debounces, idle-chunked ONNX indexing, Chromium `VIEW.LAYER_TYPE_HARDWARE`, and bounded HTTP/1.1 Keep-Alive in Android `LocalServer` for exact `Content-Length` endpoints.
+
+### Universal Devices & Cross-Platform Builds
+
+- **Universal Android APK (`Phone`, `Foldable`, `Tablet`, `Chromebook`, `DeX`) + Hybrid Android TV.** Added optional touchscreen/faketouch/gamepad manifest support, expanded `configChanges`, responsive `>=768px` (5-col) and `>=1024px` (6–7 col) layouts, hover row arrows, `/` search & `Esc` back shortcuts, and TV Air-Mouse + Enter form submit support.
+- **Universal Desktop portability & arch-aware updater.** Added `win-x64` + `win-arm64` NSIS installers, macOS Universal (`.dmg` & `.zip` with Apple Silicon & Intel support), Linux `x64` & `arm64` (`.AppImage`, `.deb`, `.rpm`, `.tar.gz`), and `platform` + `arch` auto-updater asset selection (`SB_UPDATER`) verified against `SHA256SUMS.txt`.
 
 ## What's new in 1.4.5
 
@@ -145,35 +175,41 @@ Java code, no crash handler and no UI ever ran.
   320×180 banner, `versionCode=7`, a spatial D-pad focus engine, media-key
   bridge and a 10-foot stylesheet. The phone UI is untouched.
 
-## Five builds, one library
+## Universal builds, one library
 
 | Build | Platform | Architecture | Size | SHA-256 |
 |---|---|---:|---:|---|
-| `SuperBox-Setup-1.4.5.exe` | Windows 10/11 | x64 | 237.2 MB | `46848ebcded916c6cb320828868c6088ce3ef69d0734e0ee8097bdc5c0143dd0` |
-| `SuperBox-1.4.5-x86_64.AppImage` | Linux | x86_64 | 428.3 MB | `19eff228115fb8184e29fc90e58f0193064e3239f47496466f96b7185fc4c95a` |
-| `SuperBox-1.4.5-amd64.deb` | Debian / Ubuntu | amd64 | 349.6 MB | `6e292914e075d7621f2ec26bd56eae00f6e7ad93b0669a605f4ea8f860dc83a6` |
-| `SuperBox-1.4.5.apk` | Android 6.0+ | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.8 MB | `b93e58fb4cb53a98ffb2aaaa0d2ec68f692cc835fc1589c6e177d7b50dd05a98` |
-| `SuperBox-TV-1.4.5.apk` | Android TV | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.8 MB | `ad2a61de9c6007b95e372e4956b3b34f31364056ca8935f7d5a5aa7c79cb1891` |
+| `SuperBox-Setup-1.5.0-win-x64.exe` | Windows 10/11 | x64 | 237.2 MB | `987499292443341a7615a9aa9981eddee556036a07e036f932480d0f0d200d26` |
+| `SuperBox-Setup-1.5.0-win-arm64.exe` | Windows 11 ARM64 | arm64 | 231.9 MB | `d2067a5eccb45ccca71de533d1c00950fd88dffa992ea97302e5cb8fdf484dce` |
+| `SuperBox-1.5.0-mac-universal.dmg` | macOS | Universal (`arm64` + `x64`) | 327.3 MB | `b3a86484b6808022a1f6b12b1bce2431d07fb8cacc092f8d4a1c69fd54f5b3ed` |
+| `SuperBox-1.5.0-mac-universal.zip` | macOS (Archive) | Universal (`arm64` + `x64`) | 315.5 MB | `30288d10eefd8763819a944168ebffd25d0ada429331099b8cb0b6fea2eca61c` |
+| `SuperBox-1.5.0-linux-x86_64.AppImage` | Linux | x86_64 | 428.3 MB | `adbc07bc3631dba5113c9f6873b7bbc1fa5612bf2dfff38e92114adb25069f28` |
+| `SuperBox-1.5.0-linux-amd64.deb` | Debian / Ubuntu | amd64 | 349.7 MB | `e47870f32fb909005a4909745cea83906f0bcead77e0f51873187f8da6085ef2` |
+| `SuperBox-1.5.0-linux-x86_64.rpm` | Fedora / RHEL | x86_64 | 314.9 MB | `cd2e5a0858877f7c40f72aa438d81a37cfe3fda65bbf11799aebac98d00d5e25` |
+| `SuperBox-1.5.0-linux-x64.tar.gz` | Linux Tarball | x64 | 427.2 MB | `c166eb3ba01d9cfb8aafcf9b99cdb4f0813235cae5afb4c011084c925c59db17` |
+| `SuperBox-1.5.0-linux-arm64.AppImage` | Linux ARM64 | arm64 | 216.3 MB | `f64f2cc4927d6b21502ec78f80f416a371c35f026f33919774de35ce4f69ece6` |
+| `SuperBox-1.5.0-linux-arm64.deb` | Debian / Ubuntu ARM64 | arm64 | 171.9 MB | `c493e22b16b175ef11cb67a18ae44ae71fac5a798470490a001fc62160e3dfbf` |
+| `SuperBox-1.5.0-linux-aarch64.rpm` | Fedora / RHEL ARM64 | aarch64 | 140.4 MB | `3145309e107dd9ec8c3e2109f2bc71d38c73bf3829e4e9392dea8a73e2122e96` |
+| `SuperBox-1.5.0-linux-arm64.tar.gz` | Linux ARM64 Tarball | arm64 | 216.2 MB | `aa58020ae0933471d72197bc14e9e2b7090d57badcbf60024ef93ce513112aa1` |
+| `SuperBox-1.5.0.apk` | Android 6.0+ (Phone / Tablet / Chromebook) | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.9 MB | `49575b5422d86a9c69d13810d5a7879f5a2563a6cca1d1332d82a6d519ce3863` |
+| `SuperBox-TV-1.5.0.apk` | Android TV | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.9 MB | `5ddc73f91d5155d7bb0da2735d732a9b6c126d2f004d9294d16118a3a6448202` |
 
-All five files are attached to the **[v1.4.5 release](https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.5)**
-with `SHA256SUMS.txt`. The Windows build is an NSIS setup wizard, not a portable
-archive. The Linux AppImage is self-contained; the deb installs under
-`/opt/SuperBox`. The APKs are universal, signed with the SuperBox release key,
-and contain all four ABIs, the ONNX model, the tokenizer and the native decoders.
+All 14 files are attached to the **[v1.5.0 release](https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.5.0)**
+with `SHA256SUMS.txt`. The Windows installers are per-architecture NSIS setup wizards (`x64` and `arm64`).
+The macOS Universal builds run natively on Apple Silicon (`arm64`) and Intel (`x64`). The APKs are universal,
+signed with the SuperBox release key, and contain all four ABIs, the ONNX model, the tokenizer, and the native decoders.
 
 ## Download
 
-- **Windows:** run `SuperBox-Setup-1.4.5.exe`. It installs per user by default
-  and can create desktop and Start-menu shortcuts.
-- **Linux:** `chmod +x SuperBox-1.4.5-x86_64.AppImage && ./SuperBox-1.4.5-x86_64.AppImage`,
-  or `sudo apt install ./SuperBox-1.4.5-amd64.deb`.
-- **Android phone:** open `SuperBox-1.4.5.apk`. Android 6.0 or newer, arm or x86.
-- **Android TV:** sideload `SuperBox-TV-1.4.5.apk`, or install it with
-  `adb install`. The Leanback launcher entry appears on the home screen.
+- **Windows:** run `SuperBox-Setup-1.5.0-win-x64.exe` (or `SuperBox-Setup-1.5.0-win-arm64.exe` on Windows ARM64).
+- **macOS:** open `SuperBox-1.5.0-mac-universal.dmg` (or unpack `.zip`) and drag `SuperBox.app` into `/Applications`.
+- **Linux:** `chmod +x SuperBox-1.5.0-linux-x86_64.AppImage && ./SuperBox-1.5.0-linux-x86_64.AppImage`,
+  `sudo apt install ./SuperBox-1.5.0-linux-amd64.deb`, or `sudo dnf install ./SuperBox-1.5.0-linux-x86_64.rpm` (`arm64` equivalents available for Raspberry Pi / ARM Linux).
+- **Android phone / tablet / Chromebook:** install `SuperBox-1.5.0.apk` (Android 6.0+, arm or x86).
+- **Android TV:** sideload `SuperBox-TV-1.5.0.apk`, or install it with `adb install`.
 
-The desktop updater checks the release asset for the running platform, verifies
-its SHA-256, and only then offers to install. A mismatch aborts the update and
-keeps the current installation.
+The desktop updater checks the release asset matching your running OS and CPU architecture (`x64` / `arm64` / universal),
+verifies its SHA-256 against `SHA256SUMS.txt`, and only then offers to install.
 
 ## The Shield
 
@@ -347,18 +383,16 @@ file you downloaded before installing it.
 Windows PowerShell:
 
 ```powershell
-Get-FileHash .\SuperBox-Setup-1.4.5.exe -Algorithm SHA256
-Get-FileHash .\SuperBox-1.4.5.apk -Algorithm SHA256
-Get-FileHash .\SuperBox-TV-1.4.5.apk -Algorithm SHA256
+Get-FileHash .\SuperBox-Setup-1.5.0-win-x64.exe -Algorithm SHA256
+Get-FileHash .\SuperBox-Setup-1.5.0-win-arm64.exe -Algorithm SHA256
+Get-FileHash .\SuperBox-1.5.0.apk -Algorithm SHA256
+Get-FileHash .\SuperBox-TV-1.5.0.apk -Algorithm SHA256
 ```
 
 Linux, macOS or Termux:
 
 ```bash
-sha256sum SuperBox-1.4.5-x86_64.AppImage
-sha256sum SuperBox-1.4.5-amd64.deb
-sha256sum SuperBox-1.4.5.apk
-sha256sum SuperBox-TV-1.4.5.apk
+sha256sum -c SHA256SUMS.txt --ignore-missing
 ```
 
 Or check the whole set at once:
@@ -480,7 +514,7 @@ components remain under their own licenses.
   <p>
     <a href="https://github.com/mohdziauddin2006-cloud/superbox/stargazers"><b>Star SuperBox</b></a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.5"><b>Download v1.4.5</b></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.5.0"><b>Download v1.5.0</b></a>
     &nbsp;·&nbsp;
     <a href="CHANGELOG.md"><b>Changelog</b></a>
   </p>

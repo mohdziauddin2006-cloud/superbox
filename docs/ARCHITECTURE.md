@@ -1,9 +1,6 @@
 # How SuperBox works
 
-SuperBox is one product with three shells: an Electron app for Windows and
-Linux, a phone APK, and an Android TV APK. They share the same interface bundle,
-the same local-server contract, and the same download and player behaviour. The
-shells differ only where the operating system demands it.
+SuperBox is one product across every screen: an Electron desktop app for Windows (`x64` / `arm64`), macOS (Universal), and Linux (`x64` / `arm64`), an adaptive Android app (Phone, Tablet, Foldable, DeX, Chromebook), and an Android TV APK. All shells share the same interface contract, loopback API model, AI similarity engine, and offline player behavior.
 
 ```mermaid
 flowchart LR
@@ -13,10 +10,10 @@ flowchart LR
     AI["Offline AI<br/>q8 MiniLM · ONNX"]
     READ["Reader<br/>paged · vertical · drawer"]
     DL["Downloads<br/>MP4 ranges · HLS"]
-    PLAYER["Player<br/>MP4 · HLS · DASH"]
+    PLAYER["Player (2.5s HUD)<br/>MP4 · HLS · DASH"]
     SHIELD["Shield manager<br/>relay proof · failover"]
     EXIT["Verified exit<br/>relay or WARP"]
-    STORE["Local state<br/>safe index · 18+ vault · files"]
+    STORE["Local state<br/>safe index · volatile More Content vault · files"]
 
     UI --> BFF
     BFF --> CAT
@@ -36,10 +33,11 @@ flowchart LR
 
 | Surface | Shell | Local server | Notes |
 |---|---|---|---|
-| Windows 10/11 | Electron 44, NSIS installer | `desktop/srv2.js` on `46901–46903` | Chromium session proxy plus a Node dispatcher |
-| Linux | Electron 44, AppImage or deb | same `srv2.js` | `--disable-dev-shm-usage`; no bundled WARP binary, verified relay fallback |
-| Android phone | WebView + Java | `LocalServer.java` on `47821–47832` | universal APK, four ABIs |
-| Android TV | same WebView bundle | same local server | Leanback entry, landscape, D-pad bridge, 10-foot CSS |
+| Windows 10/11 | Electron 44, NSIS (`x64` / `arm64`) | `desktop/srv2.js` on `46901–46903` | Chromium session proxy + Node dispatcher + bundled `usque.exe` |
+| macOS | Electron 44, Universal (`.dmg` / `.zip`) | same `srv2.js` | Verified relay fallback, `x64ArchFiles` universal ONNX packaging |
+| Linux | Electron 44 (`x64` / `arm64` `.AppImage` / `.deb` / `.rpm` / `.tar.gz`) | same `srv2.js` | `--disable-dev-shm-usage`; verified relay fallback |
+| Android Phone / Tablet / Chromebook | WebView + Java (`LAYER_TYPE_HARDWARE`) | `LocalServer.java` on `47821–47832` (HTTP/1.1 Keep-Alive) | Universal 4-ABI APK, `>=768px`/`>=1024px` breakpoints, pointer + `/` Esc shortcuts |
+| Android TV | same WebView bundle | same `LocalServer.java` | Leanback entry, hybrid D-pad + Air-Mouse support, 10-foot CSS |
 
 The renderer never talks to a catalogue or a media host directly. It asks the
 loopback server, which adds the required headers, applies the active route, and
@@ -73,9 +71,12 @@ public repository documents the contract, not the providers:
 - failures fall through to the next candidate or to the in-app web shell instead
   of leaving a dead button.
 
-Search is scoped. The safe lane and the 18+ lane use separate indexes, and an
-adult item is rejected from the safe store. Deep results and the 18+ catalogue
-sit behind the age gate.
+Search is scoped. The safe lane and the isolated lane use separate indexes, and adult
+items are rejected from the safe store. The family UI displays only the neutral
+**`More Content`** entry point; unlocking private sections requires entering the
+fixed password (`superbox@123`, case-insensitive) and passing the 18+ age
+confirmation in volatile RAM every single visit (auto-locking immediately when
+returning to any family view or restarting).
 
 ## Stream sniffer and downloads
 
@@ -159,12 +160,6 @@ model and tokenizer are bundled with both builds, and the loader uses
 
 ## Build and release
 
-- **Windows:** `desktop/npm run dist` produces the NSIS setup.
-- **Linux:** `scripts/build-linux-remote.ps1` tries the Ubuntu build node first,
-  then WSL2, then GitHub Actions. It verifies the ELF, AppImage payload, deb
-  metadata and ONNX weights before copying artifacts to `dist/`.
-- **Android:** `android/build.ps1 -Target phone|tv` calls `aapt2`, `javac`, `d8`,
-  `zipalign` and `apksigner` directly. No Gradle.
-- **Release:** five binaries plus `SHA256SUMS.txt` are attached to the GitHub
-  release. The desktop updater selects the right asset for the running platform,
-  verifies its SHA-256, and only then offers to install.
+- **Windows & macOS & Linux:** `.github/workflows/release-universal.yml` builds Windows (`x64` / `arm64`), macOS Universal (`.dmg` / `.zip`), and Linux (`x64` / `arm64` `.AppImage`, `.deb`, `.rpm`, `.tar.gz`). Locally: `desktop/npm run dist:win` or `scripts/build-linux-wsl.ps1`.
+- **Android:** `android/build.ps1 -Target phone|tv` calls `aapt2`, `javac`, `d8`, `zipalign` and `apksigner` directly. No Gradle.
+- **Release:** all signed/universal binaries plus unified `SHA256SUMS.txt` are published to the GitHub release. The desktop auto-updater (`SB_UPDATER`) matches `platform` + `arch` (`x64`/`arm64`/universal), verifies SHA-256 against `SHA256SUMS.txt`, and launches the installer.
