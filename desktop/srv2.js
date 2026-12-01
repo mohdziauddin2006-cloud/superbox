@@ -3786,18 +3786,24 @@ async function handle(req, res){
 
   /* ---- Local ONNX / TF-IDF AI Recommendation Service --------------------
      Strictly partitioned ('safe' vs 'isolated') semantic similarity engine. */
-  if (path === '/api/ai/status' || path === '/api/ai/index' || path === '/api/ai/similar' || path === '/api/ai/search') {
+  if (path === '/api/ai/status' || path === '/api/ai/index' || path === '/api/ai/similar' || path === '/api/ai/search' || path === '/api/ai/abort' || path === '/api/ai/release') {
     const sendAi = function (code, obj) {
       res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
       res.end(JSON.stringify(obj));
     };
     try {
       if (path === '/api/ai/status') return sendAi(200, aiRecommend.status());
+      if (path === '/api/ai/abort') return sendAi(200, { ok: true, gen: aiRecommend.abortActive() });
+      if (path === '/api/ai/release') return sendAi(200, Object.assign({ ok: true }, aiRecommend.releaseIdleMemory(true)));
       if (path === '/api/ai/index' && req.method === 'POST') {
         const raw = await reqBody(req, 512 * 1024, 8000);
         let parsed = {};
         try { parsed = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) { return sendAi(400, { ok: false, error: 'invalid json' }); }
-        const items = Array.isArray(parsed.items) ? parsed.items.slice(0, 400) : [];
+        const stNow = aiRecommend.status();
+        if (stNow && stNow.onDemand && !parsed.userAction) {
+          return sendAi(200, { ok: true, skipped: true, onDemand: true });
+        }
+        const items = Array.isArray(parsed.items) ? parsed.items.slice(0, stNow && stNow.onDemand ? 48 : 400) : [];
         const partition = parsed.partition === 'isolated' ? 'isolated' : 'safe';
         const out = await aiRecommend.indexItems(items, partition);
         return sendAi(200, Object.assign({ ok: true }, out));

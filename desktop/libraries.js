@@ -1622,6 +1622,45 @@
     var STOP = { the:1,and:1,for:1,with:1,that:1,this:1,from:1,into:1,your:1,have:1,will:1,about:1,after:1,before:1,when:1,where:1,what:1,which:1,while:1,their:1,there:1,they:1,them:1,episode:1,season:1,movie:1,series:1,watch:1,online:1,free:1,full:1,hd:1 };
     var stores = { safe: new Map(), isolated: new Map() };
     var dfs = { safe: new Map(), isolated: new Map() };
+    var lowDeviceRam = !!(typeof navigator !== 'undefined' && navigator.deviceMemory && navigator.deviceMemory <= 4);
+    var serverOnDemand = null;
+    var activeGen = 0;
+    var activeCtl = null;
+    var idleTimer = null;
+    var IDLE_RELEASE_MS = 30000;
+    function isOnDemand() {
+      return !!(lowDeviceRam || serverOnDemand === true);
+    }
+    function syncServerMode() {
+      base().then(function (B) {
+        return fetch(B + '/api/ai/status', { cache: 'no-store' }).then(function (r) { return r && r.ok ? r.json() : null; });
+      }).then(function (j) {
+        if (j && typeof j.onDemand === 'boolean') serverOnDemand = j.onDemand;
+      }).catch(function () {});
+    }
+    setTimeout(syncServerMode, 300);
+    function cancelActive() {
+      activeGen++;
+      if (activeCtl) { try { activeCtl.abort(); } catch (e) {} activeCtl = null; }
+      base().then(function (B) {
+        fetch(B + '/api/ai/abort', { method: 'POST', keepalive: true }).catch(function () {});
+      }).catch(function () {});
+    }
+    function touchIdle() {
+      if (!isOnDemand()) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(function () {
+        if (isOnDemand()) {
+          stores.safe.clear();
+          stores.isolated.clear();
+          dfs.safe.clear();
+          dfs.isolated.clear();
+        }
+        base().then(function (B) {
+          fetch(B + '/api/ai/release', { method: 'POST', keepalive: true }).catch(function () {});
+        }).catch(function () {});
+      }, IDLE_RELEASE_MS);
+    }
     function isAdult(it) {
       if (!it || typeof it !== 'object') return false;
       if (it.adult === true || it.isAdult === true || it.partition === 'isolated') return true;
@@ -1766,11 +1805,14 @@
       });
     }
 
-    async function index(items, partition, scope) {
+    async function index(items, partition, scope, opts) {
+      opts = opts || {};
       if (!Array.isArray(items) || !items.length) return null;
+      if (isOnDemand() && !opts.userAction) return { ok: true, skipped: true, onDemand: true };
       var part = partition === 'isolated' ? 'isolated' : 'safe';
       var sc = String(scope || '').slice(0, 24);
-      indexLocal(items, part, sc);
+      var sliceItems = isOnDemand() ? items.slice(0, 48) : items;
+      indexLocal(sliceItems, part, sc);
       try {
         var B = await base();
         var ctl = new AbortController();
@@ -1780,7 +1822,8 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             partition: part,
-            items: items.slice(0, 120).map(function (it) {
+            userAction: !!opts.userAction,
+            items: sliceItems.slice(0, isOnDemand() ? 48 : 120).map(function (it) {
               return Object.assign({}, it, { __scope: sc || it.__scope || it.scope || '' });
             })
           }),
@@ -1794,27 +1837,38 @@
       opts = opts || {};
       var part = (opts.partition === 'isolated' || isAdult(seed)) ? 'isolated' : 'safe';
       var lim = Math.max(4, Math.min(24, Number(opts.limit) || 16));
-      if (Array.isArray(opts.candidates) && opts.candidates.length) {
-        indexLocal(opts.candidates, part);
-        /* Embed the shortlist first so the query itself stays a millisecond pass. */
-        await index(opts.candidates, part);
+      var myGen = ++activeGen;
+      if (activeCtl) { try { activeCtl.abort(); } catch (e) {} }
+      var ctl = new AbortController();
+      activeCtl = ctl;
+      touchIdle();
+      var candList = Array.isArray(opts.candidates) ? opts.candidates.slice(0, isOnDemand() ? 24 : 120) : [];
+      if (candList.length) {
+        indexLocal(candList, part);
+        if (!isOnDemand()) await index(candList, part, '', { userAction: true });
       }
+      if (ctl.signal.aborted || myGen !== activeGen) return [];
       try {
         var B = await base();
-        var ctl = new AbortController();
         var tm = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 2500);
         var r = await fetch(B + '/api/ai/similar', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ seed: seed || {}, partition: part, limit: lim, candidates: [] }),
+          body: JSON.stringify({ seed: seed || {}, partition: part, limit: lim, candidates: candList }),
           signal: ctl.signal
         });
         clearTimeout(tm);
+        if (ctl.signal.aborted || myGen !== activeGen) return [];
         if (r && r.ok) {
           var j = await r.json();
+          if (j && j.aborted) return [];
+          touchIdle();
           if (j && Array.isArray(j.items) && j.items.length) return j.items;
         }
-      } catch (e) {}
+      } catch (e) {
+        if (ctl.signal.aborted || myGen !== activeGen) return [];
+      }
+      if (ctl.signal.aborted || myGen !== activeGen) return [];
       return queryLocal(seed, { partition: part, limit: lim });
     }
     async function searchText(query, opts) {
@@ -1822,28 +1876,41 @@
       var part = opts.partition === 'isolated' ? 'isolated' : 'safe';
       var lim = Math.max(4, Math.min(40, Number(opts.limit) || 24));
       var sc = String(opts.scope || '').slice(0, 24);
-      if (Array.isArray(opts.candidates) && opts.candidates.length) {
-        await index(opts.candidates, part, sc);
+      var myGen = ++activeGen;
+      if (activeCtl) { try { activeCtl.abort(); } catch (e) {} }
+      var ctl = new AbortController();
+      activeCtl = ctl;
+      touchIdle();
+      var candList = Array.isArray(opts.candidates) ? opts.candidates.slice(0, isOnDemand() ? 48 : 220) : [];
+      if (candList.length) {
+        indexLocal(candList, part, sc);
+        if (!isOnDemand()) await index(candList, part, sc, { userAction: true });
       }
+      if (ctl.signal.aborted || myGen !== activeGen) return [];
       try {
         var B = await base();
-        var ctl = new AbortController();
         var tm = setTimeout(function () { try { ctl.abort(); } catch (e) {} }, 4500);
         var r = await fetch(B + '/api/ai/search', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: String(query || '').slice(0, 240), partition: part, scope: sc, limit: lim }),
+          body: JSON.stringify({ query: String(query || '').slice(0, 240), partition: part, scope: sc, limit: lim, candidates: candList }),
           signal: ctl.signal
         });
         clearTimeout(tm);
+        if (ctl.signal.aborted || myGen !== activeGen) return [];
         if (r && r.ok) {
           var j = await r.json();
+          if (j && j.aborted) return [];
+          touchIdle();
           if (j && Array.isArray(j.items) && j.items.length) return j.items;
         }
-      } catch (e) {}
+      } catch (e) {
+        if (ctl.signal.aborted || myGen !== activeGen) return [];
+      }
+      if (ctl.signal.aborted || myGen !== activeGen) return [];
       return textQueryLocal(query, { partition: part, scope: sc, limit: lim });
     }
-    return { index: index, similar: similar, searchText: searchText, queryLocal: queryLocal, isAdult: isAdult };
+    return { index: index, similar: similar, searchText: searchText, queryLocal: queryLocal, isAdult: isAdult, isOnDemand: isOnDemand, cancelActive: cancelActive };
   })();
 
   SC.base = base;

@@ -1655,12 +1655,68 @@
     /* Bundled offline ONNX all-MiniLM-L6-v2 (q8). Loads from /ai/models with
        local_files_only, then reranks the TF-IDF shortlist with dense cosine.
        Any load failure silently keeps the millisecond TF-IDF engine. */
-    var onnx = { pipe: null, mode: 'tfidf', attempted: false, loading: null };
+    var onnx = { pipe: null, mode: 'standby', attempted: false, loading: null, epoch: 0 };
     var dense = new Map();
+    var STRICT_ON_DEMAND = true; /* Auto-enabled across ALL Android Phone, Tablet & TV builds */
+    var IDLE_RELEASE_MS = 30000;
+    var activeGen = 0;
+    var activeCtl = null;
+    var idleTimer = null;
+
+    function isOnDemand() { return STRICT_ON_DEMAND; }
+
+    function clearDenseQueue() {
+      _denseBatch = [];
+      _denseQueued.clear();
+      _denseTimer = 0;
+    }
+
+    function cancelActive() {
+      activeGen++;
+      if (activeCtl) {
+        try { activeCtl.abort(); } catch (e) {}
+        activeCtl = null;
+      }
+      clearDenseQueue();
+      return activeGen;
+    }
+
+    function releaseIdle(force) {
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      if (!STRICT_ON_DEMAND && !force) return { released: false, dense: dense.size };
+      onnx.epoch++;
+      cancelActive();
+      dense.clear();
+      if (onnx.pipe && typeof onnx.pipe.dispose === 'function') {
+        try { Promise.resolve(onnx.pipe.dispose()).catch(function () {}); } catch (e) {}
+      }
+      onnx.pipe = null;
+      onnx.loading = null;
+      onnx.attempted = false;
+      onnx.mode = 'standby';
+      if (STRICT_ON_DEMAND) {
+        stores.safe.clear();
+        stores.isolated.clear();
+        dfs.safe.clear();
+        dfs.isolated.clear();
+      }
+      return { released: true, dense: 0 };
+    }
+
+    function touchIdleTimer() {
+      if (!STRICT_ON_DEMAND) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(function () {
+        releaseIdle(false);
+      }, IDLE_RELEASE_MS);
+    }
+
     function initOnnx() {
       if (onnx.attempted) return onnx.loading || Promise.resolve(onnx.mode);
       onnx.attempted = true;
+      var myEpoch = onnx.epoch;
       onnx.loading = import('/ai/transformers.min.js').then(function (mod) {
+        if (myEpoch !== onnx.epoch) return onnx.mode;
         mod.env.allowRemoteModels = false;
         mod.env.allowLocalModels = true;
         mod.env.localModelPath = '/ai/models/';
@@ -1670,18 +1726,26 @@
         } catch (e) {}
         return mod.pipeline('feature-extraction', 'Xenova/all-MiniLM-L6-v2', { dtype: 'q8', local_files_only: true });
       }).then(function (pipe) {
+        if (myEpoch !== onnx.epoch) {
+          if (pipe && typeof pipe.dispose === 'function') {
+            try { Promise.resolve(pipe.dispose()).catch(function () {}); } catch (e) {}
+          }
+          return onnx.mode;
+        }
         onnx.pipe = pipe;
         onnx.mode = 'onnx';
+        touchIdleTimer();
         return 'onnx';
       }).catch(function () {
-        onnx.mode = 'tfidf';
-        return 'tfidf';
+        if (myEpoch === onnx.epoch) onnx.mode = 'tfidf';
+        return onnx.mode;
       });
       return onnx.loading;
     }
-    function embedOne(text) {
-      if (!onnx.pipe) return Promise.resolve(null);
+    function embedOne(text, signal) {
+      if (!onnx.pipe || (signal && signal.aborted)) return Promise.resolve(null);
       return onnx.pipe(String(text || '').slice(0, 1200), { pooling: 'mean', normalize: true }).then(function (out) {
+        if (signal && signal.aborted) return null;
         return out && out.data ? Array.from(out.data) : null;
       }).catch(function () { return null; });
     }
@@ -1694,18 +1758,21 @@
         }
       });
     }
-    function ensureDense(list) {
-      if (!onnx.pipe) return Promise.resolve();
+    function ensureDense(list, gen, signal) {
+      if (!onnx.pipe || (signal && signal.aborted) || (gen != null && gen !== activeGen)) return Promise.resolve();
       var todo = (list || []).filter(function (e) { return e && e.id && !dense.has(e.id); });
       if (!todo.length) return Promise.resolve();
       var i = 0;
       function step() {
-        if (i >= todo.length) return Promise.resolve();
+        if ((signal && signal.aborted) || (gen != null && gen !== activeGen) || i >= todo.length) return Promise.resolve();
         var batch = todo.slice(i, i + 4);
         i += 4;
         return Promise.all(batch.map(function (e) {
-          return embedOne(docOf(e.meta)).then(function (v) { if (v) dense.set(e.id, v); });
+          return embedOne(docOf(e.meta), signal).then(function (v) {
+            if (v && !(signal && signal.aborted) && (gen == null || gen === activeGen)) dense.set(e.id, v);
+          });
         })).then(function () {
+          if ((signal && signal.aborted) || (gen != null && gen !== activeGen)) return Promise.resolve();
           return i < todo.length ? scheduleDenseYield().then(step) : Promise.resolve();
         });
       }
@@ -1795,10 +1862,15 @@
       }
       return (na && nb) ? dot / (Math.sqrt(na) * Math.sqrt(nb)) : 0;
     }
-    function index(items, partition, scope) {
+    function index(items, partition, scope, opts) {
+      opts = opts || {};
+      if (STRICT_ON_DEMAND && !opts.userAction) {
+        return Promise.resolve({ ok: true, skipped: true, onDemand: true });
+      }
       var reqP = partition === 'isolated' ? 'isolated' : 'safe';
       var sc = String(scope || '').slice(0, 24);
-      (items || []).forEach(function (it) {
+      var cap = STRICT_ON_DEMAND ? (items || []).slice(0, 48) : (items || []);
+      cap.forEach(function (it) {
         if (!it || typeof it !== 'object') return;
         if (reqP === 'safe' && isAdult(it)) return;
         var p = isAdult(it) ? 'isolated' : reqP;
@@ -1812,11 +1884,11 @@
         if (prev) Object.keys(prev.v).forEach(function (k) { var n = (df.get(k) || 1) - 1; if (n <= 0) df.delete(k); else df.set(k, n); });
         Object.keys(v).forEach(function (k) { df.set(k, (df.get(k) || 0) + 1); });
         st.set(id, { id: id, meta: meta, v: v });
-        if (st.size > 1500) {
+        if (st.size > (STRICT_ON_DEMAND ? 250 : 1500)) {
           var fk = st.keys().next().value;
           if (fk) st.delete(fk);
         }
-        if (onnx.mode === 'onnx') queueDense(id, meta);
+        if (!STRICT_ON_DEMAND && onnx.mode === 'onnx') queueDense(id, meta);
       });
       return Promise.resolve({ ok: true });
     }
@@ -1831,7 +1903,12 @@
       opts = opts || {};
       var p = (opts.partition === 'isolated' || isAdult(seed)) ? 'isolated' : 'safe';
       var lim = Math.max(4, Math.min(24, Number(opts.limit) || 16));
-      if (Array.isArray(opts.candidates) && opts.candidates.length) index(opts.candidates, p);
+      var myGen = cancelActive();
+      var ctl = new AbortController();
+      activeCtl = ctl;
+      touchIdleTimer();
+      var candList = Array.isArray(opts.candidates) ? opts.candidates.slice(0, STRICT_ON_DEMAND ? 24 : 120) : [];
+      if (candList.length) index(candList, p, '', { userAction: true });
       var st = stores[p], df = dfs[p];
       if (!st.size) return Promise.resolve([]);
       var qv = tfVec(tok(docOf(seed || {})));
@@ -1845,28 +1922,44 @@
         if (s > 0.01) scored.push({ m: entry.meta, s: s, id: entry.id });
       });
       scored.sort(function (a, b) { return b.s - a.s; });
-      var shortlist = scored.slice(0, Math.max(lim * 3, 40));
-      if (onnx.mode !== 'onnx') return Promise.resolve(finish(shortlist, lim));
-      return ensureDense(shortlist).then(function () {
-        return embedOne(docOf(seed || {}));
-      }).then(function (q) {
-        if (!q) return finish(shortlist, lim);
-        var ranked = [];
-        shortlist.forEach(function (r) {
-          var dv = dense.get(r.id);
-          if (dv) ranked.push({ m: r.m, s: 0.75 * denseCos(q, dv) + 0.25 * r.s });
+      var shortlist = scored.slice(0, STRICT_ON_DEMAND ? 24 : Math.max(lim * 3, 40));
+      var readyP = onnx.attempted ? (onnx.loading || Promise.resolve(onnx.mode)) : initOnnx();
+      return readyP.then(function (mode) {
+        if (ctl.signal.aborted || myGen !== activeGen) return [];
+        touchIdleTimer();
+        if (mode !== 'onnx') return finish(shortlist, lim);
+        return ensureDense(shortlist, myGen, ctl.signal).then(function () {
+          if (ctl.signal.aborted || myGen !== activeGen) return null;
+          return embedOne(docOf(seed || {}), ctl.signal);
+        }).then(function (q) {
+          if (ctl.signal.aborted || myGen !== activeGen) return [];
+          if (!q) return finish(shortlist, lim);
+          var ranked = [];
+          shortlist.forEach(function (r) {
+            var dv = dense.get(r.id);
+            if (dv) ranked.push({ m: r.m, s: 0.75 * denseCos(q, dv) + 0.25 * r.s });
+          });
+          if (!ranked.length) return finish(shortlist, lim);
+          ranked.sort(function (a, b) { return b.s - a.s; });
+          return finish(ranked, lim);
+        }).catch(function () {
+          return (ctl.signal.aborted || myGen !== activeGen) ? [] : finish(shortlist, lim);
         });
-        if (!ranked.length) return finish(shortlist, lim);
-        ranked.sort(function (a, b) { return b.s - a.s; });
-        return finish(ranked, lim);
-      }).catch(function () { return finish(shortlist, lim); });
+      }).catch(function () {
+        return (ctl.signal.aborted || myGen !== activeGen) ? [] : finish(shortlist, lim);
+      });
     }
     function searchText(query, opts) {
       opts = opts || {};
       var p = opts.partition === 'isolated' ? 'isolated' : 'safe';
       var lim = Math.max(4, Math.min(40, Number(opts.limit) || 24));
       var sc = String(opts.scope || '').slice(0, 24);
-      if (Array.isArray(opts.candidates) && opts.candidates.length) index(opts.candidates, p, sc);
+      var myGen = cancelActive();
+      var ctl = new AbortController();
+      activeCtl = ctl;
+      touchIdleTimer();
+      var candList = Array.isArray(opts.candidates) ? opts.candidates.slice(0, STRICT_ON_DEMAND ? 48 : 220) : [];
+      if (candList.length) index(candList, p, sc, { userAction: true });
       var q = String(query || '').trim();
       var st = stores[p], df = dfs[p];
       if (!q || !st.size) return Promise.resolve([]);
@@ -1889,37 +1982,57 @@
         if (s > 0.035) scored.push({ m: entry.meta, s: s, id: entry.id, lex: s });
       });
       scored.sort(function (a, b) { return b.s - a.s; });
-      var shortlist = scored.slice(0, Math.max(lim * 3, 48));
-      if (onnx.mode !== 'onnx') {
-        shortlist.forEach(function (r) { r.m = Object.assign({}, r.m, { aiHit: true }); });
-        return Promise.resolve(finish(shortlist, lim));
-      }
-      return ensureDense(shortlist).then(function () {
-        return embedOne(q);
-      }).then(function (qd) {
-        if (!qd) return finish(shortlist, lim);
-        var ranked = [];
-        shortlist.forEach(function (r) {
-          var dv = dense.get(r.id);
-          var s = dv ? (denseCos(qd, dv) * 0.72 + r.lex * 0.28) : r.s;
-          ranked.push({ m: Object.assign({}, r.m, { aiHit: true }), s: s, id: r.id });
+      var shortlist = scored.slice(0, STRICT_ON_DEMAND ? 48 : Math.max(lim * 3, 48));
+      var readyP = onnx.attempted ? (onnx.loading || Promise.resolve(onnx.mode)) : initOnnx();
+      return readyP.then(function (mode) {
+        if (ctl.signal.aborted || myGen !== activeGen) return [];
+        touchIdleTimer();
+        if (mode !== 'onnx') {
+          shortlist.forEach(function (r) { r.m = Object.assign({}, r.m, { aiHit: true }); });
+          return finish(shortlist, lim);
+        }
+        return ensureDense(shortlist, myGen, ctl.signal).then(function () {
+          if (ctl.signal.aborted || myGen !== activeGen) return null;
+          return embedOne(q, ctl.signal);
+        }).then(function (qd) {
+          if (ctl.signal.aborted || myGen !== activeGen) return [];
+          if (!qd) return finish(shortlist, lim);
+          var ranked = [];
+          shortlist.forEach(function (r) {
+            var dv = dense.get(r.id);
+            var s = dv ? (denseCos(qd, dv) * 0.72 + r.lex * 0.28) : r.s;
+            ranked.push({ m: Object.assign({}, r.m, { aiHit: true }), s: s, id: r.id });
+          });
+          ranked.sort(function (a, b) { return b.s - a.s; });
+          return finish(ranked, lim);
+        }).catch(function () {
+          return (ctl.signal.aborted || myGen !== activeGen) ? [] : finish(shortlist, lim);
         });
-        ranked.sort(function (a, b) { return b.s - a.s; });
-        return finish(ranked, lim);
-      }).catch(function () { return finish(shortlist, lim); });
+      }).catch(function () {
+        return (ctl.signal.aborted || myGen !== activeGen) ? [] : finish(shortlist, lim);
+      });
     }
     return {
       index: index,
       similar: similar,
       searchText: searchText,
       isAdult: isAdult,
+      isOnDemand: isOnDemand,
+      cancelActive: cancelActive,
+      releaseIdle: releaseIdle,
       init: initOnnx,
       status: function () {
-        return { mode: onnx.mode, model: onnx.mode === 'onnx' ? 'Xenova/all-MiniLM-L6-v2' : 'tfidf-cosine-fallback', dense: dense.size };
+        return {
+          onDemand: STRICT_ON_DEMAND,
+          initialized: !!(onnx.pipe || onnx.attempted),
+          mode: onnx.mode,
+          model: onnx.mode === 'onnx' ? 'Xenova/all-MiniLM-L6-v2' : (onnx.mode === 'standby' ? 'standby-on-demand' : 'tfidf-cosine-fallback'),
+          dense: dense.size,
+          activeGen: activeGen
+        };
       }
     };
   })();
-  setTimeout(function () { try { SBAI.init(); } catch (e) {} }, 1500);
 
   SC.base = base;
   SC.alt = alt;

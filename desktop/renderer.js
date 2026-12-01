@@ -957,7 +957,7 @@
       if (wrap.__syncNav) requestAnimationFrame(wrap.__syncNav);
       wrap.__cached = false;
       cachePut(row, items);
-      if (window.SBAI && typeof window.SBAI.index === 'function') {
+      if (window.SBAI && typeof window.SBAI.index === 'function' && !(window.SBAI.isOnDemand && window.SBAI.isOnDemand())) {
         var aiPart = state.section === 'adult' ? 'isolated' : 'safe';
         window.SBAI.index(items, aiPart, state.section || 'home');
       }
@@ -1797,6 +1797,7 @@
   function renderSection(sec, sub) {
     closeSourceFrame();
     if (window.READER) { try { window.READER.close(); } catch (e) {} }
+    if (window.SBAI && typeof window.SBAI.cancelActive === 'function') window.SBAI.cancelActive();
     /* The SOURCES tab is strictly removed and hidden from all menus & views. */
     if (sec === 'sources') sec = 'home';
     /* Isolate More Content (18+ Video, 18+ Reading, Private Search, Private Downloads) behind volatile Two-Step Unlock */
@@ -4311,6 +4312,7 @@
   }
   function closePlayer() {
     playEpoch++;
+    if (window.SBAI && typeof window.SBAI.cancelActive === 'function') window.SBAI.cancelActive();
     stopVideo(); stopEmbed();
     dlJson('/api/dl/active-media', { clear: true }).catch(function () {});
     if (window.SBPlayit) window.SBPlayit.onClose();
@@ -5416,11 +5418,12 @@
       });
     });
     var hits = [];
+    var candLimit = (window.SBAI.isOnDemand && window.SBAI.isOnDemand()) ? 48 : 220;
     try {
       hits = await window.SBAI.searchText(q, {
         partition: ctx.partition === 'isolated' ? 'isolated' : 'safe',
         scope: ctx.scope || '',
-        candidates: flat.slice(0, 220),
+        candidates: flat.slice(0, candLimit),
         limit: 28
       });
     } catch (e) { hits = []; }

@@ -389,7 +389,7 @@
       S.indexById.clear();
       S.index.forEach(function (x) { S.indexById.set(x.id, x); });
     }
-    if (window.SBAI && window.SBAI.index && items && items.length) {
+    if (window.SBAI && window.SBAI.index && items && items.length && !(window.SBAI.isOnDemand && window.SBAI.isOnDemand())) {
       window.SBAI.index(items, "safe", scope || "home");
     }
   }
@@ -610,10 +610,11 @@
     });
     if (!window.SBAI || !window.SBAI.searchText || !q) return { items: all, ai: false };
     try {
+      var candCap = (window.SBAI.isOnDemand && window.SBAI.isOnDemand()) ? 48 : 220;
       var hits = await window.SBAI.searchText(q, {
         partition: opts.partition === "isolated" ? "isolated" : "safe",
         scope: opts.scope || "",
-        candidates: all.slice(0, 220),
+        candidates: all.slice(0, candCap),
         limit: 28
       });
       if (!hits || !hits.length) return { items: all, ai: false };
@@ -1864,6 +1865,7 @@
 
   function closeDetail(silent) {
     if (!S.detailOpen) return;
+    if (window.SBAI && window.SBAI.cancelActive) window.SBAI.cancelActive();
     S.detailOpen = false;
     S.detailToken++;
     S.detailData = null;
@@ -2633,6 +2635,7 @@
 
   function closePlayer() {
     if (!S.playerOpen) return;
+    if (window.SBAI && window.SBAI.cancelActive) window.SBAI.cancelActive();
     S.playerOpen = false;
     if (window.SBPlayit) window.SBPlayit.onClose();
     clearTimeout(S.autoNextTimer);
@@ -3072,6 +3075,7 @@
 
   function closeSearch(silent) {
     if (!S.searchOpen) return;
+    if (window.SBAI && window.SBAI.cancelActive) window.SBAI.cancelActive();
     S.searchOpen = false;
     searchPage.classList.add("hidden");
     searchPage.setAttribute("aria-hidden", "true");
@@ -4007,6 +4011,7 @@
 
   function switchTab(tab) {
     lockVault();
+    if (window.SBAI && window.SBAI.cancelActive) window.SBAI.cancelActive();
     if (!tab) tab = "home";
     if (tab === "sources") tab = "home";
     if (["home", "movies", "series", "downloads", "more", "anime", "reading", "me"].indexOf(tab) < 0) tab = "home";

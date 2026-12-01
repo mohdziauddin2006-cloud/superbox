@@ -30,11 +30,19 @@ const STOP_WORDS = new Set([
 
 const INDEX_DIR = path.resolve(os.tmpdir(), 'superbox-ai-index');
 const MAX_PARTITION_ITEMS = 2500;
+const TOTAL_MEM_BYTES = os.totalmem();
+const STRICT_ON_DEMAND = (TOTAL_MEM_BYTES > 0 && TOTAL_MEM_BYTES <= 4 * 1024 * 1024 * 1024) || process.env.SB_STRICT_ON_DEMAND_AI === '1';
+const IDLE_RELEASE_MS = 30000;
 
 let extractor = null;
-let engineMode = 'tfidf'; /* 'onnx' | 'tfidf' */
+let engineMode = STRICT_ON_DEMAND ? 'standby' : 'tfidf'; /* 'onnx' | 'tfidf' | 'standby' */
 let onnxAttempted = false;
 let onnxLoading = null;
+let onnxEpoch = 0;
+let diskHydrated = false;
+let activeGen = 0;
+let activeAbort = null;
+let idleTimer = null;
 
 /* Strictly isolated in-memory vector stores */
 const stores = {
@@ -78,9 +86,11 @@ function resolveModelsDir() {
 }
 
 /* Non-blocking background initialization of local ONNX model (all-MiniLM-L6-v2). */
-function initOnnxBackground() {
-  if (onnxAttempted || onnxLoading) return onnxLoading;
+function initOnnxBackground(opts) {
+  const o = opts || {};
+  if (onnxAttempted || onnxLoading) return onnxLoading || Promise.resolve(engineMode);
   onnxAttempted = true;
+  const loadEpoch = onnxEpoch;
   onnxLoading = (async function () {
     try {
       const modelsDir = resolveModelsDir();
@@ -89,6 +99,7 @@ function initOnnxBackground() {
         return engineMode;
       }
       const mod = await import('@huggingface/transformers');
+      if (loadEpoch !== onnxEpoch) return engineMode;
       if (mod && mod.env) {
         mod.env.allowRemoteModels = false;
         mod.env.allowLocalModels = true;
@@ -99,11 +110,19 @@ function initOnnxBackground() {
           dtype: 'q8',
           local_files_only: true
         });
+        if (loadEpoch !== onnxEpoch) {
+          if (pipe && typeof pipe.dispose === 'function') {
+            try { Promise.resolve(pipe.dispose()).catch(function () {}); } catch (e) {}
+          }
+          return engineMode;
+        }
         if (pipe) {
           extractor = pipe;
           engineMode = 'onnx';
-          /* Re-embed existing items lazily in background */
-          reembedAllAsync().catch(function () {});
+          /* Re-embed existing items lazily only outside strict on-demand mode */
+          if (!STRICT_ON_DEMAND && !o.skipReembed) {
+            reembedAllAsync().catch(function () {});
+          }
         }
       }
     } catch (e) {
@@ -113,6 +132,57 @@ function initOnnxBackground() {
     return engineMode;
   })();
   return onnxLoading;
+}
+
+function countDenseVectors() {
+  let n = 0;
+  for (const p of ['safe', 'isolated']) {
+    for (const entry of stores[p].values()) {
+      if (entry && entry.dense) n++;
+    }
+  }
+  return n;
+}
+
+function abortActive() {
+  activeGen++;
+  if (activeAbort) {
+    try { activeAbort.abort(); } catch (e) {}
+  }
+  activeAbort = new AbortController();
+  return activeGen;
+}
+
+function releaseIdleMemory(force) {
+  if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+  if (!STRICT_ON_DEMAND && !force) return { released: false, dense: countDenseVectors() };
+  onnxEpoch++;
+  for (const p of ['safe', 'isolated']) {
+    for (const entry of stores[p].values()) {
+      if (entry && entry.dense) entry.dense = null;
+    }
+    if (STRICT_ON_DEMAND && stores[p].size > 160) {
+      stores[p].clear();
+      dfMaps[p].clear();
+    }
+  }
+  if (extractor && typeof extractor.dispose === 'function') {
+    try { Promise.resolve(extractor.dispose()).catch(function () {}); } catch (e) {}
+  }
+  extractor = null;
+  onnxLoading = null;
+  onnxAttempted = false;
+  if (STRICT_ON_DEMAND) engineMode = 'standby';
+  return { released: true, dense: 0 };
+}
+
+function touchIdleTimer() {
+  if (!STRICT_ON_DEMAND) return;
+  if (idleTimer) clearTimeout(idleTimer);
+  idleTimer = setTimeout(function () {
+    releaseIdleMemory(false);
+  }, IDLE_RELEASE_MS);
+  try { idleTimer.unref(); } catch (e) {}
 }
 
 function isAdultItem(item) {
@@ -316,6 +386,8 @@ function persistPartition(partition) {
 }
 
 function hydrateFromDisk() {
+  if (diskHydrated) return;
+  diskHydrated = true;
   ['safe', 'isolated'].forEach(function (p) {
     const fp = indexFileFor(p);
     if (!fp) return;
@@ -423,12 +495,21 @@ async function querySimilar(seed, opts) {
   const o = opts || {};
   const part = o.partition === 'isolated' || isAdultItem(seed) ? 'isolated' : 'safe';
   const limit = Math.max(4, Math.min(24, Number(o.limit) || 16));
+  const myGen = abortActive();
+  const sig = activeAbort.signal;
+  if (STRICT_ON_DEMAND) {
+    if (!onnxAttempted) initOnnxBackground({ skipReembed: true });
+    touchIdleTimer();
+  }
   const store = stores[part];
   const df = dfMaps[part];
 
-  /* Optionally index any candidate items passed alongside the seed (strictly partitioned) */
+  /* Optionally index only minimal candidate batch passed alongside the seed */
   if (Array.isArray(o.candidates) && o.candidates.length) {
-    await indexItems(o.candidates, part);
+    await indexItems(STRICT_ON_DEMAND ? o.candidates.slice(0, 24) : o.candidates, part);
+  }
+  if (sig.aborted || myGen !== activeGen) {
+    return { ok: true, aborted: true, mode: engineMode, partition: part, ms: 0, items: [] };
   }
 
   const seedId = itemIdOf(seed);
@@ -441,6 +522,10 @@ async function querySimilar(seed, opts) {
   const t0 = Date.now();
   const qSparse = buildSparseTf(tokenize(doc));
   const qDense = engineMode === 'onnx' ? await computeDenseEmbedding(doc) : null;
+  if (sig.aborted || myGen !== activeGen) {
+    return { ok: true, aborted: true, mode: engineMode, partition: part, ms: 0, items: [] };
+  }
+  if (STRICT_ON_DEMAND) touchIdleTimer();
   const totalDocs = store.size;
   const scored = [];
 
@@ -496,12 +581,23 @@ async function queryText(query, opts) {
   const q = String(query || '').trim().slice(0, 240);
   if (!q) return { ok: true, mode: engineMode, partition: part, scope: scope, ms: 0, items: [] };
 
+  const myGen = abortActive();
+  const sig = activeAbort.signal;
+  if (STRICT_ON_DEMAND) {
+    if (!onnxAttempted) initOnnxBackground({ skipReembed: true });
+    touchIdleTimer();
+  }
+
   if (Array.isArray(o.candidates) && o.candidates.length) {
-    const scoped = o.candidates.slice(0, 300).map(function (it) {
+    const cap = STRICT_ON_DEMAND ? 48 : 300;
+    const scoped = o.candidates.slice(0, cap).map(function (it) {
       if (!it || typeof it !== 'object') return it;
       return Object.assign({}, it, { __scope: scope || it.__scope || it.scope || '' });
     });
     await indexItems(scoped, part);
+  }
+  if (sig.aborted || myGen !== activeGen) {
+    return { ok: true, aborted: true, mode: engineMode, partition: part, scope: scope, ms: 0, items: [] };
   }
 
   const store = stores[part];
@@ -510,6 +606,10 @@ async function queryText(query, opts) {
   const t0 = Date.now();
   const qSparse = buildSparseTf(tokenize(q));
   const qDense = engineMode === 'onnx' ? await computeDenseEmbedding(q) : null;
+  if (sig.aborted || myGen !== activeGen) {
+    return { ok: true, aborted: true, mode: engineMode, partition: part, scope: scope, ms: 0, items: [] };
+  }
+  if (STRICT_ON_DEMAND) touchIdleTimer();
   const qWords = String(q).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(Boolean);
   const scored = [];
 
@@ -563,8 +663,11 @@ async function queryText(query, opts) {
 function status() {
   return {
     ok: true,
+    onDemand: STRICT_ON_DEMAND,
+    initialized: !!(extractor || onnxAttempted),
     mode: engineMode,
-    model: engineMode === 'onnx' ? MODEL_ID : 'tfidf-cosine-fallback',
+    dense: countDenseVectors(),
+    model: engineMode === 'onnx' ? MODEL_ID : (engineMode === 'standby' ? 'standby-on-demand' : 'tfidf-cosine-fallback'),
     partitions: {
       safe: stores.safe.size,
       isolated: stores.isolated.size
@@ -572,14 +675,19 @@ function status() {
   };
 }
 
-/* Hydrate disk index synchronously on module load and kick off non-blocking ONNX probe */
-hydrateFromDisk();
-setTimeout(function () { initOnnxBackground(); }, 1200).unref();
+/* On standard (> 4 GB RAM) desktops, hydrate disk index and warm ONNX lazily.
+   On <= 4 GB RAM / strict on-demand mode, 0 ms boot/browsing overhead. */
+if (!STRICT_ON_DEMAND) {
+  hydrateFromDisk();
+  setTimeout(function () { initOnnxBackground(); }, 1200).unref();
+}
 
 module.exports = {
   indexItems: indexItems,
   querySimilar: querySimilar,
   queryText: queryText,
   status: status,
+  abortActive: abortActive,
+  releaseIdleMemory: releaseIdleMemory,
   initOnnxBackground: initOnnxBackground
 };
