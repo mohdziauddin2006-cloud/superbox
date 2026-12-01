@@ -3483,7 +3483,69 @@
       }
     });
   }
-  function wirePlayerKeys() {}
+  function wirePlayerKeys() {
+    if (document.documentElement.dataset.sbGlobalKeys) return;
+    document.documentElement.dataset.sbGlobalKeys = "1";
+    window.SBMediaKey = function (name) {
+      if (!S.playerOpen) return false;
+      if (name === "playpause") { togglePlay(); return true; }
+      if (name === "forward") { seekBy(10); showGesture("+10s"); return true; }
+      if (name === "rewind") { seekBy(-10); showGesture("\u221210s"); return true; }
+      if (name === "next") {
+        var nb = document.querySelector("#sheetContent [data-act='next']");
+        if (nb) { nb.click(); return true; }
+      }
+      return false;
+    };
+    document.addEventListener("keydown", function (e) {
+      if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+      var t = e.target;
+      if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+      if (e.key === "/" && !S.playerOpen) {
+        var inp = document.querySelector("#homeSearchInput") || document.querySelector(".ss-input");
+        if (inp) { e.preventDefault(); inp.focus(); return; }
+        var st = document.querySelector('[data-tab="search"]');
+        if (st) { e.preventDefault(); st.click(); }
+      } else if (e.key === "Escape") {
+        if (window.sbBack && window.sbBack()) e.preventDefault();
+      }
+    });
+    if (view) {
+      view.addEventListener("wheel", function (e) {
+        if (!e.shiftKey || !e.deltaY) return;
+        var track = e.target && e.target.closest ? e.target.closest(".row-track") : null;
+        if (!track) return;
+        e.preventDefault();
+        track.scrollLeft += e.deltaY;
+      }, { passive: false });
+      try {
+        if (window.MutationObserver && window.matchMedia && window.matchMedia("(hover: hover) and (pointer: fine)").matches) {
+          var attachRowNavButtons = function () {
+            view.querySelectorAll(".section").forEach(function (sec) {
+              var track = sec.querySelector(".row-track");
+              if (!track || sec.querySelector(".row-nav")) return;
+              var prev = document.createElement("button");
+              prev.type = "button"; prev.className = "row-nav prev"; prev.setAttribute("aria-label", "Scroll row left"); prev.innerHTML = "&lsaquo;";
+              var next = document.createElement("button");
+              next.type = "button"; next.className = "row-nav next"; next.setAttribute("aria-label", "Scroll row right"); next.innerHTML = "&rsaquo;";
+              var sync = function () {
+                var maxS = Math.max(0, track.scrollWidth - track.clientWidth);
+                prev.classList.toggle("is-edge", track.scrollLeft <= 4);
+                next.classList.toggle("is-edge", maxS <= 4 || track.scrollLeft >= maxS - 4);
+              };
+              prev.onclick = function () { track.scrollBy({ left: -Math.max(300, track.clientWidth * 0.78), behavior: "smooth" }); };
+              next.onclick = function () { track.scrollBy({ left: Math.max(300, track.clientWidth * 0.78), behavior: "smooth" }); };
+              track.addEventListener("scroll", sync, { passive: true });
+              sec.appendChild(prev); sec.appendChild(next);
+              requestAnimationFrame(sync);
+            });
+          };
+          new MutationObserver(attachRowNavButtons).observe(view, { childList: true, subtree: true });
+          requestAnimationFrame(attachRowNavButtons);
+        }
+      } catch (err) {}
+    }
+  }
 
   function updateSeekUI() {
     if (!video) return;

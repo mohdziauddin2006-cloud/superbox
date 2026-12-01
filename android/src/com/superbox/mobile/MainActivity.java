@@ -1183,8 +1183,33 @@ public class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent event) {
-        if (web == null || !isTelevisionUi()) return super.dispatchKeyEvent(event);
+        if (web == null) return super.dispatchKeyEvent(event);
+        if (event.isFromSource(android.view.InputDevice.SOURCE_MOUSE)) {
+            return super.dispatchKeyEvent(event);
+        }
         int key = event.getKeyCode();
+        String mediaName = null;
+        switch (key) {
+            case android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+            case android.view.KeyEvent.KEYCODE_MEDIA_PLAY:
+            case android.view.KeyEvent.KEYCODE_MEDIA_PAUSE: mediaName = "playpause"; break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_NEXT: mediaName = "next"; break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS: mediaName = "prev"; break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: mediaName = "forward"; break;
+            case android.view.KeyEvent.KEYCODE_MEDIA_REWIND: mediaName = "rewind"; break;
+        }
+        if (mediaName != null) {
+            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN) {
+                try {
+                    String script = isTelevisionUi()
+                            ? ("window.SBTVKey&&window.SBTVKey('" + mediaName + "')")
+                            : ("window.SBMediaKey&&window.SBMediaKey('" + mediaName + "')");
+                    web.evaluateJavascript(script, null);
+                } catch (Throwable ignored) {}
+            }
+            return true;
+        }
+        if (!isTelevisionUi()) return super.dispatchKeyEvent(event);
         String name = null;
         switch (key) {
             case android.view.KeyEvent.KEYCODE_DPAD_UP: name = "up"; break;
@@ -1194,13 +1219,6 @@ public class MainActivity extends Activity {
             case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
             case android.view.KeyEvent.KEYCODE_ENTER:
             case android.view.KeyEvent.KEYCODE_NUMPAD_ENTER: name = "enter"; break;
-            case android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-            case android.view.KeyEvent.KEYCODE_MEDIA_PLAY:
-            case android.view.KeyEvent.KEYCODE_MEDIA_PAUSE: name = "playpause"; break;
-            case android.view.KeyEvent.KEYCODE_MEDIA_NEXT: name = "next"; break;
-            case android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS: name = "prev"; break;
-            case android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD: name = "forward"; break;
-            case android.view.KeyEvent.KEYCODE_MEDIA_REWIND: name = "rewind"; break;
             case android.view.KeyEvent.KEYCODE_CHANNEL_UP: name = "channelup"; break;
             case android.view.KeyEvent.KEYCODE_CHANNEL_DOWN: name = "channeldown"; break;
             case android.view.KeyEvent.KEYCODE_MENU: name = "menu"; break;

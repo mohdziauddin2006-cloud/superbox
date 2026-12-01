@@ -219,12 +219,29 @@
       var active = document.activeElement;
       if (!active || active === document.body) { first(); return; }
       if (inTextField(active)) {
+        if (active.id === "vaultPassInput") {
+          var vSub = document.getElementById("vaultPassSubmit");
+          if (vSub) { try { vSub.click(); } catch (e) {} return; }
+        }
+        if (active.form) {
+          try {
+            if (active.form.requestSubmit) active.form.requestSubmit();
+            else active.form.dispatchEvent(new Event("submit", { cancelable: true, bubbles: true }));
+            return;
+          } catch (e) {}
+        }
         try { active.blur(); } catch (e) {}
         return;
       }
       try { active.click(); } catch (e) {}
     }
   };
+
+  /* Hybrid Air-Mouse + D-Pad support: avoid stealing pointer focus back while moving an Air-Mouse. */
+  var lastInputMode = "dpad";
+  document.addEventListener("pointermove", function (e) {
+    if (e.pointerType === "mouse") lastInputMode = "mouse";
+  }, { passive: true });
 
   /* Media keys that some remotes deliver only to the Activity. */
   window.SBTVMedia = {
@@ -246,6 +263,7 @@
      keyboards, some OEM remotes). Feed them to the same engine. */
   document.addEventListener("keydown", function (e) {
     if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    lastInputMode = "dpad";
     var map = {
       ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
       Enter: "enter", " ": "playpause", MediaPlayPause: "playpause"
@@ -255,7 +273,7 @@
     var S = state();
     if (S.playerOpen && !S.sheetOpen && !shown(document.getElementById("dlPickerBackdrop"))) return;      /* app.js player handler */
     if (e.key === "Enter" && inTextField(document.activeElement)) return;
-    if (e.key === " " && document.activeElement && document.activeElement.tagName === "BUTTON") return;
+    if (e.key === " " && (document.activeElement && (document.activeElement.tagName === "BUTTON" || inTextField(document.activeElement)))) return;
     e.preventDefault();
     window.SBTVKey(name);
   }, false);
@@ -263,6 +281,7 @@
   /* Keep focus on the topmost surface as screens open and close. */
   var focusTimer = 0;
   function ensureFocus(force) {
+    if (!force && lastInputMode === "mouse") return;
     clearTimeout(focusTimer);
     focusTimer = setTimeout(function () {
       var area = scope();
