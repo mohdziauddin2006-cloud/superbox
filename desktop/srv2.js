@@ -2140,7 +2140,7 @@ function hdr(res){
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Headers', '*');
   res.setHeader('Access-Control-Expose-Headers', 'Content-Length, Content-Range, Accept-Ranges, Content-Type');
-  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET,POST,DELETE,OPTIONS');
 }
 /* Cloudflare clearance cookies for scraper hosts - pushed from the app's
    real browser session so Node grabs are not served a challenge. */
@@ -3878,6 +3878,103 @@ async function handle(req, res){
     }
   }
 
+  /* Server-side Multi-Source Torrent Search, Streaming, Remux & Debrid API */
+  if (path.startsWith('/api/torrent/') || path === '/api/settings/torrents') {
+    const tCfg = require('./torrent/config');
+    const tSearch = require('./torrent/search');
+    const tEng = require('./torrent/engine');
+    tEng.setServerPort(LIVE_PORT);
+
+    try {
+      if (path === '/api/settings/torrents' && req.method === 'GET') {
+        return sendJSON(res, 200, Object.assign({ ok: true }, tCfg.getPublicSummary()));
+      }
+      if (path === '/api/settings/torrents' && req.method === 'POST') {
+        const raw = await reqBody(req, 64 * 1024, 5000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        return sendJSON(res, 200, Object.assign({ ok: true }, tCfg.updateConfig(p)));
+      }
+      if (path === '/api/torrent/search' && req.method === 'GET') {
+        const out = await tSearch.searchTorrents({
+          q: u.searchParams.get('q') || '',
+          type: u.searchParams.get('type') || 'all',
+          imdbId: u.searchParams.get('imdbId') || '',
+          tmdbId: u.searchParams.get('tmdbId') || '',
+          season: u.searchParams.get('season'),
+          episode: u.searchParams.get('episode'),
+          sort: u.searchParams.get('sort') || 'seeders',
+          source: u.searchParams.get('source') || '',
+          bypassCache: u.searchParams.get('fresh') === '1'
+        });
+        return sendJSON(res, 200, out);
+      }
+      if (path === '/api/torrent/play' && req.method === 'POST') {
+        const raw = await reqBody(req, 128 * 1024, 8000);
+        let p = {}; try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+        const st = await tEng.startPlay(p);
+        return sendJSON(res, 200, st);
+      }
+      if (path.startsWith('/api/torrent/play/')) {
+        const hashOrTok = decodeURIComponent(path.slice('/api/torrent/play/'.length));
+        if (req.method === 'DELETE') {
+          const stopped = tEng.stopByInfohash(hashOrTok);
+          return sendJSON(res, 200, { ok: true, stopped });
+        }
+        if (req.method === 'GET') {
+          const st = await tEng.startPlay({
+            infohash: hashOrTok,
+            magnet: u.searchParams.get('magnet') || '',
+            torrentUrl: u.searchParams.get('torrentUrl') || '',
+            fileIdx: u.searchParams.get('fileIdx') != null ? Number(u.searchParams.get('fileIdx')) : null,
+            season: u.searchParams.get('season') != null ? Number(u.searchParams.get('season')) : null,
+            episode: u.searchParams.get('episode') != null ? Number(u.searchParams.get('episode')) : null,
+            title: u.searchParams.get('title') || ''
+          });
+          return sendJSON(res, 200, st);
+        }
+      }
+      if (path.startsWith('/api/torrent/status/') && req.method === 'GET') {
+        const tok = decodeURIComponent(path.slice('/api/torrent/status/'.length));
+        const wantsSse = u.searchParams.get('sse') === '1' || /text\/event-stream/i.test(String(req.headers.accept || ''));
+        if (wantsSse) {
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache',
+            'Connection': 'keep-alive'
+          });
+          let closed = false;
+          const push = () => {
+            if (closed || res.writableEnded) return;
+            const st = tEng.getStatus(tok) || { ok: false, state: 'missing' };
+            res.write(`data: ${JSON.stringify(st)}\n\n`);
+            if (!st.ok || st.state === 'error' || st.state === 'missing') {
+              clearInterval(iv);
+              try { res.end(); } catch (e) {}
+            }
+          };
+          const iv = setInterval(push, 600);
+          res.on('close', () => { closed = true; clearInterval(iv); });
+          push();
+          return;
+        }
+        const st = tEng.getStatus(tok);
+        if (!st) return sendJSON(res, 404, { ok: false, state: 'missing' });
+        return sendJSON(res, 200, st);
+      }
+      if (path.startsWith('/api/torrent/stream/') && (req.method === 'GET' || req.method === 'HEAD')) {
+        const tok = decodeURIComponent(path.slice('/api/torrent/stream/'.length));
+        return await tEng.serveStream(tok, req, res, { forceRaw: false });
+      }
+      if (path.startsWith('/api/torrent/raw/') && (req.method === 'GET' || req.method === 'HEAD')) {
+        const tok = decodeURIComponent(path.slice('/api/torrent/raw/'.length));
+        return await tEng.serveStream(tok, req, res, { forceRaw: true });
+      }
+      return sendJSON(res, 404, { ok: false, error: 'unknown torrent route' });
+    } catch (e) {
+      return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+
   /* Reachability gate: server-side fetch used to test candidate player URLs
      BEFORE Chromium ever touches them. Dead domains, DNS failures and bad
      certificates are dropped here in Node - the app window never requests
@@ -4951,6 +5048,7 @@ function start(i){
   });
   s.listen(PORTS[i], '127.0.0.1', () => {
     LIVE_PORT = PORTS[i];
+    try { require('./torrent/engine').setServerPort(LIVE_PORT); } catch (e) {}
     /* Iron-wall embed isolation: ALSO listen on the 127.0.0.2 loopback alias.
        Chromium treats it as a different site, so proxied provider/player pages
        run in their own renderer process - a hung or crashing player page can
@@ -4974,6 +5072,7 @@ module.exports = {
   epNormPath, epNumOf, epStem, normPageKey, hgEpisodes, hgResolve,
   findPartLinks, mergeLadders, partNumOfText, folderBase, partsCountOf,
   resolveDownloadableSource, resolvePlayableStreams, recordSessionStream, extractStreamForUrl,
+  torrentEngine: function () { try { return require('./torrent/engine'); } catch (e) { return null; } },
   LIVE_PORT: function () { return LIVE_PORT; },
   START_ERROR: function () { return START_ERROR; }
 };

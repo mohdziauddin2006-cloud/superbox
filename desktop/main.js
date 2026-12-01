@@ -31,6 +31,14 @@ const crypto = require('crypto');
 const vpn = require('./vpn');
 try { vpn.installDispatcher(); } catch (e) { logLine('ERROR', 'VPN dispatcher failed', e); }
 
+if (process.env.SB_USER_DATA) {
+  try {
+    const customUd = path.resolve(process.env.SB_USER_DATA);
+    fs.mkdirSync(customUd, { recursive: true });
+    app.setPath('userData', customUd);
+  } catch (e) {}
+}
+
 /* One instance only: launching the shortcut twice focuses the open window. */
 const gotLock = app.requestSingleInstanceLock();
 /* Headless verification mode: the UI still renders (and CDP works) but no
@@ -194,6 +202,7 @@ app.commandLine.appendSwitch('disable-renderer-backgrounding');
 let proxyError = null;
 let downloads = null;
 try {
+  try { process.env.SB_USER_DATA = app.getPath('userData'); } catch (e) {}
   global.__superboxLog = logLine;
   require(path.join(__dirname, 'srv2.js'));
   downloads = require(path.join(__dirname, 'downloads.js'));
@@ -1167,6 +1176,14 @@ ipcMain.handle('update-install', async function (_e, opts) {
 
 /* Deny popups + external navigation for EVERY web contents ever created. */
 app.on('web-contents-created', function (_event, contents) { hardenContents(contents); });
+
+app.on('before-quit', function () {
+  try {
+    const mod = require(path.join(__dirname, 'srv2.js'));
+    const eng = mod && typeof mod.torrentEngine === 'function' ? mod.torrentEngine() : null;
+    if (eng && typeof eng.destroyAll === 'function') eng.destroyAll();
+  } catch (e) {}
+});
 
 app.on('window-all-closed', function () {
   if (activeProbeCount > 0 || process.env.SB_TEST_NO_WINDOW === '1') return;

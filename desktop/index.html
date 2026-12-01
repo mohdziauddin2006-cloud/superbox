@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-glass-mode="optical">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>SuperBox — Movies, Series, Anime &amp; More</title>
+  <title>SuperBox — Movies, Series, Anime, Torrents &amp; More</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body data-sec="home" data-theme="dark">
@@ -47,38 +47,71 @@
   </div>
 </div>
 
-<div id="shell" class="shell-top">
-  <!-- FLOATING STICKY DARK-GLASS TOP NAVBAR (SOURCES strictly removed) -->
-  <header id="topbar" class="glass-nav" role="banner">
-    <div class="topbar-inner">
-      <button id="brandBtn" class="brand" type="button" aria-label="SuperBox Home">
-        <span class="logo-mark" aria-hidden="true"><i>S</i></span>
-        <span class="brand-text">Super<span>Box</span></span>
-      </button>
+<!-- CLASSIC GLASSY SHELL: SLIM LEFT ICON RAIL + MINIMAL AIRY TOP BAR -->
+<div id="shell" class="shell-rail">
+  <aside id="sideRail" class="side-rail" data-liquid-glass aria-label="Primary navigation">
+    <button id="brandBtn" class="brand-rail" type="button" aria-label="SuperBox Home" title="SuperBox Home">
+      <span class="logo-mark" aria-hidden="true"><i>S</i></span>
+      <span class="rail-brand-lbl">SuperBox</span>
+    </button>
 
-      <div class="nav-rail" aria-label="Primary sections">
-        <nav id="nav" role="tablist">
-          <span id="navIndicator" class="nav-indicator" aria-hidden="true"></span>
-          <button data-sec="home" role="tab" aria-selected="true" class="active">Home</button>
-          <button data-sec="moviebox" role="tab" aria-selected="false">Spotlight</button>
-          <button data-sec="movie" role="tab" aria-selected="false">Movies</button>
-          <button data-sec="tv" role="tab" aria-selected="false">Series</button>
-          <button data-sec="webseries" role="tab" aria-selected="false">Web Series</button>
-          <button data-sec="kdrama" role="tab" aria-selected="false">K-Drama</button>
-          <button data-sec="anime" role="tab" aria-selected="false">Anime</button>
-          <button data-sec="kids" role="tab" aria-selected="false">Kids</button>
-          <button data-sec="cartoons" role="tab" aria-selected="false">Cartoons</button>
-          <button data-sec="livetv" role="tab" aria-selected="false">Live TV</button>
-          <button data-sec="tube" role="tab" aria-selected="false">Tube</button>
-          <button data-sec="reading" role="tab" aria-selected="false">Reading</button>
-          <button data-sec="downloads" role="tab" aria-selected="false">Downloads</button>
-          <button data-sec="more-content" class="nav-more-content" role="tab" aria-selected="false">More Content</button>
-        </nav>
-        <div id="navMoreWrap" class="nav-more-wrap hidden">
-          <button id="navMoreBtn" class="nav-more-btn" type="button" aria-label="More sections" aria-haspopup="menu" aria-expanded="false" aria-controls="navMoreMenu">More ▾</button>
-          <div id="navMoreMenu" class="nav-more-menu hidden" role="menu"></div>
-        </div>
+    <nav id="nav" class="rail-nav" role="tablist" aria-orientation="vertical">
+      <span id="navIndicator" class="nav-indicator" aria-hidden="true"></span>
+      <button data-sec="home" role="tab" aria-selected="true" class="rail-btn active" title="Home">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5H15v-6h-6v6H4.5A1.5 1.5 0 0 1 3 20v-9.5Z"/></svg>
+        <span>Home</span>
+      </button>
+      <button data-sec="discover" role="tab" aria-selected="false" class="rail-btn" title="Discover">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="15.8 8.2 13.7 13.7 8.2 15.8 10.3 10.3 15.8 8.2"/></svg>
+        <span>Discover</span>
+      </button>
+      <button data-sec="torrents" role="tab" aria-selected="false" class="rail-btn" title="Torrents">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5"/><path d="M4.5 14.5A7.5 7.5 0 1 0 19.5 14.5"/></svg>
+        <span>Torrents</span>
+      </button>
+      <button data-sec="livetv" role="tab" aria-selected="false" class="rail-btn" title="Live TV">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.2"/><path d="m8 2 4 4 4-4"/></svg>
+        <span>Live TV</span>
+      </button>
+      <button data-sec="reading" role="tab" aria-selected="false" class="rail-btn" title="Reading Room">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v17H6.5A2.5 2.5 0 0 0 4 22V5.5Zm16 0A2.5 2.5 0 0 0 17.5 3H12v17h5.5a2.5 2.5 0 0 1 2.5 2V5.5Z"/></svg>
+        <span>Reading</span>
+      </button>
+      <button data-sec="downloads" role="tab" aria-selected="false" class="rail-btn" title="Downloads">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4.2-4.2M12 14 7.8 9.8M4.5 17.5v1.6A1.9 1.9 0 0 0 6.4 21h11.2a1.9 1.9 0 0 0 1.9-1.9v-1.6"/></svg>
+        <span>Downloads</span>
+      </button>
+      <button data-sec="more-content" role="tab" aria-selected="false" class="rail-btn nav-more-content" title="More Content">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4.5" y="11" width="15" height="10" rx="2.2"/><path d="M8 11V7.5a4 4 0 1 1 8 0V11"/></svg>
+        <span>More</span>
+      </button>
+    </nav>
+
+    <div class="rail-footer">
+      <button id="settingsBtn" data-sec="settings" role="tab" aria-selected="false" class="rail-btn" type="button" aria-label="Settings" title="Settings">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        <span>Settings</span>
+      </button>
+    </div>
+  </aside>
+
+  <div class="shell-body">
+    <header id="topbar" class="glass-topbar" role="banner">
+      <div class="top-history">
+        <button id="navBackBtn" class="icon-pill nav-hist-btn" type="button" aria-label="Back" title="Back" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button id="navFwdBtn" class="icon-pill nav-hist-btn" type="button" aria-label="Forward" title="Forward" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
       </div>
+
+      <form id="globalSearchForm" class="global-search-pill" data-liquid-glass autocomplete="off">
+        <svg class="global-search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.4-3.4"></path></svg>
+        <input id="globalSearchInput" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search movies, anime, torrents, or paste magnet / link" aria-label="Search movies, anime, torrents, or paste magnet or link" />
+        <button id="globalSearchClear" class="ss-clear hidden" type="button" aria-label="Clear search">&#215;</button>
+        <kbd class="search-kbd" aria-hidden="true">Ctrl+K</kbd>
+      </form>
 
       <div class="top-meta">
         <button id="vpnChip" class="vpn-chip wait" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="vpnPanel" title="Open VPN Control Drawer">
@@ -91,38 +124,35 @@
           <svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 14.8A8.5 8.5 0 1 1 9.2 3.8a7 7 0 0 0 11 11Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
         <button id="updateBadge" class="icon-pill update-badge hidden" type="button" aria-label="Update available" title="Update available">Update</button>
-        <button id="dlBtn" class="icon-pill dl-btn" type="button" aria-label="Downloads and detected streams" aria-haspopup="dialog" aria-expanded="false" aria-controls="dlPanel" title="Downloads &amp; Detected Streams">
+        <button id="dlBtn" class="icon-pill dl-btn" type="button" aria-label="Downloads and detected streams" title="Downloads &amp; Detected Streams">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v11m0 0 4.2-4.2M12 14 7.8 9.8M4.5 17.5v1.6A1.9 1.9 0 0 0 6.4 21h11.2a1.9 1.9 0 0 0 1.9-1.9v-1.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span id="dlBadge" class="dl-badge hidden">0</span>
         </button>
-        <button id="settingsBtn" class="icon-pill" type="button" aria-label="Settings" title="Settings">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.5A3.5 3.5 0 1 0 12 8.5a3.5 3.5 0 0 0 0 7Zm8.4-3.5c0-.5 0-1-.1-1.4l2-1.6-2-3.5-2.4 1a8 8 0 0 0-2.4-1.4L15.1 2h-4l-.4 2.6a8 8 0 0 0-2.4 1.4l-2.4-1-2 3.5 2 1.6a8 8 0 0 0 0 2.8l-2 1.6 2 3.5 2.4-1a8 8 0 0 0 2.4 1.4l.4 2.6h4l.4-2.6a8 8 0 0 0 2.4-1.4l2.4 1 2-3.5-2-1.6c.1-.4.1-.9.1-1.4Z"/></svg>
-        </button>
       </div>
-    </div>
-  </header>
+    </header>
 
-  <section id="main">
-    <!-- Hidden legacy form kept for compatibility; Home family search & scoped bars live inside #content -->
-    <form id="searchForm" class="sr-only-form" autocomplete="off" aria-hidden="true">
-      <input id="searchInput" type="search" tabindex="-1" />
-    </form>
-    <main id="content" tabindex="-1"></main>
-  </section>
+    <section id="main">
+      <form id="searchForm" class="sr-only-form" autocomplete="off" aria-hidden="true">
+        <input id="searchInput" type="search" tabindex="-1" />
+      </form>
+      <main id="content" tabindex="-1"></main>
+    </section>
+  </div>
 </div>
 
 <!-- PLAYER - cinematic surface with blurred backdrop, top bar, media stage,
      dedicated bottom control layer (sibling of stage so clicks are never swallowed),
-     and directly below the video: chunked episode selector + AI Similar Results row. -->
+     torrent buffer HUD, Switch Source drawer, and below-video episode + AI shelf. -->
 <div id="playerView" class="player hidden" role="dialog" aria-modal="true" aria-label="Video player">
   <div id="pBackdrop" class="pbackdrop" aria-hidden="true"></div>
-  <div class="pbar">
+  <div class="pbar" data-liquid-glass>
     <button id="pClose" class="ghost" type="button">&#8592; Back</button>
     <div id="pTitle" class="ptitle"></div>
     <span id="pEpLbl" class="peplbl hidden" aria-hidden="true">Episodes</span>
     <select id="pSeason" class="psel hidden" aria-label="Season" title="Season"></select>
     <select id="pEp" class="psel hidden" aria-label="Episode" title="Episode"></select>
     <span id="pChip" class="pchip hidden"></span>
+    <button id="pSwitchSourceBtn" class="ghost p-below-btn hidden" type="button" title="Switch direct or torrent stream">Switch Source</button>
     <button id="pSimilarBtn" class="ghost p-below-btn" type="button" title="Toggle Episodes &amp; Similar Results">Up Next &amp; Similar</button>
     <button id="pDownload" class="ghost" type="button" title="Download this stream for offline playback">Download</button>
     <button id="pFull" class="ghost" type="button">Fullscreen</button>
@@ -133,6 +163,15 @@
         <video id="pVideo" class="hidden" autoplay playsinline></video>
         <iframe id="pFrame" class="hidden" allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *; clipboard-write *" allowfullscreen></iframe>
         <div id="pMsg" class="pmsg hidden"></div>
+        <div id="pTorrentHud" class="p-torrent-hud hidden" data-liquid-glass role="status" aria-live="polite">
+          <div class="pth-top">
+            <span class="pth-dot" aria-hidden="true"></span>
+            <b id="pTorrentState">Connecting to peers…</b>
+            <button id="pTorrentCancel" class="ghost pth-cancel" type="button">Cancel</button>
+          </div>
+          <div class="pth-bar"><i id="pTorrentBar"></i></div>
+          <div id="pTorrentMeta" class="pth-meta">Searching swarm &amp; DHT…</div>
+        </div>
         <div id="pGauge" class="p-gauge" aria-live="polite"></div>
         <button id="pUnlock" class="p-unlock hidden" type="button">Locked &middot; click to unlock</button>
       </div>
@@ -185,70 +224,18 @@
       </section>
     </div>
   </div>
-</div>
 
-<!-- SETTINGS MODAL -->
-<div id="settingsModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
-  <div class="box">
-    <div class="modal-xbar"><button id="setCloseX" class="modal-x" type="button" aria-label="Close settings" title="Close (Esc)">&#215;</button></div>
-    <div class="box-head">
-      <span class="box-kicker">SuperBox</span>
-      <h3 id="settingsTitle">Settings</h3>
-      <p class="box-sub">Everything is ad-free. Movies, series, anime, reading and live TV in one place.</p>
-    </div>
-    <label class="field">TMDB API key <span class="opt">optional — a built-in key is used when empty</span>
-      <input id="setTmdb" type="text" placeholder="32 character key" />
-    </label>
-    <label class="field">Metadata language
-      <select id="setLang"></select>
-    </label>
-    <div class="box-info">
-      <div><span>Ads</span><b class="good">Blocked at network level</b></div>
-      <div><span>Shield</span><b id="setVpnState">Checking…</b></div>
-      <div><span>Version</span><b id="appVersionText">1.5.1</b></div>
-      <div class="app-update-card">
-        <div class="app-update-head">
-          <span>App Updates</span>
-          <span class="sb-switch"><input id="setUpdateAuto" type="checkbox" checked /><i aria-hidden="true"></i></span>
-        </div>
-        <p id="updateStatusText">You are up to date.</p>
-        <button id="btnCheckUpdate" class="ghost" type="button">Check for updates</button>
+  <!-- Slide-Over Source Switcher Sheet inside Player -->
+  <aside id="pSourceSheet" class="p-source-sheet hidden" data-liquid-glass role="dialog" aria-label="Switch stream source">
+    <div class="pss-head">
+      <div>
+        <span class="box-kicker">STREAM SOURCES</span>
+        <h3>Switch Source</h3>
       </div>
+      <button id="pSourceSheetClose" class="vpn-panel-x" type="button" aria-label="Close source switcher">&#215;</button>
     </div>
-    <div class="vpn-settings-row">
-      <span>Embedded VPN · usque / WARP MASQUE</span>
-      <button id="setVpnManage" class="ghost" type="button">Manage</button>
-    </div>
-    <div class="vpn-settings-row">
-      <span id="setVpnDetail">Checking VPN status…</span>
-      <button id="setVpnToggle" class="ghost" type="button">Disconnect</button>
-    </div>
-    <div class="vpn-settings-row">
-      <span>Appearance · <b id="setThemeLabel">Dark Obsidian</b></span>
-      <button id="setThemeToggle" class="ghost set-theme-btn" type="button">
-        <span class="set-theme-ico" aria-hidden="true">
-          <svg class="ico-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          <svg class="ico-moon" viewBox="0 0 24 24"><path d="M20.2 14.8A8.5 8.5 0 1 1 9.2 3.8a7 7 0 0 0 11 11Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </span>
-        <span id="setThemeToggleText">Light Mode</span>
-      </button>
-    </div>
-    <label class="vpn-settings-row settings-switch-row" for="setHideContinue">
-      <span>Hide "Continue Reading" shelf</span>
-      <span class="sb-switch">
-        <input id="setHideContinue" type="checkbox" />
-        <i aria-hidden="true"></i>
-      </span>
-    </label>
-    <div class="vpn-settings-row">
-      <span>Source directory · every movie, anime &amp; reading provider</span>
-      <button id="setSources" class="ghost" type="button">Browse</button>
-    </div>
-    <div class="boxactions">
-      <button id="setClose" class="ghost" type="button">Cancel</button>
-      <button id="setSave" class="primary" type="button">Save</button>
-    </div>
-  </div>
+    <div id="pSourceSheetBody" class="pss-body"></div>
+  </aside>
 </div>
 
 <!-- UPDATE MODAL -->
@@ -279,7 +266,7 @@
 
 <!-- STEP 1: MORE CONTENT PASSWORD MODAL (volatile per-visit lock) -->
 <div id="vaultPassModal" class="modal vault-pass-modal hidden" role="dialog" aria-modal="true" aria-labelledby="vaultPassTitle">
-  <div class="box vault-pass-box">
+  <div class="box modal-card vault-pass-box" data-liquid-glass>
     <div class="modal-xbar"><button id="vaultPassCloseX" class="modal-x" type="button" aria-label="Close access prompt" title="Close (Esc)">&#215;</button></div>
     <span class="box-kicker">PROTECTED ACCESS</span>
     <h3 id="vaultPassTitle">More Content</h3>
@@ -303,7 +290,7 @@
 
 <!-- STEP 2: 18+ AGE VERIFICATION MODAL -->
 <div id="ageGateModal" class="modal age-modal hidden" role="dialog" aria-modal="true" aria-labelledby="ageGateTitle">
-  <div class="box age-box">
+  <div class="box modal-card age-box" data-liquid-glass>
     <div class="modal-xbar"><button id="ageGateCloseX" class="modal-x" type="button" aria-label="Close age confirmation" title="Close (Esc)">&#215;</button></div>
     <div class="age-badge">18+</div>
     <span class="box-kicker">AGE VERIFICATION</span>
@@ -322,7 +309,7 @@
 
 <!-- INTERACTIVE VPN CONTROL DRAWER -->
 <div id="vpnBackdrop" class="vpn-backdrop hidden" aria-hidden="true"></div>
-<aside id="vpnPanel" class="vpn-panel hidden" role="dialog" aria-modal="true" aria-labelledby="vpnPanelTitle">
+<aside id="vpnPanel" class="vpn-panel hidden" data-liquid-glass role="dialog" aria-modal="true" aria-labelledby="vpnPanelTitle">
   <div class="vpn-panel-card">
     <div class="vpn-panel-head">
       <div>
@@ -375,8 +362,7 @@
   </div>
 </aside>
 
-<!-- INTERNAL SOURCE DIRECTORY (not a public tab) -->
-<!-- Frosted delete confirmation dialog (replaces blocking native confirms) -->
+<!-- Frosted delete confirmation dialog -->
 <div id="dlDelModal" class="dl-del-modal hidden" role="dialog" aria-modal="true" aria-labelledby="dlDelTitle">
   <div class="dl-del-card">
     <button id="dlDelX" class="modal-x dl-del-x" type="button" aria-label="Close confirmation">&#215;</button>
@@ -389,7 +375,7 @@
   </div>
 </div>
 
-<!-- Sniffer toast: appears the instant a provider page starts a stream. -->
+<!-- Sniffer toast -->
 <div id="sniffPill" class="sniff-pill hidden" role="status" aria-live="polite">
   <span class="sniff-dot" aria-hidden="true"></span>
   <div class="sniff-copy"><b>Stream detected</b><i id="sniffLabel">Media ready to download</i></div>
@@ -412,6 +398,7 @@
 <script src="libraries.js"></script>
 <script src="reading.js"></script>
 <script src="dl-pickers.js"></script>
+<script src="liquid-glass.js"></script>
 <script src="player-playit.js"></script>
 <script src="renderer.js"></script>
 </body>

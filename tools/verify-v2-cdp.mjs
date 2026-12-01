@@ -1,0 +1,211 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const DESKTOP_DIR = path.resolve('desktop');
+const ELECTRON_BIN = path.join(DESKTOP_DIR, 'node_modules', 'electron', 'dist', 'electron.exe');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitForCdp(port, timeoutMs = 15000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`http://127.0.0.1:${port}/json/list`);
+      if (r.ok) {
+        const list = await r.json();
+        const page = list.find((t) => t && t.type === 'page' && t.webSocketDebuggerUrl);
+        if (page) return page.webSocketDebuggerUrl;
+      }
+    } catch (e) {}
+    await sleep(300);
+  }
+  throw new Error('CDP timeout');
+}
+
+function connectCdp(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let nextId = 1;
+    const pending = new Map();
+    const consoleErrors = [];
+
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && pending.has(msg.id)) {
+        const { res, rej } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) rej(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else res(msg.result);
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        const d = msg.params?.exceptionDetails;
+        if (d?.url === 'node:electron/js2c/sandbox_bundle') return;
+        consoleErrors.push(`${d?.text || 'Uncaught exception'}: ${d?.exception?.description || d?.exception?.value || JSON.stringify(d)}`);
+      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+        const txt = (msg.params.args || []).map((a) => a.value || a.description || '').join(' ');
+        if (!/favicon|ERR_FAILED|net::ERR_ABORTED/i.test(txt)) consoleErrors.push(txt);
+      }
+    });
+    ws.addEventListener('open', async () => {
+      const call = (method, params = {}) => new Promise((res, rej) => {
+        const id = nextId++;
+        pending.set(id, { res, rej });
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+      await call('Runtime.enable');
+      await call('Page.enable');
+      const evalJs = async (expression) => {
+        const out = await call('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+        if (out.exceptionDetails) throw new Error(out.exceptionDetails.exception?.description || 'Eval failed');
+        return out.result?.value;
+      };
+      resolve({ call, evalJs, consoleErrors, close: () => { try { ws.close(); } catch (e) {} } });
+    });
+    ws.addEventListener('error', reject);
+  });
+}
+
+async function main() {
+  const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-cdp-test-'));
+  const proc = spawn(ELECTRON_BIN, ['.'], {
+    cwd: DESKTOP_DIR,
+    env: Object.assign({}, process.env, { SB_HEADLESS: '1', SB_USER_DATA: ud }),
+    stdio: ['ignore', 'pipe', 'pipe']
+  });
+  let cdp = null;
+
+  try {
+    const wsUrl = await waitForCdp(9333, 20000);
+    cdp = await connectCdp(wsUrl);
+
+    await cdp.evalJs(`(async () => {
+      for (let i = 0; i < 40; i++) {
+        if (window.SuperBoxUI && document.querySelector('#content .card')) return true;
+        await new Promise(r => setTimeout(r, 200));
+      }
+      throw new Error('Initial cards did not paint');
+    })()`);
+
+    for (const [w, h] of [[1440, 900], [1280, 720]]) {
+      await cdp.call('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+      await sleep(180);
+      console.log(`[CDP] Checking v2 shell layout at ${w}x${h}...`);
+      const layout = await cdp.evalJs(`(() => {
+        const rail = document.getElementById('sideRail');
+        const railBtns = Array.from(document.querySelectorAll('#sideRail button[data-sec]')).map(b => b.textContent.trim());
+        const railHas18 = rail ? rail.textContent.includes('18+') : true;
+        const heroOnHome = document.querySelector('#content .hero');
+        const topSearch = document.getElementById('globalSearchInput');
+        const horizOverflow = document.documentElement.scrollWidth > window.innerWidth + 4;
+        return {
+          railOk: !!rail && railBtns.includes('Home') && railBtns.includes('Discover') && railBtns.includes('Torrents') && railBtns.includes('Live TV') && railBtns.includes('Reading') && railBtns.includes('Downloads'),
+          railHas18,
+          hasHeroOnHome: !!heroOnHome,
+          hasTopSearch: !!topSearch,
+          horizOverflow
+        };
+      })()`);
+      assert.equal(layout.railOk, true, 'Left icon rail must expose Home/Discover/Torrents/Live TV/Reading/Downloads');
+      assert.equal(layout.railHas18, false, 'Closed side rail must contain zero visible "18+" labels');
+      assert.equal(layout.hasHeroOnHome, false, 'Home must have zero hero banner');
+      assert.equal(layout.hasTopSearch, true, 'All-in-One Top Search must exist');
+      assert.equal(layout.horizOverflow, false, `Horizontal overflow detected at ${w}x${h}`);
+    }
+
+    console.log('[CDP] Checking Split-Pane Detail & Unified Direct/Torrent Streams...');
+    await cdp.evalJs(`(() => { window.SuperBoxUI.openDetail({ kind: 'tmdb', tmdb: 550, mt: 'movie', t: 'Fight Club' }); return true; })()`);
+    let det = null;
+    for (let i = 0; i < 40; i++) {
+      det = await cdp.evalJs(`(() => ({
+        split: !!document.querySelector('.detail-split-wrap .detail-left') && !!document.querySelector('.detail-glass-pane'),
+        directStream: !!document.querySelector('.detail-glass-pane')?.textContent?.includes('SuperBox Fastest Direct Stream'),
+        torrentHead: !!document.querySelector('.detail-glass-pane')?.textContent?.includes('Ranked Torrent Streams'),
+        sec: document.body.getAttribute('data-sec'),
+        contentHead: (document.getElementById('content')?.textContent || '').slice(0, 120)
+      }))()`);
+      if (det.split && det.directStream && det.torrentHead) break;
+      await sleep(250);
+    }
+    if (!(det.split && det.directStream && det.torrentHead)) console.log('  Detail snapshot:', JSON.stringify(det));
+    assert.ok(det.split && det.directStream && det.torrentHead, 'Detail view must render split pane with Direct & Ranked Torrent Streams');
+
+    console.log('[CDP] Checking Torrents view & Debrid key secrecy in full-page Settings...');
+    await cdp.evalJs(`(() => { window.SuperBoxUI.renderSection('torrents'); return true; })()`);
+    await sleep(400);
+    assert.ok(await cdp.evalJs(`Boolean(document.querySelector('.torrents-page .torrent-magnet-bar'))`));
+
+    await cdp.evalJs(`(() => { window.SuperBoxUI.openSettings(); return true; })()`);
+    await sleep(250);
+    const setCheck = await cdp.evalJs(`(() => ({
+      twoCol: !!document.querySelector('.settings-page .settings-nav') && !!document.querySelector('.settings-page .settings-panel'),
+      tabs: document.querySelectorAll('.settings-nav-btn').length,
+      playerTabWorks: (() => { document.querySelector('[data-set-tab="player"]').click(); return !!document.querySelector('.sub-preview-frame'); })(),
+      torrentsTabWorks: (() => { document.querySelector('[data-set-tab="torrents"]').click(); return document.querySelectorAll('.settings-panel input[type="password"]').length >= 3; })()
+    }))()`);
+    assert.ok(setCheck.twoCol && setCheck.tabs === 7 && setCheck.playerTabWorks && setCheck.torrentsTabWorks);
+
+    console.log('[CDP] Checking More Content Two-Step Vault (superbox@123 + 18+ Yes/No auto-relock)...');
+    await cdp.evalJs(`(() => {
+      document.querySelector('#sideRail button[data-sec="more-content"]').click();
+      return true;
+    })()`);
+    await sleep(200);
+    assert.equal(await cdp.evalJs(`!document.getElementById('vaultPassModal').classList.contains('hidden')`), true, 'Password gate must open first');
+
+    await cdp.evalJs(`(() => {
+      const inp = document.getElementById('vaultPassInput');
+      inp.value = 'SUPERBOX@123';
+      document.getElementById('vaultPassForm').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      return true;
+    })()`);
+    await sleep(200);
+    assert.equal(await cdp.evalJs(`!document.getElementById('ageGateModal').classList.contains('hidden')`), true, '18+ Yes/No modal must appear after password');
+
+    await cdp.evalJs(`(() => { document.getElementById('ageGateConfirm').click(); return true; })()`);
+    await sleep(300);
+    assert.equal(await cdp.evalJs(`!!document.querySelector('.priv-hub-head')`), true, 'Private Hub must open after Yes confirmation');
+
+    // Return to Home -> auto-relocks immediately
+    await cdp.evalJs(`(() => { window.SuperBoxUI.renderSection('home'); return true; })()`);
+    await sleep(200);
+    await cdp.evalJs(`(() => { document.querySelector('#sideRail button[data-sec="more-content"]').click(); return true; })()`);
+    await sleep(200);
+    assert.equal(await cdp.evalJs(`!document.getElementById('vaultPassModal').classList.contains('hidden')`), true, 'Leaving private section must auto-relock More Content');
+    await cdp.evalJs(`(() => { document.getElementById('vaultPassCancel').click(); return true; })()`);
+
+    console.log('[CDP] Checking 2.5s PLAYit HUD auto-hide & One Piece 1-100 ladder...');
+    await cdp.evalJs(`(async () => {
+      window.SuperBoxUI.openDemoPlayer('One Piece', 250);
+      const v = document.getElementById('pVideo');
+      const cv = document.createElement('canvas');
+      cv.width = 320; cv.height = 180;
+      const ctx = cv.getContext('2d');
+      ctx.fillStyle = '#111'; ctx.fillRect(0, 0, 320, 180);
+      v.classList.remove('hidden');
+      v.srcObject = cv.captureStream(15);
+      await v.play();
+      return { epTabs: document.querySelectorAll('#playerEpStrip .ep-range-tab').length, epCount: document.getElementById('pEp')?.options?.length || 0 };
+    })()`);
+    const epCheck = await cdp.evalJs(`({ epTabs: document.querySelectorAll('#playerEpStrip .ep-range-tab').length, epCount: document.getElementById('pEp')?.options?.length || 0 })`);
+    assert.ok(epCheck.epTabs >= 3 && epCheck.epCount === 250, `Expected 1-100 range tabs for 250 eps, got ${JSON.stringify(epCheck)}`);
+    const hudVisibleNow = await cdp.evalJs(`!document.getElementById('playerView').classList.contains('pi-hud-idle')`);
+    assert.equal(hudVisibleNow, true, 'PLAYit HUD starts visible');
+    await sleep(2900);
+    const hudIdleAfter = await cdp.evalJs(`document.getElementById('playerView').classList.contains('pi-hud-idle')`);
+    assert.equal(hudIdleAfter, true, 'PLAYit HUD must auto-hide after 2.5s idle while playing');
+    await cdp.evalJs(`(() => { const v = document.getElementById('pVideo'); if (v) v.srcObject = null; document.getElementById('pClose').click(); return true; })()`);
+
+    assert.equal(cdp.consoleErrors.length, 0, `Unexpected console/page errors: ${cdp.consoleErrors.join(' | ')}`);
+    console.log('ALL CDP UX & REGRESSION CHECKS PASSED.');
+  } finally {
+    if (cdp) cdp.close();
+    try { proc.kill('SIGKILL'); } catch (e) {}
+    try { fs.rmSync(ud, { recursive: true, force: true }); } catch (e) {}
+  }
+}
+
+main().catch((err) => {
+  console.error('CDP VERIFICATION FAILED:', err);
+  process.exit(1);
+});

@@ -152,6 +152,39 @@
     if (aspDesk) aspDesk.textContent = aName;
     if (aspMob) aspMob.textContent = aName;
     if (ST.root) ST.root.setAttribute('data-pi-sub', ST.subSize);
+    applySubtitleStyle();
+  }
+
+  function applySubtitleStyle() {
+    try {
+      var raw = localStorage.getItem('sb.player.subStyle');
+      var cfg = raw ? JSON.parse(raw) : {};
+      var font = cfg.fontFamily || 'system-ui, -apple-system, sans-serif';
+      var sizePx = Math.max(14, Math.min(34, Number(cfg.fontSizePx) || 20));
+      var color = cfg.color || '#ffffff';
+      var bgAlpha = cfg.bgOpacity != null ? Math.max(0, Math.min(1, Number(cfg.bgOpacity) / 100)) : 0.65;
+      var pos = cfg.position || 'bottom';
+
+      var st = document.getElementById('sbSubStyle');
+      if (!st) {
+        st = document.createElement('style');
+        st.id = 'sbSubStyle';
+        document.head.appendChild(st);
+      }
+      st.textContent = '#pVideo::cue{font-family:' + font + ';font-size:' + sizePx + 'px;color:' + color +
+        ';background-color:rgba(8,10,16,' + bgAlpha.toFixed(2) + ');text-shadow:0 2px 6px rgba(0,0,0,0.85);}';
+      var v = ST.video;
+      if (v && v.textTracks) {
+        var lineVal = pos === 'top' ? 10 : (pos === 'raised' ? 78 : -2);
+        for (var i = 0; i < v.textTracks.length; i++) {
+          var cues = v.textTracks[i].cues;
+          if (!cues) continue;
+          for (var j = 0; j < cues.length; j++) {
+            try { cues[j].line = lineVal; } catch (e2) {}
+          }
+        }
+      }
+    } catch (e) {}
   }
 
   function setBrightness(level, quiet) {
@@ -1374,6 +1407,7 @@
     resetZoom: resetZoom,
     subSync: shiftSubOffset,
     subFile: loadLocalSubtitle,
+    applySubStyle: applySubtitleStyle,
     syncTimeline: syncTimelineUI
   };
 })();

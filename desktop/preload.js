@@ -5,12 +5,22 @@
    in every frame; exposing privileged IPC into third-party player contexts is
    dangerous and confuses player pages). */
 if (window.top === window && location.protocol === 'file:') {
-  const { contextBridge, ipcRenderer } = require('electron');
+  const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
   contextBridge.exposeInMainWorld('bridge', {
     openExternal: function (url) {
       try { if (/^https?:\/\//i.test(String(url || ''))) return ipcRenderer.invoke('open-external', String(url)); } catch (e) {}
       return false;
+    },
+    setZoomFactor: function (factor) {
+      try {
+        var z = Math.max(0.75, Math.min(1.75, Number(factor) || 1));
+        webFrame.setZoomFactor(z);
+        return z;
+      } catch (e) { return 1; }
+    },
+    getZoomFactor: function () {
+      try { return webFrame.getZoomFactor(); } catch (e) { return 1; }
     },
     onCf: function (fn) {
       try { ipcRenderer.on('wab:cf', function (_e, msg) { try { fn(msg); } catch (e) {} }); } catch (e) {}
