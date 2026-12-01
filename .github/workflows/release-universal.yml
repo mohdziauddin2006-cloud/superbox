@@ -11,6 +11,10 @@ on:
         description: 'Release tag to attach artifacts to (e.g. v1.5.0)'
         required: false
         default: 'v1.5.0'
+      skip_win_mac:
+        description: 'Skip Windows & macOS jobs during Linux-only rebuild'
+        required: false
+        default: 'false'
   push:
     tags:
       - 'v*'
@@ -21,7 +25,7 @@ permissions:
 
 jobs:
   windows:
-    if: ${{ inputs.attach_run_id == '' }}
+    if: ${{ inputs.attach_run_id == '' && inputs.skip_win_mac != 'true' }}
     name: Windows NSIS (x64 + arm64)
     runs-on: windows-latest
     steps:
@@ -49,7 +53,7 @@ jobs:
           if-no-files-found: error
 
   macos:
-    if: ${{ inputs.attach_run_id == '' }}
+    if: ${{ inputs.attach_run_id == '' && inputs.skip_win_mac != 'true' }}
     name: macOS Universal (dmg + zip)
     runs-on: macos-latest
     steps:
@@ -114,16 +118,28 @@ jobs:
       - name: Verify Linux ${{ matrix.arch }} payload
         run: |
           set -euo pipefail
-          ls -lh dist/SuperBox-*-linux-${{ matrix.arch }}.*
+          ls -lh dist/SuperBox-*-linux-*
+      - name: Upload Linux ${{ matrix.arch }} directly to draft release
+        if: ${{ inputs.release_tag != '' && inputs.attach_run_id == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          for f in dist/SuperBox-*-linux-*.AppImage dist/SuperBox-*-linux-*.deb dist/SuperBox-*-linux-*.rpm dist/SuperBox-*-linux-*.tar.gz; do
+            [ -f "$f" ] || continue
+            echo "HASH $(sha256sum "$f") SIZE=$(stat -c%s "$f")"
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber "$f"
+          done
       - name: Upload Linux ${{ matrix.arch }} artifacts
         uses: actions/upload-artifact@v4
         with:
           name: superbox-linux-${{ matrix.arch }}
           path: |
-            dist/SuperBox-*-linux-${{ matrix.arch }}.AppImage
-            dist/SuperBox-*-linux-${{ matrix.arch }}.deb
-            dist/SuperBox-*-linux-${{ matrix.arch }}.rpm
-            dist/SuperBox-*-linux-${{ matrix.arch }}.tar.gz
+            dist/SuperBox-*-linux-*.AppImage
+            dist/SuperBox-*-linux-*.deb
+            dist/SuperBox-*-linux-*.rpm
+            dist/SuperBox-*-linux-*.tar.gz
           if-no-files-found: error
 
   attach-release:

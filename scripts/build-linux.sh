@@ -33,10 +33,10 @@ echo "== electron-builder: linux AppImage + deb + rpm + tar.gz ($ARCH) =="
 npx electron-builder --linux AppImage deb rpm tar.gz "--$ARCH" --publish never
 
 echo "== verify artifacts =="
-APPIMAGE=$(ls -1 "../dist/SuperBox-"*"-linux-$ARCH.AppImage" 2>/dev/null | head -n1 || true)
-DEB=$(ls -1 "../dist/SuperBox-"*"-linux-$ARCH.deb" 2>/dev/null | head -n1 || true)
-RPM=$(ls -1 "../dist/SuperBox-"*"-linux-$ARCH.rpm" 2>/dev/null | head -n1 || true)
-TAR=$(ls -1 "../dist/SuperBox-"*"-linux-$ARCH.tar.gz" 2>/dev/null | head -n1 || true)
+APPIMAGE=$(ls -1 ../dist/SuperBox-*-linux-*.AppImage 2>/dev/null | head -n1 || true)
+DEB=$(ls -1 ../dist/SuperBox-*-linux-*.deb 2>/dev/null | head -n1 || true)
+RPM=$(ls -1 ../dist/SuperBox-*-linux-*.rpm 2>/dev/null | head -n1 || true)
+TAR=$(ls -1 ../dist/SuperBox-*-linux-*.tar.gz 2>/dev/null | head -n1 || true)
 if [ -z "$APPIMAGE" ] || [ -z "$DEB" ]; then
   echo "missing AppImage or deb in ../dist" >&2
   exit 1
