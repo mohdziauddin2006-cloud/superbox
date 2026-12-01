@@ -84,6 +84,10 @@ function initOnnxBackground() {
   onnxLoading = (async function () {
     try {
       const modelsDir = resolveModelsDir();
+      if (!fs.existsSync(path.join(modelsDir, MODEL_ID))) {
+        engineMode = 'tfidf';
+        return engineMode;
+      }
       const mod = await import('@huggingface/transformers');
       if (mod && mod.env) {
         mod.env.allowRemoteModels = false;
@@ -103,7 +107,7 @@ function initOnnxBackground() {
         }
       }
     } catch (e) {
-      /* Local ONNX weights or package not bundled yet — TF-IDF cosine engine stays active. */
+      /* Local ONNX weights or native onnxruntime addon unavailable on this OS/arch — TF-IDF cosine engine stays active. */
       engineMode = 'tfidf';
     }
     return engineMode;

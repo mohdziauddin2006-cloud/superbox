@@ -6958,9 +6958,59 @@
     window.SB_UPDATER.lastSums = parseSums(sums);
   }
 
+  function pickUpdateAsset (assets, platform, arch) {
+    assets = Array.isArray(assets) ? assets : [];
+    platform = platform || (window.bridge && window.bridge.platform) || 'win32';
+    arch = arch || (window.bridge && window.bridge.arch) || 'x64';
+    var isArm = /arm64|aarch64/i.test(arch);
+    function firstMatch (res) {
+      for (var i = 0; i < res.length; i++) {
+        var hit = assets.filter(function (a) { return res[i].test(a.name || ''); })[0];
+        if (hit) return hit;
+      }
+      return null;
+    }
+    if (platform === 'linux') {
+      var ar = isArm ? '(?:arm64|aarch64)' : '(?:x64|x86_64|amd64)';
+      return firstMatch([
+        new RegExp(ar + '.*\\.AppImage$', 'i'),
+        new RegExp(ar + '.*\\.deb$', 'i'),
+        new RegExp(ar + '.*\\.rpm$', 'i'),
+        new RegExp(ar + '.*\\.tar\\.gz$', 'i'),
+        /\.AppImage$/i,
+        /\.deb$/i,
+        /\.tar\.gz$/i
+      ]);
+    }
+    if (platform === 'darwin') {
+      return firstMatch([
+        /universal.*\.dmg$/i,
+        new RegExp(arch + '.*\\.dmg$', 'i'),
+        /\.dmg$/i,
+        /universal.*\.zip$/i,
+        new RegExp(arch + '.*\\.zip$', 'i'),
+        /\.zip$/i
+      ]);
+    }
+    return isArm
+      ? firstMatch([
+          /^SuperBox-Setup-.*-win-arm64\.exe$/i,
+          /arm64.*\.exe$/i,
+          /^SuperBox-Setup-.*\.exe$/i,
+          /\.exe$/i
+        ])
+      : firstMatch([
+          /^SuperBox-Setup-.*-win-x64\.exe$/i,
+          /(?:x64|x86_64).*\.exe$/i,
+          /^SuperBox-Setup-.*(?<!arm64)\.exe$/i,
+          /\.exe$/i
+        ]);
+  }
+
   window.SB_UPDATER = {
     currentVersion: '1.4.4',
     lastSums: {},
+    pickAsset: pickUpdateAsset,
     async check (manual) {
       try {
         var res = await fetchLatest();
@@ -6994,19 +7044,11 @@
       }
       var assets = this.last.release.assets || [];
       var platform = (window.bridge && window.bridge.platform) || 'win32';
-      var asset = null;
-      if (platform === 'linux') {
-        asset = assets.filter(function (a) { return /\.AppImage$/i.test(a.name || ''); })[0]
-          || assets.filter(function (a) { return /\.deb$/i.test(a.name || ''); })[0];
-      } else if (platform === 'darwin') {
-        asset = assets.filter(function (a) { return /\.dmg$/i.test(a.name || ''); })[0]
-          || assets.filter(function (a) { return /\.zip$/i.test(a.name || ''); })[0];
-      } else {
-        asset = assets.filter(function (a) { return /^SuperBox-Setup-.*\.exe$/i.test(a.name || ''); })[0]
-          || assets.filter(function (a) { return /\.exe$/i.test(a.name || ''); })[0];
-      }
+      var arch = (window.bridge && window.bridge.arch) || 'x64';
+      var asset = pickUpdateAsset(assets, platform, arch);
       if (!asset) {
-        var label = platform === 'linux' ? 'Linux AppImage or .deb' : (platform === 'darwin' ? 'macOS disk image' : 'Windows installer');
+        var label = platform === 'linux' ? ('Linux (' + arch + ') AppImage/deb/rpm/tar.gz')
+          : (platform === 'darwin' ? 'macOS disk image' : ('Windows (' + arch + ') installer'));
         if (st) st.textContent = 'This release has no ' + label + ' asset.';
         return;
       }

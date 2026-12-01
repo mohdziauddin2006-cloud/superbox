@@ -28,29 +28,34 @@ else
   echo "== node_modules is current =="
 fi
 
-echo "== electron-builder: linux AppImage + deb =="
-npx electron-builder --linux AppImage deb --x64 --publish never
+ARCH="${1:-x64}"
+echo "== electron-builder: linux AppImage + deb + rpm + tar.gz ($ARCH) =="
+npx electron-builder --linux AppImage deb rpm tar.gz "--$ARCH" --publish never
 
 echo "== verify artifacts =="
-APPIMAGE=$(ls -1 ../dist/SuperBox-*-x86_64.AppImage 2>/dev/null | head -n1)
-DEB=$(ls -1 ../dist/SuperBox-*-amd64.deb 2>/dev/null | head -n1)
+APPIMAGE=$(ls -1 "../dist/SuperBox-"*"-linux-$ARCH.AppImage" 2>/dev/null | head -n1 || true)
+DEB=$(ls -1 "../dist/SuperBox-"*"-linux-$ARCH.deb" 2>/dev/null | head -n1 || true)
+RPM=$(ls -1 "../dist/SuperBox-"*"-linux-$ARCH.rpm" 2>/dev/null | head -n1 || true)
+TAR=$(ls -1 "../dist/SuperBox-"*"-linux-$ARCH.tar.gz" 2>/dev/null | head -n1 || true)
 if [ -z "$APPIMAGE" ] || [ -z "$DEB" ]; then
   echo "missing AppImage or deb in ../dist" >&2
   exit 1
 fi
 
-file "$APPIMAGE" "$DEB"
+file "$APPIMAGE" "$DEB" ${RPM:+"$RPM"} ${TAR:+"$TAR"}
 dpkg-deb --info "$DEB" | sed -n '1,20p'
 dpkg-deb --contents "$DEB" | grep -E 'superbox$|\.desktop$|icon' | head -n 12
 
 # AppImage: extract without FUSE (works in containers) and confirm the payload.
 WORK=$(mktemp -d)
-"$APPIMAGE" --appimage-extract >/dev/null
-test -x squashfs-root/superbox
-test -f squashfs-root/resources/app.asar
-test -f squashfs-root/resources/models/Xenova/all-MiniLM-L6-v2/onnx/model_quantized.onnx
-mv squashfs-root "$WORK/"
+if [ "$ARCH" = "x64" ] || [ "$(uname -m)" = "aarch64" ]; then
+  "$APPIMAGE" --appimage-extract >/dev/null
+  test -x squashfs-root/superbox
+  test -f squashfs-root/resources/app.asar
+  test -f squashfs-root/resources/models/Xenova/all-MiniLM-L6-v2/onnx/model_quantized.onnx
+  mv squashfs-root "$WORK/"
+fi
 rm -rf "$WORK"
 
-sha256sum "$APPIMAGE" "$DEB"
+sha256sum "$APPIMAGE" "$DEB" ${RPM:+"$RPM"} ${TAR:+"$TAR"}
 echo "LINUX BUILD OK"

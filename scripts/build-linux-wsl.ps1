@@ -72,10 +72,10 @@ Invoke-Wsl "cd '$WorkDir' && bash scripts/build-linux.sh"
 Write-Host '== copying artifacts back =='
 $wslDist = ($WorkDir.TrimEnd('/') + '/dist')
 $escapedDist = ConvertTo-WslPath $dist
-Invoke-Wsl "cp '$wslDist'/SuperBox-*-x86_64.AppImage '$escapedDist'/ && cp '$wslDist'/SuperBox-*-amd64.deb '$escapedDist'/"
+Invoke-Wsl "cp '$wslDist'/SuperBox-*-linux-x64.* '$escapedDist'/"
 
-$appimage = Get-ChildItem $dist -Filter 'SuperBox-*-x86_64.AppImage' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-$deb = Get-ChildItem $dist -Filter 'SuperBox-*-amd64.deb' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$appimage = Get-ChildItem $dist -Filter 'SuperBox-*-linux-x64.AppImage' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$deb = Get-ChildItem $dist -Filter 'SuperBox-*-linux-x64.deb' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $appimage -or -not $deb) { throw 'Linux artifacts were not copied into dist' }
 
 Write-Host '== verifying =='

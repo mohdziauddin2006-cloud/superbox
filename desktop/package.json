@@ -13,8 +13,10 @@
   "private": true,
   "scripts": {
     "start": "electron .",
-    "dist": "electron-builder --win nsis",
-    "dist:linux": "electron-builder --linux AppImage deb"
+    "dist": "electron-builder --win nsis --x64 --arm64",
+    "dist:win": "electron-builder --win nsis --x64 --arm64",
+    "dist:mac": "electron-builder --mac dmg zip --universal",
+    "dist:linux": "electron-builder --linux AppImage deb rpm tar.gz --x64 --arm64"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",
@@ -41,13 +43,6 @@
     ],
     "extraResources": [
       {
-        "from": "bin",
-        "to": "bin",
-        "filter": [
-          "**/*"
-        ]
-      },
-      {
         "from": "models",
         "to": "models",
         "filter": [
@@ -65,31 +60,90 @@
         {
           "target": "nsis",
           "arch": [
-            "x64"
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "extraResources": [
+        {
+          "from": "bin",
+          "to": "bin",
+          "filter": [
+            "**/*"
+          ]
+        },
+        {
+          "from": "models",
+          "to": "models",
+          "filter": [
+            "**/*"
           ]
         }
       ],
       "icon": "../build-resources/icon.ico",
-      "artifactName": "SuperBox-${version}-${arch}.${ext}"
+      "artifactName": "SuperBox-Setup-${version}-win-${arch}.${ext}"
+    },
+    "mac": {
+      "category": "public.app-category.entertainment",
+      "icon": "../build-resources/icon-512.png",
+      "identity": null,
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "x64ArchFiles": "**/node_modules/onnxruntime-node/**",
+      "artifactName": "SuperBox-${version}-mac-${arch}.${ext}",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "universal"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "artifactName": "SuperBox-${version}-mac-universal.${ext}"
     },
     "linux": {
       "target": [
         {
           "target": "AppImage",
           "arch": [
-            "x64"
+            "x64",
+            "arm64"
           ]
         },
         {
           "target": "deb",
           "arch": [
-            "x64"
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "rpm",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64",
+            "arm64"
           ]
         }
       ],
       "category": "AudioVideo",
       "icon": "../build-resources/icon-512.png",
-      "artifactName": "SuperBox-${version}-${arch}.${ext}",
+      "artifactName": "SuperBox-${version}-linux-${arch}.${ext}",
       "synopsis": "Ad-free movies, series, anime, manga and live TV",
       "description": "SuperBox brings ad-free movies, series, anime, manga and live TV into one desktop app with a built-in Shield and offline downloads.",
       "extraResources": [
@@ -102,12 +156,6 @@
         }
       ]
     },
-    "appImage": {
-      "artifactName": "SuperBox-${version}-x86_64.${ext}"
-    },
-    "deb": {
-      "artifactName": "SuperBox-${version}-amd64.${ext}"
-    },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
@@ -117,7 +165,8 @@
       "createStartMenuShortcut": true,
       "shortcutName": "SuperBox",
       "uninstallDisplayName": "SuperBox",
-      "artifactName": "SuperBox-Setup-${version}.${ext}"
+      "buildUniversalInstaller": false,
+      "artifactName": "SuperBox-Setup-${version}-win-${arch}.${ext}"
     }
   }
 }

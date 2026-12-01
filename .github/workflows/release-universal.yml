@@ -1,0 +1,114 @@
+name: Release Universal Binaries
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows NSIS (x64 + arm64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Build Windows NSIS x64 + arm64
+        working-directory: desktop
+        env:
+          CI: '1'
+        run: npx electron-builder --win nsis --x64 --arm64 --publish never
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: superbox-windows
+          path: |
+            dist/SuperBox-Setup-*-win-x64.exe
+            dist/SuperBox-Setup-*-win-arm64.exe
+          if-no-files-found: error
+
+  macos:
+    name: macOS Universal (dmg + zip)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Build macOS Universal
+        working-directory: desktop
+        env:
+          CI: '1'
+        run: npx electron-builder --mac dmg zip --universal --publish never
+      - name: Verify macOS artifacts
+        run: |
+          set -euo pipefail
+          ls -lh dist/SuperBox-*-mac-universal.*
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: superbox-macos-universal
+          path: |
+            dist/SuperBox-*-mac-universal.dmg
+            dist/SuperBox-*-mac-universal.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Install rpmbuild helper
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y rpm libarchive-tools
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Build Linux ${{ matrix.arch }} packages
+        working-directory: desktop
+        env:
+          CI: '1'
+        run: npx electron-builder --linux AppImage deb rpm tar.gz --${{ matrix.arch }} --publish never
+      - name: Verify Linux ${{ matrix.arch }} payload
+        run: |
+          set -euo pipefail
+          ls -lh dist/SuperBox-*-linux-${{ matrix.arch }}.*
+      - name: Upload Linux ${{ matrix.arch }} artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: superbox-linux-${{ matrix.arch }}
+          path: |
+            dist/SuperBox-*-linux-${{ matrix.arch }}.AppImage
+            dist/SuperBox-*-linux-${{ matrix.arch }}.deb
+            dist/SuperBox-*-linux-${{ matrix.arch }}.rpm
+            dist/SuperBox-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error

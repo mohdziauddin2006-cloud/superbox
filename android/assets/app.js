@@ -5153,6 +5153,15 @@
   window.SB_UPDATER = {
     currentVersion: "1.4.4",
     lastSums: {},
+    pickAsset: function (assets, isTv) {
+      assets = Array.isArray(assets) ? assets : [];
+      var tv = isTv !== undefined ? !!isTv : false;
+      try { if (isTv === undefined && window.SBAndroid && window.SBAndroid.isTv) tv = !!window.SBAndroid.isTv(); } catch (e) {}
+      if (tv) {
+        return assets.filter(function (a) { return /^SuperBox-TV-.*\.apk$/i.test(a.name || ""); })[0] || null;
+      }
+      return assets.filter(function (a) { return /^SuperBox-(?!TV-).*\.apk$/i.test(a.name || ""); })[0] || null;
+    },
     check: async function (manual) {
       try {
         var r = await fetch("https://api.github.com/repos/mohdziauddin2006-cloud/superbox/releases/latest");

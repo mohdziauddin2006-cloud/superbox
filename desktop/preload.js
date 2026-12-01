@@ -28,6 +28,7 @@ if (window.top === window && location.protocol === 'file:') {
       try { ipcRenderer.on('sniff-hit', function (_e, p) { try { fn(p); } catch (e) {} }); } catch (e) {}
     },
     platform: process.platform,
+    arch: process.arch,
     version: '3.1.0'
   });
 } else {

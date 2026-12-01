@@ -18,7 +18,7 @@ process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
    5. The SuperBox backend (srv2.js) runs alongside on 46901-46903 and now
       also serves the SuperBox catalog + play resolver.
    --------------------------------------------------------------------------- */
-const { app, BrowserWindow, shell, ipcMain, session, dialog } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, session, dialog, Menu } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -1027,6 +1027,16 @@ app.whenReady().then(function () {
   }
   setTimeout(pushClearance, 9000);
   setInterval(pushClearance, 25000);
+
+  if (process.platform === 'darwin') {
+    try {
+      Menu.setApplicationMenu(Menu.buildFromTemplate([
+        { role: 'appMenu' },
+        { role: 'editMenu' },
+        { role: 'windowMenu' }
+      ]));
+    } catch (e) {}
+  }
 
   if (process.env.SB_TEST_NO_WINDOW !== '1') createWindow();
 }).catch(function (err) {
