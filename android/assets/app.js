@@ -4610,11 +4610,16 @@
   async function queueBatchMob(jobs, chosenHeight, labelTitle) {
     if (!jobs || !jobs.length) return;
     toast("Queueing " + jobs.length + " episode" + (jobs.length === 1 ? "" : "s") + " (" + chosenHeight + "p)…");
+    var okCount = 0;
     for (var i = 0; i < jobs.length; i++) {
-      try { await jobs[i](chosenHeight); } catch (e) {}
+      try {
+        var r = await jobs[i](chosenHeight);
+        if (r !== false) okCount++;
+      } catch (e) {}
       if (i + 1 < jobs.length) await new Promise(function (r) { setTimeout(r, 260); });
     }
-    toast(labelTitle + " · " + jobs.length + " queued in Downloads");
+    if (okCount > 0) toast(labelTitle + " · " + okCount + " queued in Downloads");
+    else toast("No downloadable source found for " + labelTitle);
     dlRefresh();
   }
   function dlBatchSubject(data, activeSeason) {

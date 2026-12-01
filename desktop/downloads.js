@@ -466,58 +466,84 @@ async function probeStreamForPicker(opts) {
   const variants = [];
   let duration = 0;
   if (pr.kind === 'hls') {
+    const preBody = String(pr.headText || '').replace(/^\uFEFF/, '');
+    const isCompletePre = /#EXTM3U/i.test(preBody) && (preBody.length < 48000 || /#EXT-X-ENDLIST/i.test(preBody));
     const laneList = buildWorkerLanes(pr.url || url, false).slice();
     if (typeof global.__superboxChromiumFetch === 'function') {
       laneList.push({ kind: 'chromium', label: 'Chromium' });
     }
-    for (let li = 0; li < laneList.length; li++) {
-      try {
-        const r = await req(pr.url || url, { referer: ref || undefined, headers: extraHeaders, signal: AbortSignal.timeout(15000) }, laneList[li]);
-        if (!r.ok) continue;
-        const body = (await r.text()).replace(/^\uFEFF/, '');
-        if (!/#EXTM3U/i.test(body)) continue;
-        const resolvedUrl = r.sbFinalUrl || r.url || pr.url || url;
-        if (/#EXT-X-STREAM-INF/i.test(body)) {
-          const master = parseMasterVariants(body, resolvedUrl);
-          const audioNames = master.audios.map((a) => a.name).filter(Boolean);
-          for (const v of master.variants) {
+    if (isCompletePre && /#EXT-X-STREAM-INF/i.test(preBody)) {
+      const resolvedUrl = pr.url || url;
+      const master = parseMasterVariants(preBody, resolvedUrl);
+      const audioNames = master.audios.map((a) => a.name).filter(Boolean);
+      for (const v of master.variants) {
+        variants.push({
+          url: v.url, label: v.label, height: v.height || 0, bandwidth: v.bw || 0,
+          format: 'HLS', kind: 'hls', size: 0, audio: audioNames[0] || '',
+          resolution: (v.attrs && v.attrs.RESOLUTION) || ''
+        });
+      }
+      if (master.variants.length) {
+        for (let li = 0; li < laneList.length; li++) {
+          try {
+            const vr = await req(master.variants[0].url, { referer: ref || undefined, headers: extraHeaders, signal: AbortSignal.timeout(4000) }, laneList[li]);
+            if (vr.ok) {
+              const vBody = (await vr.text()).replace(/^\uFEFF/, '');
+              duration = parseMediaPlaylist(vBody, vr.sbFinalUrl || master.variants[0].url).duration || 0;
+              break;
+            }
+          } catch (e) {}
+        }
+      }
+    } else {
+      for (let li = 0; li < laneList.length; li++) {
+        try {
+          const r = await req(pr.url || url, { referer: ref || undefined, headers: extraHeaders, signal: AbortSignal.timeout(7000) }, laneList[li]);
+          if (!r.ok) continue;
+          const body = (await r.text()).replace(/^\uFEFF/, '');
+          if (!/#EXTM3U/i.test(body)) continue;
+          const resolvedUrl = r.sbFinalUrl || r.url || pr.url || url;
+          if (/#EXT-X-STREAM-INF/i.test(body)) {
+            const master = parseMasterVariants(body, resolvedUrl);
+            const audioNames = master.audios.map((a) => a.name).filter(Boolean);
+            for (const v of master.variants) {
+              variants.push({
+                url: v.url,
+                label: v.label,
+                height: v.height || 0,
+                bandwidth: v.bw || 0,
+                format: 'HLS',
+                kind: 'hls',
+                size: 0,
+                audio: audioNames[0] || '',
+                resolution: (v.attrs && v.attrs.RESOLUTION) || ''
+              });
+            }
+            if (master.variants.length) {
+              try {
+                const vr = await req(master.variants[0].url, { referer: ref || undefined, headers: extraHeaders, signal: AbortSignal.timeout(4000) }, laneList[li]);
+                if (vr.ok) {
+                  const vBody = (await vr.text()).replace(/^\uFEFF/, '');
+                  duration = parseMediaPlaylist(vBody, vr.sbFinalUrl || master.variants[0].url).duration || 0;
+                }
+              } catch (e) {}
+            }
+          } else {
+            duration = parseMediaPlaylist(body, resolvedUrl).duration || 0;
             variants.push({
-              url: v.url,
-              label: v.label,
-              height: v.height || 0,
-              bandwidth: v.bw || 0,
+              url: resolvedUrl,
+              label: 'Auto',
+              height: 0,
+              bandwidth: 0,
               format: 'HLS',
               kind: 'hls',
               size: 0,
-              audio: audioNames[0] || '',
-              resolution: (v.attrs && v.attrs.RESOLUTION) || ''
+              audio: ''
             });
           }
-          // Sample duration from first variant so size estimates are real
-          if (master.variants.length) {
-            try {
-              const vr = await req(master.variants[0].url, { referer: ref || undefined, headers: extraHeaders, signal: AbortSignal.timeout(10000) }, laneList[li]);
-              if (vr.ok) {
-                const vBody = (await vr.text()).replace(/^\uFEFF/, '');
-                duration = parseMediaPlaylist(vBody, vr.sbFinalUrl || master.variants[0].url).duration || 0;
-              }
-            } catch (e) {}
-          }
-        } else {
-          duration = parseMediaPlaylist(body, resolvedUrl).duration || 0;
-          variants.push({
-            url: resolvedUrl,
-            label: 'Auto',
-            height: 0,
-            bandwidth: 0,
-            format: 'HLS',
-            kind: 'hls',
-            size: 0,
-            audio: ''
-          });
-        }
-        break;
-      } catch (e) {}
+          break;
+        } catch (e) {}
+      }
     }
     if (duration > 0) {
       for (const v of variants) {

@@ -561,13 +561,17 @@ public class MainActivity extends Activity {
                                 if (!(s.startsWith("http://") || s.startsWith("https://"))) return null;
                                 if (s.contains("127.0.0.1") || s.contains("localhost")) return null;
                                 if (DownloadManager.isSegmentUrl(s, "", 0)) return null;
-                                if (clean.matches(".*\\.(?:ts|m4s|key|bin|vtt|srt|ass|jpg|jpeg|png|webp|gif|svg|css|js|woff2?|mpd)$")) {
+                                if (clean.endsWith(".vfm") || low.contains("/_protection/")) return null;
+                                boolean isProxyHls = low.contains("/proxy") && (low.contains("m3u8") || low.contains("hls") || low.contains("index"));
+                                if (!isProxyHls && clean.matches(".*\\.(?:ts|m4s|key|bin|vtt|srt|ass|jpg|jpeg|png|webp|gif|svg|css|js|woff2?|mpd)$")) {
                                     return null;
                                 }
                                 if (low.matches(".*(?:/notifications/|/custom-banner/|/banner/|/ads?/|/promo/|/(?:icon|ad|logo|thumb|preview)\\.(?:mp4|webm|m4v)).*")) {
                                     return null;
                                 }
-                                boolean isHls = clean.endsWith(".m3u8") || low.contains(".m3u8?") || low.contains("mpegurl");
+                                boolean isHls = clean.endsWith(".m3u8") || low.contains(".m3u8") || low.contains("mpegurl")
+                                        || low.matches(".*[?&](?:type|format)=[^&]*(?:hls|m3u8).*")
+                                        || clean.matches(".*/(?:master|playlist|manifest)(?:\\.txt)?$");
                                 boolean isDirect = clean.matches(".*\\.(?:mp4|webm|m4v|mov|mkv)$");
                                 if (!isHls && !isDirect) return null;
 

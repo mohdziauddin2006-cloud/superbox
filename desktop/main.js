@@ -335,18 +335,27 @@ function isExtractableMedia(url, ct, fullSize, allowDash) {
   if (/^https?:\/\/(?:127\.0\.0\.1|127\.0\.0\.2|localhost)(?::|\/|$)/i.test(url)) return false;
   if (isBlockedUrl(url)) return false;
   const clean = url.split(/[?#]/)[0];
-  /* Never match segment chunks, encryption keys, init fragments, or subtitles. */
-  if (/\.(ts|m4s|key|bin|vtt|srt|ass|ttml|jpg|jpeg|png|webp|gif|svg|css|js|woff2?)$/i.test(clean)) return false;
+  const lowCt = String(ct || '').toLowerCase();
+  const hasHlsCt = /mpegurl/i.test(lowCt);
+  const hasDashCt = !!allowDash && /dash\+xml/i.test(lowCt);
+  const hasVideoCt = /^video\//i.test(lowCt) && !/mp2t/i.test(lowCt);
   if (/(?:^|[\/_-])(seg[-_]?\d+|chunk[-_]?\d+|init[-_])/i.test(clean)) return false;
+  if (/\.vfm$/i.test(clean) || /\/_protection\//i.test(url)) return false;
   if (/\/(?:notifications|custom-banner|banner|ads?|promo)\/|\/(?:icon|ad|logo|thumb|poster|preview)\.(?:mp4|webm|m4v)$/i.test(url)) return false;
+  /* Explicit HLS/DASH/MP4 Content-Type overrides disguised CDN path extensions (e.g. /proxy/...png). */
+  if (!hasHlsCt && !hasDashCt && !hasVideoCt) {
+    if (/\.(ts|m4s|key|bin|vtt|srt|ass|ttml|jpg|jpeg|png|webp|gif|svg|css|js|woff2?)$/i.test(clean)) return false;
+  }
   const kind = downloads ? downloads.guessKind(url, ct) : '';
-  const hasHlsHint = /mpegurl/i.test(ct || '') || /\.m3u8$/i.test(clean) || /[?&]type=(?:hls|m3u8)\b/i.test(url);
-  const hasDashHint = !!allowDash && (/dash\+xml/i.test(ct || '') || /\.mpd$/i.test(clean));
-  const hasDirectVideo = /^video\//i.test(ct || '') || /\.(mp4|m4v|webm|mov|mkv)$/i.test(clean);
+  const hasPlaylistNameHint = (/^(?:text\/plain|application\/octet-stream)/i.test(lowCt) || !lowCt) &&
+    (/(?:^|\/)(?:master|playlist|index|manifest)(?:\.(?:m3u8|m3u|txt))?$/i.test(clean) || /[?&](?:type|format)=[^&]*(?:hls|m3u8)/i.test(url));
+  const hasHlsHint = hasHlsCt || /\.m3u8$/i.test(clean) || /\.m3u8\b/i.test(url) || /[?&]type=[^&]*(?:hls|m3u8)/i.test(url) || hasPlaylistNameHint;
+  const hasDashHint = hasDashCt || (!!allowDash && /\.mpd$/i.test(clean));
+  const hasDirectVideo = hasVideoCt || /\.(mp4|m4v|webm|mov|mkv)$/i.test(clean);
   if (!hasHlsHint && !hasDashHint && !hasDirectVideo) return false;
-  if (!allowDash && (kind === 'dash' || /dash\+xml/i.test(ct || '') || /\.mpd$/i.test(clean))) return false;
+  if (!allowDash && (kind === 'dash' || /dash\+xml/i.test(lowCt) || /\.mpd$/i.test(clean))) return false;
   if (!hasHlsHint && !hasDashHint && fullSize > 0 && fullSize < (2 * 1024 * 1024)) return false;
-  return Boolean(kind && kind !== 'file');
+  return Boolean((kind && kind !== 'file') || hasHlsHint || (hasDirectVideo && (fullSize === 0 || fullSize >= 2 * 1024 * 1024)));
 }
 
 function clickPlayerFrames(probeWin) {

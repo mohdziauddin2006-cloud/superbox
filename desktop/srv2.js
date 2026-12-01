@@ -2902,7 +2902,14 @@ async function resolveTmdbIdForMeta(item, title, season, episode) {
     return { id: existing, mt: mt };
   }
   const candidates = [title, it.t, it.title, it.en, it.romaji]
-    .map(function (s) { return String(s || '').replace(/\s*\(\d{4}\)\s*$/, '').trim(); })
+    .map(function (s) {
+      return String(s || '')
+        .replace(/\s*(?:·|-)\s*S\d+E\d+.*$/i, '')
+        .replace(/\s+S\d+E\d+\b.*$/i, '')
+        .replace(/\s*(?:·|-)\s*(?:Episode|Ep|E)\s*\d+.*$/i, '')
+        .replace(/\s*\(\d{4}\)\s*$/, '')
+        .trim();
+    })
     .filter(function (s, idx, arr) { return s.length > 0 && arr.indexOf(s) === idx; });
   const wantTv = it.mt === 'tv' || Number(season) > 0 || Number(episode) > 0 || isAl || Number(it.episodes) > 1;
   for (let i = 0; i < candidates.length; i++) {
@@ -2978,6 +2985,7 @@ async function resolveDownloadableSource(params) {
 
   const finalize = async function (raw) {
     if (!raw || !raw.url || !/^https?:/i.test(raw.url)) return null;
+    if (/\.vfm(?:[?#]|$)|\/_protection\//i.test(String(raw.url))) return null;
     if (exUrls.has(String(raw.url).trim())) return null;
     if (raw.source && exProvs.has(String(raw.source).toLowerCase().trim())) return null;
     const hdrs = Object.assign({}, raw.headers || {});
@@ -2989,7 +2997,7 @@ async function resolveDownloadableSource(params) {
     let duration = Number(raw.duration) || 0;
     let total = Number(raw.size) || 0;
     let kind = String(raw.kind || (/\.m3u8(\?|#|$)/i.test(raw.url) ? 'hls' : (/\.mpd(\?|#|$)/i.test(raw.url) ? 'dash' : 'mp4')));
-    if (kind === 'dash') return null;
+    if (kind === 'dash' || kind === 'file') return null;
     if (!variants.length && dl() && typeof dl().probeStreamForPicker === 'function') {
       try {
         const pr = await dl().probeStreamForPicker({
@@ -3000,6 +3008,7 @@ async function resolveDownloadableSource(params) {
           quality: preferredQuality
         });
         if (pr && pr.ok) {
+          if (pr.kind === 'file' || pr.kind === 'dash') return null;
           kind = pr.kind || kind;
           if (Array.isArray(pr.variants) && pr.variants.length) variants = pr.variants;
           if (pr.duration > 0) duration = pr.duration;
@@ -3007,11 +3016,16 @@ async function resolveDownloadableSource(params) {
         }
       } catch (e) {}
     }
+    if (kind !== 'hls' && total > 0 && total < (256 * 1024)) return null;
     const picked = selectPreferredVariant(variants, preferredQuality);
+    if (picked && (picked.kind === 'file' || picked.format === 'FILE')) return null;
     const chosenUrl = (picked && picked.url) ? picked.url : raw.url;
     const chosenLabel = (picked && picked.label) ? picked.label : (preferredQuality || 'Auto');
     const chosenKind = (picked && picked.kind) ? picked.kind : kind;
     const hid = registerProxyHeaders(hdrs);
+    const qualities = variants.length
+      ? variants.map(function (v) { return v.label || (v.height ? v.height + 'p' : 'Auto'); }).filter(Boolean)
+      : [chosenLabel || 'Auto'];
     const out = {
       ok: true,
       url: chosenUrl,
@@ -3021,11 +3035,15 @@ async function resolveDownloadableSource(params) {
       headers: hdrs,
       hid: hid,
       quality: chosenLabel,
+      qualities: qualities,
       variants: variants,
       duration: duration,
       size: (picked && picked.size) || total || 0,
       source: raw.source || 'resolver',
       title: title,
+      seriesTitle: (season > 0 || episode > 0) ? (p.seriesTitle || item.seriesTitle || title) : '',
+      season: season > 0 ? season : undefined,
+      episode: episode > 0 ? episode : undefined,
       poster: poster
     };
     recordSessionStream({
@@ -3063,6 +3081,31 @@ async function resolveDownloadableSource(params) {
     if (done) return done;
   }
 
+  /* Step 2a-arc: Archive.org identifier resolution. */
+  const arcId = String(p.arc || item.arc || '').trim();
+  if (arcId) {
+    try {
+      const ar = await grab('https://archive.org/metadata/' + encodeURIComponent(arcId), 'https://archive.org/', undefined, undefined, 10000);
+      if (ar && ar.ok) {
+        const aj = await ar.json();
+        const files = (aj && Array.isArray(aj.files)) ? aj.files : [];
+        const mp4 = files.filter(function (f) {
+          return f && f.name && /\.(?:mp4|m4v)$/i.test(f.name) && !/thumb|sample/i.test(f.name);
+        }).sort(function (a, b) { return (Number(b.size) || 0) - (Number(a.size) || 0); })[0];
+        if (mp4) {
+          const done = await finalize({
+            url: 'https://archive.org/download/' + encodeURIComponent(arcId) + '/' + encodeURIComponent(mp4.name),
+            kind: 'mp4',
+            ref: 'https://archive.org/',
+            size: Number(mp4.size) || 0,
+            source: 'archive'
+          });
+          if (done) return done;
+        }
+      }
+    } catch (e) {}
+  }
+
   /* Step 2b: YouTube stream resolver. */
   const ytId = String(item.ytId || (item.src === 'yt' ? (item.u || item.id || '') : '') || '').trim();
   if (ytId && /^[A-Za-z0-9_-]{8,15}$/.test(ytId)) {
@@ -3089,10 +3132,45 @@ async function resolveDownloadableSource(params) {
     } catch (e) {}
   }
 
-  /* Step 2c: MovieBox native stream extractor. */
-  const sid = String(p.subjectId || item.subjectId || (item.mb && item.mb.subjectId) || '').trim();
-  const dp = String(p.detailPath || item.detailPath || (item.mb && item.mb.detailPath) || '').trim();
-  if (sid && dp) {
+  /* Step 2c: MovieBox native stream extractor (with cached title lookup fallback). */
+  let sid = String(p.subjectId || item.subjectId || (item.mb && item.mb.subjectId) || '').trim();
+  let dp = String(p.detailPath || item.detailPath || (item.mb && item.mb.detailPath) || '').trim();
+  if ((!sid || !dp) && title && !exProvs.has('moviebox')) {
+    try {
+      const cleanT = String(title)
+        .replace(/\s*(?:·|-)\s*S\d+E\d+.*$/i, '')
+        .replace(/\s*(?:·|-)\s*(?:Episode|Ep|E)\s*\d+.*$/i, '')
+        .replace(/\s*\(\d{4}\)\s*$/, '')
+        .trim();
+      const targetNorm = normStreamKeyPart(cleanT);
+      if (targetNorm.length >= 3) {
+        const mbPool = [];
+        try {
+          const homeTxt = await within(2500, mbHomeBody, '');
+          if (homeTxt) {
+            JSON.parse(homeTxt, function (_k, v) {
+              if (v && typeof v === 'object' && v.subjectId && v.detailPath && v.title) mbPool.push(v);
+              return v;
+            });
+          }
+        } catch (e) {}
+        const wantTv = item.mt === 'tv' || season > 0 || episode > 0;
+        const cleanMb = function (s2) {
+          return normStreamKeyPart(String(s2 || '').replace(/\[[^\]]+\]/g, ' ').replace(/\([^)]*\)/g, ' '));
+        };
+        const matchSub = mbPool.find(function (s) {
+          if (normStreamKeyPart(s.title) !== targetNorm && cleanMb(s.title) !== targetNorm) return false;
+          const st = Number(s.subjectType) || 0;
+          return wantTv ? st !== 1 : true;
+        });
+        if (matchSub) {
+          sid = String(matchSub.subjectId);
+          dp = String(matchSub.detailPath);
+        }
+      }
+    } catch (e) {}
+  }
+  if (sid && dp && !exProvs.has('moviebox')) {
     try {
       const ref = mbDetailUrl(dp);
       const se = season > 0 ? season : 0;
@@ -3207,6 +3285,18 @@ async function resolveDownloadableSource(params) {
   }
 
   return null;
+}
+
+async function resolvePlayableStreams(itemOrParams, season, episode) {
+  if (itemOrParams && (itemOrParams.item || itemOrParams.allowHiddenEmbed !== undefined || itemOrParams.pageUrl)) {
+    return resolveDownloadableSource(itemOrParams);
+  }
+  return resolveDownloadableSource({
+    item: itemOrParams || {},
+    season: season,
+    episode: episode,
+    allowHiddenEmbed: true
+  });
 }
 
 function isDirectBadUrl(u) {
@@ -4827,7 +4917,7 @@ module.exports = {
   EP_SESS, EP_STUB_RE, findEpisodeLinks, epornerSources, epIsStubResponse,
   epNormPath, epNumOf, epStem, normPageKey, hgEpisodes, hgResolve,
   findPartLinks, mergeLadders, partNumOfText, folderBase, partsCountOf,
-  resolveDownloadableSource, recordSessionStream, extractStreamForUrl,
+  resolveDownloadableSource, resolvePlayableStreams, recordSessionStream, extractStreamForUrl,
   LIVE_PORT: function () { return LIVE_PORT; },
   START_ERROR: function () { return START_ERROR; }
 };

@@ -6353,11 +6353,16 @@
   async function queueBatchItems(resolveList, chosenHeight, labelTitle) {
     if (!resolveList || !resolveList.length) return;
     toast('Queueing ' + resolveList.length + ' episode' + (resolveList.length === 1 ? '' : 's') + ' (' + chosenHeight + 'p)\u2026');
+    var okCount = 0;
     for (var i = 0; i < resolveList.length; i++) {
-      try { await resolveList[i](chosenHeight); } catch (e) {}
+      try {
+        var r = await resolveList[i](chosenHeight);
+        if (r !== false) okCount++;
+      } catch (e) {}
       if (i + 1 < resolveList.length) await new Promise(function (r) { setTimeout(r, 260); });
     }
-    toast(labelTitle + ' \u00B7 ' + resolveList.length + ' queued in Downloads');
+    if (okCount > 0) toast(labelTitle + ' \u00B7 ' + okCount + ' queued in Downloads');
+    else toast('No downloadable source found for ' + labelTitle);
     dlRefresh();
   }
   function mbBatchDownload(sub, seasons, activeSeason, title, poster) {

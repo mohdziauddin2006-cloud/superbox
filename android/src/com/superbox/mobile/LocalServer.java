@@ -2651,10 +2651,43 @@ public class LocalServer {
             } catch (Exception ignored) {}
         }
 
-        /* Step 2c: MovieBox API resolution */
+        /* Step 2c: MovieBox API resolution (with cached home lookup fallback) */
         String sid = p.optString("subjectId", item.optString("subjectId", "")).trim();
         String dp = p.optString("detailPath", item.optString("detailPath", "")).trim();
-        if (!sid.isEmpty()) {
+        boolean excludeMb = false;
+        try {
+            JSONArray exP = p.optJSONArray("excludeProviders");
+            if (exP != null) {
+                for (int i = 0; i < exP.length(); i++) {
+                    if ("moviebox".equalsIgnoreCase(exP.optString(i, "").trim())) { excludeMb = true; break; }
+                }
+            }
+        } catch (Exception ignored) {}
+        if (sid.isEmpty() && !title.isEmpty() && !excludeMb) {
+            try {
+                String cleanT = title.replaceAll("(?i)\\s*(?:\\u00B7|-)\\s*S\\d+E\\d+.*$", "")
+                        .replaceAll("(?i)\\s+S\\d+E\\d+\\b.*$", "")
+                        .replaceAll("\\(\\d{4}\\)", "").trim();
+                String targetNorm = normKeyPart(cleanT);
+                if (targetNorm.length() >= 3) {
+                    String homeKey = "api:/api/home?|" + SITE + "/";
+                    byte[] hb = null;
+                    CacheEntry hc = apiCacheGet(homeKey, API_CACHE_MS);
+                    if (hc != null) hb = hc.body;
+                    if (hb == null) hb = diskGet(homeKey, API_CACHE_MS);
+                    if (hb == null) hb = httpGetJsonBytes(API_BASE + "/home", SITE + "/", 4000);
+                    if (hb != null && hb.length > 0) {
+                        JSONObject[] found = new JSONObject[1];
+                        mbScanForTitle(new JSONObject(new String(hb, "UTF-8")), targetNorm, se > 0 || ep > 0 || "tv".equalsIgnoreCase(item.optString("mt", "")), found);
+                        if (found[0] != null) {
+                            sid = found[0].optString("subjectId", "");
+                            dp = found[0].optString("detailPath", "");
+                        }
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
+        if (!sid.isEmpty() && !excludeMb) {
             try {
                 if (dp.isEmpty()) dp = resolveDetailPath(sid, title);
                 String ref = detailUrl(dp);
@@ -2781,24 +2814,95 @@ public class LocalServer {
                     if (!ex.isEmpty()) excluded.add(ex);
                 }
             }
+            final EmbedExtractor finExt = ext;
+            final JSONObject finP = p;
+            final JSONObject finItem = item;
+            List<String> filteredTemplates = new ArrayList<>();
             for (String emb : templates) {
                 String h = hostOf(emb).toLowerCase(Locale.US);
-                if (excluded.contains(h)) continue;
-                JSONObject wv = ext.extract(emb, emb, 12000);
-                if (wv != null && !wv.optString("url", "").isEmpty()) {
-                    try {
-                        wv.put("source", "offscreen:" + h);
-                        wv.put("providerName", h);
-                    } catch (Exception ignored) {}
-                    JSONObject done = finalizeResolvedStream(p, item, se, ep, title, poster, pageUrl, prefQ, wv);
-                    if (done != null) {
-                        try { done.put("providerName", h); } catch (Exception ignored) {}
-                        return done;
+                if (!excluded.contains(h)) filteredTemplates.add(emb);
+            }
+            ExecutorService batchExec = Executors.newFixedThreadPool(3);
+            try {
+                for (int bi = 0; bi < filteredTemplates.size(); bi += 3) {
+                    final List<String> batch = filteredTemplates.subList(bi, Math.min(filteredTemplates.size(), bi + 3));
+                    final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(batch.size());
+                    final java.util.concurrent.atomic.AtomicReference<JSONObject> winner = new java.util.concurrent.atomic.AtomicReference<>(null);
+                    List<Future<?>> futs = new ArrayList<>();
+                    for (final String emb : batch) {
+                        futs.add(batchExec.submit(new Runnable() {
+                            @Override public void run() {
+                                try {
+                                    if (winner.get() != null) return;
+                                    String h = hostOf(emb).toLowerCase(Locale.US);
+                                    JSONObject wv = finExt.extract(emb, emb, 8000);
+                                    if (winner.get() != null) return;
+                                    if (wv != null && !wv.optString("url", "").isEmpty()) {
+                                        wv.put("source", "offscreen:" + h);
+                                        wv.put("providerName", h);
+                                        JSONObject done = finalizeResolvedStream(finP, finItem, se, ep, title, poster, pageUrl, prefQ, wv);
+                                        if (done != null) {
+                                            done.put("providerName", h);
+                                            if (winner.compareAndSet(null, done)) {
+                                                while (latch.getCount() > 0) latch.countDown();
+                                            }
+                                        }
+                                    }
+                                } catch (Exception ignored) {
+                                } finally {
+                                    latch.countDown();
+                                }
+                            }
+                        }));
                     }
+                    latch.await(9000, TimeUnit.MILLISECONDS);
+                    for (Future<?> f : futs) f.cancel(true);
+                    JSONObject won = winner.get();
+                    if (won != null) return won;
                 }
+            } catch (Exception ignored) {
+            } finally {
+                batchExec.shutdownNow();
             }
         }
         return null;
+    }
+
+    private void mbScanForTitle(Object node, String targetNorm, boolean wantTv, JSONObject[] out) {
+        if (node == null || out[0] != null) return;
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            String sid = o.optString("subjectId", "");
+            String dp = o.optString("detailPath", "");
+            String t = o.optString("title", "");
+            String tClean = t.replaceAll("\\[[^\\]]+\\]", " ").replaceAll("\\([^)]*\\)", " ");
+            if (!sid.isEmpty() && !dp.isEmpty() && (normKeyPart(t).equals(targetNorm) || normKeyPart(tClean).equals(targetNorm))) {
+                int st = o.optInt("subjectType", 0);
+                if (!wantTv || st != 1) { out[0] = o; return; }
+            }
+            Iterator<String> ks = o.keys();
+            while (ks.hasNext()) {
+                mbScanForTitle(o.opt(ks.next()), targetNorm, wantTv, out);
+                if (out[0] != null) return;
+            }
+        } else if (node instanceof JSONArray) {
+            JSONArray arr = (JSONArray) node;
+            for (int i = 0; i < arr.length(); i++) {
+                mbScanForTitle(arr.opt(i), targetNorm, wantTv, out);
+                if (out[0] != null) return;
+            }
+        }
+    }
+
+    public JSONObject resolvePlayableStreams(JSONObject item, int season, int episode) {
+        JSONObject p = new JSONObject();
+        try {
+            if (item != null) p.put("item", item);
+            p.put("season", season);
+            p.put("episode", episode);
+            p.put("allowHiddenEmbed", true);
+        } catch (Exception ignored) {}
+        return resolveDownloadableSource(p);
     }
 
     private JSONObject finalizeResolvedStream(JSONObject p, JSONObject item, int se, int ep,
@@ -2807,7 +2911,8 @@ public class LocalServer {
         if (raw == null) return null;
         String url = raw.optString("url", "").trim();
         if (!url.startsWith("http://") && !url.startsWith("https://")) return null;
-        if (url.toLowerCase(Locale.US).contains(".mpd")) return null;
+        String lowUrl = url.toLowerCase(Locale.US);
+        if (lowUrl.contains(".mpd") || lowUrl.endsWith(".vfm") || lowUrl.contains(".vfm?") || lowUrl.contains("/_protection/")) return null;
         try {
             JSONArray exU = p != null ? p.optJSONArray("excludeUrls") : null;
             if (exU != null) {
@@ -2837,7 +2942,7 @@ public class LocalServer {
                 } catch (Exception ignored) {}
             }
             String kind = raw.optString("kind", url.toLowerCase(Locale.US).contains(".m3u8") ? "hls" : "mp4");
-            if ("dash".equals(kind)) return null;
+            if ("dash".equals(kind) || "file".equals(kind)) return null;
             JSONArray variants = raw.optJSONArray("variants");
             long size = raw.optLong("size", 0);
             int duration = raw.optInt("duration", 0);
@@ -2851,18 +2956,31 @@ public class LocalServer {
                 JSONObject pr = downloads.probeForPicker(probeIn);
                 if (pr != null && pr.optBoolean("ok", false)) {
                     kind = pr.optString("kind", kind);
-                    if ("dash".equals(kind)) return null;
+                    if ("dash".equals(kind) || "file".equals(kind)) return null;
                     if (pr.has("variants")) variants = pr.optJSONArray("variants");
                     duration = pr.optInt("duration", 0);
                     if (pr.optLong("total", 0) > 0 && size == 0) size = pr.optLong("total", 0);
                 }
             }
+            if (!"hls".equals(kind) && size > 0 && size < 262144L) return null;
             JSONObject picked = selectPreferredVariant(variants, prefQ);
+            if (picked != null && ("file".equals(picked.optString("kind")) || "FILE".equalsIgnoreCase(picked.optString("format")))) return null;
             String chosenUrl = (picked != null && !picked.optString("url", "").isEmpty()) ? picked.optString("url") : url;
             String chosenQ = (picked != null && !picked.optString("label", "").isEmpty()) ? picked.optString("label") : (prefQ.isEmpty() ? "Auto" : prefQ);
             String chosenKind = (picked != null && !picked.optString("kind", "").isEmpty()) ? picked.optString("kind") : kind;
 
             String hid = registerProxyHeaders(hdrs);
+            JSONArray qLabels = new JSONArray();
+            if (variants != null && variants.length() > 0) {
+                for (int i = 0; i < variants.length(); i++) {
+                    JSONObject vo = variants.optJSONObject(i);
+                    if (vo == null) continue;
+                    String lbl = vo.optString("label", "");
+                    if (lbl.isEmpty() && vo.optInt("height", 0) > 0) lbl = vo.optInt("height") + "p";
+                    if (!lbl.isEmpty()) qLabels.put(lbl);
+                }
+            }
+            if (qLabels.length() == 0) qLabels.put(chosenQ);
             JSONObject out = new JSONObject();
             out.put("ok", true);
             out.put("url", chosenUrl);
@@ -2872,11 +2990,17 @@ public class LocalServer {
             out.put("headers", hdrs);
             if (!hid.isEmpty()) out.put("hid", hid);
             out.put("quality", chosenQ);
+            out.put("qualities", qLabels);
             out.put("variants", variants == null ? new JSONArray() : variants);
             out.put("duration", duration);
             out.put("size", (picked != null && picked.optLong("size", 0) > 0) ? picked.optLong("size", 0) : size);
             out.put("source", raw.optString("source", "resolver"));
             out.put("title", title);
+            if (se > 0 || ep > 0) {
+                out.put("seriesTitle", p.optString("seriesTitle", item.optString("seriesTitle", title)));
+                if (se > 0) out.put("season", se);
+                if (ep > 0) out.put("episode", ep);
+            }
             out.put("poster", poster);
 
             JSONObject cacheObj = new JSONObject(out.toString());
