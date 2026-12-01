@@ -17,11 +17,14 @@ const MAX_RETRIES = 2;
 const BACKOFF_MS = [250, 600];
 const MEM_LIMIT = 400;
 const DISK_LIMIT = 1200;
+const SEASON_CACHE_TTL_MS = 15 * 60 * 1000;
 
 const CACHE_DIR = path.resolve(os.tmpdir(), 'superbox-tmdb-cache');
 const DNS_STATE = { at: 0, ips: [] };
 const memCache = new Map();
 const inflight = new Map();
+const seasonMapCache = new Map();
+const seasonInflight = new Map();
 
 function ensureCacheDir() {
   try {
@@ -260,7 +263,7 @@ function fallbackPayloadFor(rawUrl, providerMeta) {
    4. Clean provider metadata fallback if no cache exists (never blocks UI) */
 async function tmdbJson(rawUrl, opts) {
   const o = typeof opts === 'number' ? { timeoutMs: opts } : (opts || {});
-  const timeoutMs = Math.max(1500, Math.min(10000, Number(o.timeoutMs) || DEFAULT_TIMEOUT_MS));
+  const timeoutMs = Math.max(1500, Math.min(16000, Number(o.timeoutMs) || DEFAULT_TIMEOUT_MS));
   const retries = o.retries != null ? Math.max(0, Math.min(3, Number(o.retries))) : MAX_RETRIES;
   const key = canonicalKey(rawUrl);
 
@@ -339,9 +342,102 @@ async function tmdbJson(rawUrl, opts) {
   }
 }
 
+async function fetchSeasonEpisodes(tvId, seasonNum, apiKey, opts) {
+  const id = String(tvId || '').trim();
+  const se = (seasonNum !== '' && seasonNum != null && isFinite(Number(seasonNum))) ? Number(seasonNum) : 1;
+  if (!/^\d+$/.test(id)) return { ok: false, id: id, seasons: [] };
+  const o = opts || {};
+  const cKey = id + ':s' + se;
+  const hit = seasonMapCache.get(cKey);
+  if (hit && (Date.now() - hit.at) < SEASON_CACHE_TTL_MS) return hit.v;
+  if (seasonInflight.has(cKey)) return seasonInflight.get(cKey);
+
+  const baseUrl = 'https://api.themoviedb.org/3/tv/' + encodeURIComponent(id);
+  const work = (async function () {
+    const showP = o.showMeta
+      ? Promise.resolve(o.showMeta)
+      : tmdbJson(baseUrl + '?api_key=' + encodeURIComponent(apiKey), {
+          timeoutMs: o.metaTimeoutMs || 4500,
+          allowFallback: false
+        }).then(function (r) { return r && r.ok ? JSON.parse(r.body.toString('utf8')) : null; }).catch(function () { return null; });
+    const seasonP = tmdbJson(baseUrl + '/season/' + se + '?api_key=' + encodeURIComponent(apiKey), {
+      timeoutMs: Math.max(7500, o.timeoutMs || 8500),
+      allowFallback: true
+    }).then(function (r) { return r && r.ok ? JSON.parse(r.body.toString('utf8')) : null; }).catch(function () { return null; });
+
+    const both = await Promise.all([showP, seasonP]);
+    const show = both[0];
+    const sd = both[1];
+    const metaSeason = (show && Array.isArray(show.seasons))
+      ? show.seasons.filter(function (s2) { return s2 && Number(s2.season_number) === se; })[0]
+      : null;
+
+    let eps = (sd && Array.isArray(sd.episodes) ? sd.episodes : [])
+      .filter(function (e2) { return e2 && Number(e2.episode_number) > 0; })
+      .sort(function (a, b) { return Number(a.episode_number) - Number(b.episode_number); })
+      .slice(0, 2000)
+      .map(function (e2) {
+        return {
+          n: Number(e2.episode_number),
+          name: String(e2.name || ('Episode ' + e2.episode_number)),
+          air: String(e2.air_date || ''),
+          runtime: Number(e2.runtime) || 0
+        };
+      });
+
+    const knownCount = Math.min(2000, Math.max(0, Number(o.fallbackEpCount) || Number(metaSeason && metaSeason.episode_count) || 0));
+    if (!eps.length && knownCount > 0) {
+      eps = [];
+      for (let epNum = 1; epNum <= knownCount; epNum++) {
+        eps.push({ n: epNum, name: 'Episode ' + epNum, air: '', runtime: 0 });
+      }
+    }
+
+    const seasonObj = {
+      n: se,
+      name: String((sd && sd.name) || (metaSeason && metaSeason.name) || (se === 0 ? 'Specials' : ('Season ' + se))),
+      count: eps.length,
+      eps: eps
+    };
+    const allSeasonsMeta = (show && Array.isArray(show.seasons) ? show.seasons : [])
+      .filter(function (s2) { return s2 && Number(s2.season_number) >= 0 && Number(s2.episode_count) > 0; })
+      .sort(function (a, b) { return Number(a.season_number) - Number(b.season_number); })
+      .slice(0, 60);
+
+    const seasonsOut = allSeasonsMeta.length
+      ? allSeasonsMeta.map(function (s2) {
+          const snN = Number(s2.season_number);
+          if (snN === se) return seasonObj;
+          const cnt = Math.min(2000, Math.max(0, Number(s2.episode_count) || 0));
+          const stubs = [];
+          for (let i = 1; i <= cnt; i++) stubs.push({ n: i, name: 'Episode ' + i, air: '', runtime: 0 });
+          return { n: snN, name: String(s2.name || ('Season ' + snN)), count: stubs.length, eps: stubs };
+        })
+      : (eps.length ? [seasonObj] : []);
+
+    const out = {
+      ok: eps.length > 0 || seasonsOut.some(function (s) { return s.eps && s.eps.length; }),
+      id: id,
+      name: String((show && show.name) || ''),
+      totalEpisodes: Number((show && show.number_of_episodes) || eps.length) || eps.length,
+      seasons: seasonsOut
+    };
+    if (out.ok && eps.length) {
+      if (seasonMapCache.size > 120) seasonMapCache.delete(seasonMapCache.keys().next().value);
+      seasonMapCache.set(cKey, { at: Date.now(), v: out });
+    }
+    return out;
+  })().finally(function () {
+    seasonInflight.delete(cKey);
+  });
+
+  seasonInflight.set(cKey, work);
+  return work;
+}
+
 /* Paginate ALL seasons & episodes for a TMDB TV/Anime show (no 6-10 or 200 cap).
    Supports shows with 65+, 200+, or 1,000+ episodes across all seasons with
-   bounded concurrency and disk caching per season. */
+   active-season priority, bounded concurrency and disk caching per season. */
 async function fetchAllEpisodes(tvId, apiKey, opts) {
   const id = String(tvId || '').trim();
   if (!/^\d+$/.test(id)) return { ok: false, id: id, seasons: [] };
@@ -351,7 +447,7 @@ async function fetchAllEpisodes(tvId, apiKey, opts) {
   let show = null;
   try {
     const r = await tmdbJson(baseUrl + '?api_key=' + encodeURIComponent(apiKey), {
-      timeoutMs: o.timeoutMs || 4000,
+      timeoutMs: o.timeoutMs || 4800,
       allowFallback: false
     });
     if (r && r.ok) show = JSON.parse(r.body.toString('utf8'));
@@ -365,6 +461,15 @@ async function fetchAllEpisodes(tvId, apiKey, opts) {
     .sort(function (a, b) { return Number(a.season_number) - Number(b.season_number); })
     .slice(0, 60);
 
+  if (o.prioritySeason != null && isFinite(Number(o.prioritySeason))) {
+    const pNum = Number(o.prioritySeason);
+    const pIdx = seasons.findIndex(function (s) { return Number(s.season_number) === pNum; });
+    if (pIdx > 0) {
+      const picked = seasons.splice(pIdx, 1)[0];
+      seasons.unshift(picked);
+    }
+  }
+
   const results = new Array(seasons.length);
   let cursor = 0;
   const concurrency = Math.min(4, Math.max(1, seasons.length));
@@ -374,10 +479,10 @@ async function fetchAllEpisodes(tvId, apiKey, opts) {
       const idx = cursor++;
       const s = seasons[idx];
       const n = Number(s.season_number);
-      const label = String(s.name || ('Season ' + n));
+      const label = String(s.name || (n === 0 ? 'Specials' : ('Season ' + n)));
       try {
         const rr = await tmdbJson(baseUrl + '/season/' + n + '?api_key=' + encodeURIComponent(apiKey), {
-          timeoutMs: o.timeoutMs || 4500,
+          timeoutMs: Math.max(6500, o.timeoutMs || 7000),
           allowFallback: true
         });
         const sd = rr && rr.ok ? JSON.parse(rr.body.toString('utf8')) : null;
@@ -403,7 +508,12 @@ async function fetchAllEpisodes(tvId, apiKey, opts) {
         }
         results[idx] = { n: n, name: label, count: eps.length, eps: eps };
       } catch (e) {
-        results[idx] = { n: n, name: label, count: 0, eps: [] };
+        const capFb = Math.min(2000, Math.max(0, Number(s.episode_count) || 0));
+        const fbEps = [];
+        for (let epNum2 = 1; epNum2 <= capFb; epNum2++) {
+          fbEps.push({ n: epNum2, name: 'Episode ' + epNum2, air: '', runtime: 0 });
+        }
+        results[idx] = { n: n, name: label, count: fbEps.length, eps: fbEps };
       }
     }
   }
@@ -412,6 +522,7 @@ async function fetchAllEpisodes(tvId, apiKey, opts) {
   for (let w = 0; w < concurrency; w++) pool.push(worker());
   await Promise.all(pool);
 
+  results.sort(function (a, b) { return Number(a.n) - Number(b.n); });
   const totalEpisodes = results.reduce(function (acc, s) { return acc + ((s && s.eps) ? s.eps.length : 0); }, 0);
   return {
     ok: totalEpisodes > 0,
@@ -424,6 +535,7 @@ async function fetchAllEpisodes(tvId, apiKey, opts) {
 
 module.exports = {
   tmdbJson: tmdbJson,
+  fetchSeasonEpisodes: fetchSeasonEpisodes,
   fetchAllEpisodes: fetchAllEpisodes,
   fallbackPayloadFor: fallbackPayloadFor,
   canonicalKey: canonicalKey

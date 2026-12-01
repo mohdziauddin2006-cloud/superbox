@@ -743,9 +743,21 @@ public class LocalServer {
             }
             detailBody = enrichDetailPayload(detailBody);
             if ("/api/episodes".equals(path)) {
-                byte[] epBody = buildEpisodesPayload(detailBody, sid, dp);
+                int reqSe = -1;
+                if (!seParam.isEmpty()) {
+                    try { reqSe = Integer.parseInt(seParam); } catch (Exception ignored) {}
+                }
+                String epCacheKey = "api:/api/episodes?" + buildPairQuery("subjectId", sid, "detailPath", dp, "se", reqSe >= 0 ? String.valueOf(reqSe) : "all");
+                CacheEntry epHit = apiCacheGet(epCacheKey, API_CACHE_MS);
+                if (epHit != null && epHit.body != null && epHit.body.length > 0) {
+                    send(out, 200, "application/json; charset=utf-8", epHit.body,
+                            "Cache-Control: private, max-age=120\r\nX-SuperBox-Cache: HIT\r\n");
+                    return;
+                }
+                byte[] epBody = buildEpisodesPayload(detailBody, sid, dp, reqSe);
+                if (epBody != null && epBody.length > 0) apiCachePut(epCacheKey, epBody);
                 send(out, 200, "application/json; charset=utf-8", epBody,
-                        "Cache-Control: private, max-age=60\r\nX-SuperBox-Cache: MISS\r\n");
+                        "Cache-Control: private, max-age=120\r\nX-SuperBox-Cache: MISS\r\n");
                 return;
             }
             send(out, 200, "application/json; charset=utf-8", detailBody,
@@ -925,7 +937,7 @@ public class LocalServer {
         }
     }
 
-    private static byte[] buildEpisodesPayload(byte[] detailRaw, String sid, String dp) {
+    private static byte[] buildEpisodesPayload(byte[] detailRaw, String sid, String dp, int reqSe) {
         try {
             JSONObject root = new JSONObject(new String(detailRaw, "UTF-8"));
             JSONObject data = root.optJSONObject("data");
@@ -935,6 +947,7 @@ public class LocalServer {
             if (rawSeasons == null) rawSeasons = new JSONArray();
             JSONArray normSeasons = new JSONArray();
             int totalEps = 0;
+            JSONObject firstMatch = null;
             for (int i = 0; i < rawSeasons.length(); i++) {
                 JSONObject sn = rawSeasons.optJSONObject(i);
                 if (sn == null) continue;
@@ -947,13 +960,31 @@ public class LocalServer {
                 ns.put("se", se);
                 ns.put("maxEp", maxEp);
                 ns.put("episodes", eps);
-                normSeasons.put(ns);
+                if (reqSe >= 0 && se == reqSe) firstMatch = ns;
+                else normSeasons.put(ns);
                 totalEps += maxEp;
+            }
+            if (firstMatch != null) {
+                JSONArray reordered = new JSONArray();
+                reordered.put(firstMatch);
+                for (int i = 0; i < normSeasons.length(); i++) reordered.put(normSeasons.get(i));
+                normSeasons = reordered;
             }
             int st = sub == null ? 0 : sub.optInt("subjectType", 0);
             boolean isSeries = st != 1 && (st == 2 || st == 3 || st == 7
                     || normSeasons.length() > 1
                     || (normSeasons.length() == 1 && normSeasons.optJSONObject(0).optInt("maxEp", 0) > 1));
+            if (isSeries && normSeasons.length() == 0) {
+                JSONObject fb = new JSONObject();
+                int fallbackSe = reqSe >= 0 ? reqSe : 1;
+                JSONArray fbEps = new JSONArray();
+                fbEps.put(1);
+                fb.put("se", fallbackSe);
+                fb.put("maxEp", 1);
+                fb.put("episodes", fbEps);
+                normSeasons.put(fb);
+                totalEps = Math.max(totalEps, 1);
+            }
             JSONObject out = new JSONObject();
             out.put("code", 0);
             out.put("ok", true);
@@ -1561,6 +1592,9 @@ public class LocalServer {
                     "Cache-Control: private, max-age=3600\r\nX-SuperBox-Cache: HIT\r\n");
             return;
         }
+        boolean isSeasonReq = rest.contains("/season/");
+        int directReadMs = isSeasonReq ? 12000 : 8000;
+        int proxyReadMs = isSeasonReq ? 9000 : 6000;
         List<Proxy> chain = buildRouteChain(u.toString());
         for (int ri = 0; ri < chain.size() + 1; ri++) {
             boolean useDoh = (ri == chain.size());
@@ -1568,9 +1602,9 @@ public class LocalServer {
             HttpURLConnection c = null;
             try {
                 c = useDoh
-                        ? openWithDoh(u.toString(), "https://www.themoviedb.org/", null, 6000, 8000)
+                        ? openWithDoh(u.toString(), "https://www.themoviedb.org/", null, 6000, directReadMs)
                         : openWithRedirects(u.toString(), "https://www.themoviedb.org/", null, px,
-                                px == Proxy.NO_PROXY ? 5500 : 4500, px == Proxy.NO_PROXY ? 8000 : 6000);
+                                px == Proxy.NO_PROXY ? 5000 : 3500, px == Proxy.NO_PROXY ? directReadMs : proxyReadMs);
                 if (c == null) continue;
                 int code = c.getResponseCode();
                 InputStream is = code >= 400 ? c.getErrorStream() : c.getInputStream();

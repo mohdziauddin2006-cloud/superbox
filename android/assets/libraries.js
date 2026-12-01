@@ -1355,49 +1355,110 @@
     }
   }
 
-  /* Full season/episode map for a TMDB show (series player selector). One
-     request carries every season with every episode; the backend caches it. */
-  async function eps(tmdbId, ms) {
+  var EP_MEM_CACHE = new Map();
+  var EP_INFLIGHT = new Map();
+  function epCacheKey(provider, id, se) {
+    return String(provider || 'tmdb') + ':' + String(id || '') + ':s' + (se != null ? String(se) : 'all');
+  }
+  function epCacheGet(k) {
+    var hit = EP_MEM_CACHE.get(k);
+    if (hit && (Date.now() - hit.at) < 15 * 60 * 1000) return hit.v;
+    return null;
+  }
+  function epCacheSet(k, v) {
+    if (!v) return;
+    if (EP_MEM_CACHE.size > 120) EP_MEM_CACHE.delete(EP_MEM_CACHE.keys().next().value);
+    EP_MEM_CACHE.set(k, { at: Date.now(), v: v });
+  }
+
+  /* Active-season-first & per-(provider, id, season) cached TMDB episode loader. */
+  async function eps(tmdbId, msOrOpts) {
     if (!tmdbId) return null;
-    try {
-      var show = await tmdbFetch('tv/' + enc(tmdbId), { timeoutMs: Math.min(ms || 5000, 6000) });
-      if (!show || !Array.isArray(show.seasons)) return null;
-      var seasons = show.seasons.filter(function (s) {
-        return s && Number(s.season_number) >= 0 && Number(s.episode_count) > 0;
-      }).sort(function (a, b) { return Number(a.season_number) - Number(b.season_number); }).slice(0, 60);
-      var results = new Array(seasons.length);
-      var cursor = 0;
-      async function worker() {
-        while (cursor < seasons.length) {
-          var idx = cursor++;
-          var s = seasons[idx], n = Number(s.season_number);
-          try {
-            var sd = await tmdbFetch('tv/' + enc(tmdbId) + '/season/' + n, { timeoutMs: 5000 });
-            var epArr = ((sd && sd.episodes) || []).filter(function (e2) { return Number(e2.episode_number) > 0; })
-              .sort(function (a, b) { return Number(a.episode_number) - Number(b.episode_number); })
-              .slice(0, 2000)
-              .map(function (e2) { return { n: Number(e2.episode_number), name: String(e2.name || ('Episode ' + e2.episode_number)), air: String(e2.air_date || '') }; });
-            if (!epArr.length && Number(s.episode_count) > 0) {
-              var cap = Math.min(2000, Number(s.episode_count));
-              for (var epNum = 1; epNum <= cap; epNum++) epArr.push({ n: epNum, name: 'Episode ' + epNum, air: '' });
-            }
-            results[idx] = { n: n, name: String(s.name || ('Season ' + n)), eps: epArr };
-          } catch (e) {
-            var fbArr = [];
-            if (Number(s.episode_count) > 0) {
-              var cap2 = Math.min(2000, Number(s.episode_count));
-              for (var epNum2 = 1; epNum2 <= cap2; epNum2++) fbArr.push({ n: epNum2, name: 'Episode ' + epNum2, air: '' });
-            }
-            results[idx] = { n: n, name: String(s.name || ('Season ' + n)), eps: fbArr };
+    var opts = typeof msOrOpts === 'number' ? { timeoutMs: msOrOpts } : (msOrOpts || {});
+    var reqSe = opts.season != null && isFinite(Number(opts.season)) ? Number(opts.season) : null;
+    var cKey = epCacheKey('tmdb', tmdbId, reqSe);
+    var hit = epCacheGet(cKey);
+    if (hit) return hit;
+    if (EP_INFLIGHT.has(cKey)) return EP_INFLIGHT.get(cKey);
+    var work = (async function () {
+      try {
+        var show = await tmdbFetch('tv/' + enc(tmdbId), { timeoutMs: Math.min(opts.timeoutMs || 5500, 7000) });
+        if (!show || !Array.isArray(show.seasons)) return null;
+        var seasons = show.seasons.filter(function (s) {
+          return s && Number(s.season_number) >= 0 && Number(s.episode_count) > 0;
+        }).sort(function (a, b) { return Number(a.season_number) - Number(b.season_number); }).slice(0, 60);
+
+        if (reqSe != null) {
+          var targetSn = seasons.filter(function (s) { return Number(s.season_number) === reqSe; })[0];
+          var sdSingle = await tmdbFetch('tv/' + enc(tmdbId) + '/season/' + reqSe, { timeoutMs: Math.max(8500, opts.timeoutMs || 10000) }).catch(function () { return null; });
+          var epSingle = ((sdSingle && sdSingle.episodes) || []).filter(function (e2) { return Number(e2.episode_number) > 0; })
+            .sort(function (a, b) { return Number(a.episode_number) - Number(b.episode_number); })
+            .slice(0, 2000)
+            .map(function (e2) { return { n: Number(e2.episode_number), name: String(e2.name || ('Episode ' + e2.episode_number)), air: String(e2.air_date || '') }; });
+          if (!epSingle.length && targetSn && Number(targetSn.episode_count) > 0) {
+            var capS = Math.min(2000, Number(targetSn.episode_count));
+            for (var iS = 1; iS <= capS; iS++) epSingle.push({ n: iS, name: 'Episode ' + iS, air: '' });
+          }
+          if (epSingle.length) {
+            var outSeasons = seasons.map(function (s2) {
+              var snN = Number(s2.season_number);
+              if (snN === reqSe) return { n: snN, name: String(s2.name || ('Season ' + snN)), eps: epSingle };
+              var stubArr = [];
+              var capO = Math.min(2000, Number(s2.episode_count) || 0);
+              for (var kO = 1; kO <= capO; kO++) stubArr.push({ n: kO, name: 'Episode ' + kO, air: '' });
+              return { n: snN, name: String(s2.name || ('Season ' + snN)), eps: stubArr };
+            });
+            var singleRes = { ok: true, id: String(tmdbId), name: String(show.name || ''), seasons: outSeasons };
+            epCacheSet(cKey, singleRes);
+            return singleRes;
           }
         }
+
+        var results = new Array(seasons.length);
+        var cursor = 0;
+        async function worker() {
+          while (cursor < seasons.length) {
+            var idx = cursor++;
+            var s = seasons[idx], n = Number(s.season_number);
+            try {
+              var sd = await tmdbFetch('tv/' + enc(tmdbId) + '/season/' + n, { timeoutMs: 9000 });
+              var epArr = ((sd && sd.episodes) || []).filter(function (e2) { return Number(e2.episode_number) > 0; })
+                .sort(function (a, b) { return Number(a.episode_number) - Number(b.episode_number); })
+                .slice(0, 2000)
+                .map(function (e2) { return { n: Number(e2.episode_number), name: String(e2.name || ('Episode ' + e2.episode_number)), air: String(e2.air_date || '') }; });
+              if (!epArr.length && Number(s.episode_count) > 0) {
+                var cap = Math.min(2000, Number(s.episode_count));
+                for (var epNum = 1; epNum <= cap; epNum++) epArr.push({ n: epNum, name: 'Episode ' + epNum, air: '' });
+              }
+              results[idx] = { n: n, name: String(s.name || ('Season ' + n)), eps: epArr };
+            } catch (e) {
+              var fbArr = [];
+              if (Number(s.episode_count) > 0) {
+                var cap2 = Math.min(2000, Number(s.episode_count));
+                for (var epNum2 = 1; epNum2 <= cap2; epNum2++) fbArr.push({ n: epNum2, name: 'Episode ' + epNum2, air: '' });
+              }
+              results[idx] = { n: n, name: String(s.name || ('Season ' + n)), eps: fbArr };
+            }
+          }
+        }
+        var workers = [];
+        for (var w = 0; w < Math.min(4, seasons.length); w++) workers.push(worker());
+        await Promise.all(workers);
+        if (!results.some(function (s) { return s.eps.length; })) return null;
+        var outAll = { ok: true, id: String(tmdbId), name: String(show.name || ''), seasons: results };
+        epCacheSet(cKey, outAll);
+        results.forEach(function (sn) {
+          if (sn && sn.eps && sn.eps.length) {
+            epCacheSet(epCacheKey('tmdb', tmdbId, sn.n), { ok: true, id: String(tmdbId), name: outAll.name, seasons: [sn] });
+          }
+        });
+        return outAll;
+      } catch (e) { return null; } finally {
+        EP_INFLIGHT.delete(cKey);
       }
-      var workers = [];
-      for (var w = 0; w < Math.min(4, seasons.length); w++) workers.push(worker());
-      await Promise.all(workers);
-      if (!results.some(function (s) { return s.eps.length; })) return null;
-      return { ok: true, id: String(tmdbId), name: String(show.name || ''), seasons: results };
-    } catch (e) { return null; }
+    })();
+    EP_INFLIGHT.set(cKey, work);
+    return work;
   }
 
   /* ---------------- thumbnails ---------------- */
@@ -1530,7 +1591,7 @@
       var hit = tmdbLsGet(key, false);
       if (hit) return hit;
     }
-    var timeoutMs = Math.max(1500, Math.min(8000, Number(opts.timeoutMs) || 4500));
+    var timeoutMs = Math.max(1500, Math.min(14000, Number(opts.timeoutMs) || (/\/season\//i.test(clean) ? 9500 : 4500)));
     var retries = opts.retries != null ? opts.retries : 1;
     var B = await base();
     var backoffs = [250, 600];

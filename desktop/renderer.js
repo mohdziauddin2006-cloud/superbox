@@ -53,7 +53,7 @@
     store.key = localStorage.getItem('wab.key') || '';
     store.lang = localStorage.getItem('wab.lang') || 'en-US';
   } catch (e) { store = { key: '', lang: 'en-US' }; }
-  var state = { section: 'home', sub: 'jav', searchMode: 'safe', current: null, hls: null, next: null, subs: null, audioPicked: false, naturalEnd: false, failed: new Map(), cfDead: new Set(), embedStuck: null, cfChk: null, liveFilter: '', series: null, epChunkSize: 50, epChunkIdx: 0 };
+  var state = { section: 'home', sub: 'jav', searchMode: 'safe', current: null, hls: null, next: null, subs: null, audioPicked: false, naturalEnd: false, failed: new Map(), cfDead: new Set(), embedStuck: null, cfChk: null, liveFilter: '', series: null, epChunkSize: 100, epChunkIdx: 0, epCache: {} };
 
   /* Grace period for a source that is still fetching its first frame. A
      live connection that delivers bytes keeps its full window; the
@@ -417,10 +417,10 @@
     m.addEventListener('click', function (e) { if (e.target === m) cancelAge(); });
   }
 
-  /* ---------------- chunked episode range helper (1-50, 51-100, 101+) ---------------- */
+  /* ---------------- chunked episode range helper (1-100, 101-200, ...) ---------------- */
   function chunkEpisodeRanges(total, size) {
     var n = Math.max(0, Number(total) || 0);
-    var sz = Math.max(1, Number(size) || 50);
+    var sz = Math.max(1, Number(size) || 100);
     var out = [];
     for (var start = 1; start <= n; start += sz) {
       var end = Math.min(n, start + sz - 1);
@@ -471,9 +471,9 @@
       } catch (e) { clearTimeout(tm); }
       return { results: [], episodes: [], seasons: [], fallback: true };
     }
-    if (SC && SC.tmdbFetch) return SC.tmdbFetch(rel, { timeoutMs: 4500, retries: 1 });
+    if (SC && SC.tmdbFetch) return SC.tmdbFetch(rel, { timeoutMs: /\/season\//i.test(rel) ? 9000 : 4500, retries: 1 });
     var B = await SC.base();
-    return fetchJSON(B + '/tmdb/3/' + rel, 6000);
+    return fetchJSON(B + '/tmdb/3/' + rel, /\/season\//i.test(rel) ? 9500 : 6000);
   }
 
   function normTmdb(m) {
@@ -618,7 +618,7 @@
   }
 
   async function anilist(sort, fmt) {
-    var q = '{Page(perPage:26){media(type:ANIME,sort:' + sort + (fmt ? ',format:' + fmt : '') + ',isAdult:false){id title{romaji english} coverImage{large} startDate{year} averageScore}}}';
+    var q = '{Page(perPage:26){media(type:ANIME,sort:' + sort + (fmt ? ',format:' + fmt : '') + ',isAdult:false){id title{romaji english} format episodes coverImage{large} startDate{year} averageScore}}}';
     var r = await withTimeout(fetch('https://graphql.anilist.co', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: q })
@@ -627,12 +627,13 @@
     var list = (j && j.data && j.data.Page && j.data.Page.media) || [];
     return list.map(function (m) {
       return { kind: 'al', al: m.id, t: m.title.english || m.title.romaji || '', poster: (m.coverImage && m.coverImage.large) || '',
-               year: (m.startDate && m.startDate.year) || '', rating: m.averageScore ? (m.averageScore / 10).toFixed(1) : '' };
+               year: (m.startDate && m.startDate.year) || '', rating: m.averageScore ? (m.averageScore / 10).toFixed(1) : '',
+               format: m.format || '', episodes: Number(m.episodes) || 0, knownEpisodes: Number(m.episodes) || 0 };
     });
   }
 
   async function anilistSearch(q) {
-    var g = '{Page(perPage:14){media(type:ANIME,search:' + JSON.stringify(String(q)) + ',isAdult:false){id title{romaji english} coverImage{large} startDate{year} averageScore}}}';
+    var g = '{Page(perPage:14){media(type:ANIME,search:' + JSON.stringify(String(q)) + ',isAdult:false){id title{romaji english} format episodes coverImage{large} startDate{year} averageScore}}}';
     var r = await withTimeout(fetch('https://graphql.anilist.co', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: g })
@@ -641,7 +642,8 @@
     var list = (j && j.data && j.data.Page && j.data.Page.media) || [];
     return list.map(function (m) {
       return { kind: 'al', al: m.id, t: m.title.english || m.title.romaji || '', poster: (m.coverImage && m.coverImage.large) || '',
-               year: (m.startDate && m.startDate.year) || '', rating: m.averageScore ? (m.averageScore / 10).toFixed(1) : '' };
+               year: (m.startDate && m.startDate.year) || '', rating: m.averageScore ? (m.averageScore / 10).toFixed(1) : '',
+               format: m.format || '', episodes: Number(m.episodes) || 0, knownEpisodes: Number(m.episodes) || 0 };
     });
   }
 
@@ -2257,7 +2259,8 @@
     dlDet.type = 'button';
     dlDet.onclick = function () {
       if (mt === 'tv') {
-        tmdbBatchDownload(it, d, Number(sel ? sel.value : 1) || 1, title, detailArt);
+        var selVal = sel ? Number(sel.value) : 1;
+        tmdbBatchDownload(it, d, isFinite(selVal) ? selVal : 1, title, detailArt);
         return;
       }
       resolveAndDownload({
@@ -2291,7 +2294,10 @@
       epHead.appendChild(sel);
       var tmdbBatchBtn = el('button', 'ghost ep-dl-batch-btn', '\u2193 Download Episodes');
       tmdbBatchBtn.type = 'button';
-      tmdbBatchBtn.onclick = function () { tmdbBatchDownload(it, d, Number(sel.value || 1), title, detailArt); };
+      tmdbBatchBtn.onclick = function () {
+        var selVal2 = Number(sel.value);
+        tmdbBatchDownload(it, d, isFinite(selVal2) ? selVal2 : 1, title, detailArt);
+      };
       epHead.appendChild(tmdbBatchBtn);
       secd.appendChild(epHead);
       var rangeTabs = el('div', 'ep-range-tabs');
@@ -2300,72 +2306,114 @@
       secd.appendChild(grid);
       box.appendChild(secd);
       var loadSeason = async function (n) {
-        rangeTabs.innerHTML = '';
-        grid.innerHTML = '<div class="empty">Loading episodes...</div>';
-        var sd = null;
-        try { sd = await api('/tv/' + it.tmdb + '/season/' + n); } catch (e) {}
-        grid.innerHTML = '';
-        var eps = (sd && Array.isArray(sd.episodes)) ? sd.episodes : [];
-        if (!eps.length) {
-          var metaSeason = (d.seasons || []).filter(function (s2) { return Number(s2.season_number) === Number(n); })[0];
-          var epCount = Math.min(2000, Number(metaSeason && metaSeason.episode_count) || 0);
-          for (var eIdx = 1; eIdx <= epCount; eIdx++) {
-            eps.push({ season_number: n, episode_number: eIdx, name: 'Episode ' + eIdx });
+        var cKey = 'tmdb:' + it.tmdb + ':s' + n;
+        var cachedList = (state.epCache && state.epCache[cKey]) || null;
+        var metaSeason = (d.seasons || []).filter(function (s2) { return Number(s2.season_number) === Number(n); })[0];
+        var fallbackCount = Math.min(2000, Math.max(0,
+          Number(metaSeason && metaSeason.episode_count) ||
+          ((d.seasons || []).length <= 1 ? Number(d.number_of_episodes || it.knownEpisodes || 0) : 0)
+        ));
+        var buildStub = function (cnt) {
+          var arr = [];
+          for (var eIdx = 1; eIdx <= cnt; eIdx++) {
+            arr.push({ season_number: n, episode_number: eIdx, name: 'Episode ' + eIdx });
           }
-        }
-        if (!eps.length) { grid.appendChild(el('div', 'empty', 'No episodes listed.')); return; }
-        var ranges = chunkEpisodeRanges(eps.length, 50);
-        var activeRange = 0;
-        var paintRange = function (rIdx) {
-          activeRange = rIdx;
-          rangeTabs.querySelectorAll('.ep-range-tab').forEach(function (tb, idx2) {
-            tb.classList.toggle('active', idx2 === activeRange);
-          });
-          grid.innerHTML = '';
-          var slice = ranges.length ? eps.slice(ranges[rIdx].fromIdx, ranges[rIdx].toIdx) : eps;
-          slice.forEach(function (ep) {
-            var cell = el('div', 'mb-ep-cell');
-            var b = document.createElement('button');
-            b.type = 'button';
-            b.appendChild(el('span', 'ep-num-badge', 'E' + ep.episode_number));
-            b.appendChild(el('span', 'ep-title-txt', ep.name || ('Episode ' + ep.episode_number)));
-            b.onclick = function () {
-              if (!state.current) return;
-              state.current.ref = state.current.ref || {};
-              state.current.ref.season = ep.season_number;
-              state.current.ref.episode = ep.episode_number;
-              playCurrent();
-            };
-            var dlB = el('button', 'ep-dl-mini', '\u2193');
-            dlB.type = 'button';
-            dlB.title = 'Download S' + ep.season_number + 'E' + ep.episode_number;
-            dlB.setAttribute('aria-label', 'Download Season ' + ep.season_number + ' Episode ' + ep.episode_number);
-            dlB.onclick = function (ev) {
-              ev.stopPropagation();
-              var epLabel = title + ' \u00B7 S' + ep.season_number + 'E' + ep.episode_number;
-              resolveAndDownload({
-                item: Object.assign({}, it, { t: title, mt: 'tv' }),
-                season: ep.season_number,
-                episode: ep.episode_number,
-                seriesTitle: title,
-                title: epLabel,
-                poster: detailArt
-              });
-            };
-            cell.appendChild(b);
-            cell.appendChild(dlB);
-            grid.appendChild(cell);
-          });
+          return arr;
         };
-        if (ranges.length > 1) {
-          ranges.forEach(function (r, rIdx) {
-            var tb = el('button', 'ep-range-tab' + (rIdx === 0 ? ' active' : ''), r.label);
-            tb.type = 'button';
-            tb.onclick = function () { paintRange(rIdx); };
-            rangeTabs.appendChild(tb);
-          });
+
+        var paintList = function (epsList) {
+          if (!grid.isConnected || Number(sel.value) !== Number(n)) return;
+          rangeTabs.innerHTML = '';
+          grid.innerHTML = '';
+          if (!epsList || !epsList.length) { grid.appendChild(el('div', 'empty', 'No episodes listed.')); return; }
+          var ranges = chunkEpisodeRanges(epsList.length, 100);
+          var activeRange = 0;
+          var paintRange = function (rIdx) {
+            activeRange = rIdx;
+            rangeTabs.querySelectorAll('.ep-range-tab').forEach(function (tb, idx2) {
+              tb.classList.toggle('active', idx2 === activeRange);
+            });
+            grid.innerHTML = '';
+            var slice = ranges.length ? epsList.slice(ranges[rIdx].fromIdx, ranges[rIdx].toIdx) : epsList;
+            var frag = document.createDocumentFragment();
+            slice.forEach(function (ep) {
+              var cell = el('div', 'mb-ep-cell');
+              var b = document.createElement('button');
+              b.type = 'button';
+              b.appendChild(el('span', 'ep-num-badge', 'E' + ep.episode_number));
+              b.appendChild(el('span', 'ep-title-txt', ep.name || ('Episode ' + ep.episode_number)));
+              b.onclick = function () {
+                if (!state.current) return;
+                state.current.ref = state.current.ref || {};
+                state.current.ref.season = ep.season_number;
+                state.current.ref.episode = ep.episode_number;
+                playCurrent();
+              };
+              var dlB = el('button', 'ep-dl-mini', '\u2193');
+              dlB.type = 'button';
+              dlB.title = 'Download S' + ep.season_number + 'E' + ep.episode_number;
+              dlB.setAttribute('aria-label', 'Download Season ' + ep.season_number + ' Episode ' + ep.episode_number);
+              dlB.onclick = function (ev) {
+                ev.stopPropagation();
+                var epLabel = title + ' \u00B7 S' + ep.season_number + 'E' + ep.episode_number;
+                resolveAndDownload({
+                  item: Object.assign({}, it, { t: title, mt: 'tv' }),
+                  season: ep.season_number,
+                  episode: ep.episode_number,
+                  seriesTitle: title,
+                  title: epLabel,
+                  poster: detailArt
+                });
+              };
+              cell.appendChild(b);
+              cell.appendChild(dlB);
+              frag.appendChild(cell);
+            });
+            grid.appendChild(frag);
+          };
+          if (ranges.length > 1) {
+            ranges.forEach(function (r, rIdx) {
+              var tb = el('button', 'ep-range-tab' + (rIdx === 0 ? ' active' : ''), r.label);
+              tb.type = 'button';
+              tb.onclick = function () { paintRange(rIdx); };
+              rangeTabs.appendChild(tb);
+            });
+          }
+          paintRange(0);
+        };
+
+        /* Instant count/cache paint (< 20 ms) before hydrating upstream titles. */
+        if (cachedList && cachedList.length) {
+          paintList(cachedList);
+          return;
         }
-        paintRange(0);
+        if (fallbackCount > 0) {
+          paintList(buildStub(fallbackCount));
+        } else {
+          rangeTabs.innerHTML = '';
+          grid.innerHTML = '<div class="empty">Loading episodes...</div>';
+        }
+
+        var eps = [];
+        try {
+          var sd = await api('/tv/' + it.tmdb + '/season/' + n);
+          if (sd && Array.isArray(sd.episodes) && sd.episodes.length) eps = sd.episodes;
+        } catch (e) {}
+        if (!eps.length && SC && SC.eps) {
+          try {
+            var epRes = await SC.eps(it.tmdb, { season: n, timeoutMs: 9500 });
+            var snHit = epRes && Array.isArray(epRes.seasons) && epRes.seasons.filter(function (s2) { return Number(s2.n) === Number(n); })[0];
+            if (snHit && Array.isArray(snHit.eps) && snHit.eps.length) {
+              eps = snHit.eps.map(function (e2) { return { season_number: n, episode_number: e2.n, name: e2.name || ('Episode ' + e2.n) }; });
+            }
+          } catch (e2) {}
+        }
+        if (!eps.length && fallbackCount > 0) eps = buildStub(fallbackCount);
+        if (eps.length) {
+          state.epCache = state.epCache || {};
+          state.epCache[cKey] = eps;
+        }
+        paintList(eps);
       };
       sel.onchange = function () { loadSeason(Number(sel.value)); };
       loadSeason(Number(sel.value || 1));
@@ -2800,7 +2848,7 @@
         mbRanges.innerHTML = '';
         grid.innerHTML = '';
         var sn = seasons.filter(function (x) { return x.n === se; })[0] || seasons[0];
-        var ranges = chunkEpisodeRanges(sn.maxEp, 50);
+        var ranges = chunkEpisodeRanges(sn.maxEp, 100);
         var paintRange = function (rIdx) {
           mbRanges.querySelectorAll('.ep-range-tab').forEach(function (tb, idx2) { tb.classList.toggle('active', idx2 === rIdx); });
           grid.innerHTML = '';
@@ -2910,13 +2958,32 @@
 
   async function openAl(it) {
     try {
-      var j = await api('/search/multi', { query: it.t });
-      var pool = (j.results || []).filter(function (x) { return x && (x.media_type === 'tv' || x.media_type === 'movie'); });
-      var wantTv = Number(it.episodes) > 1;
-      var f = (wantTv && pool.find(function (x) { return x.media_type === 'tv'; })) || pool[0];
+      var wantTv = it.format !== 'MOVIE' && (Number(it.episodes) > 1 || /^(TV|TV_SHORT|OVA|ONA|SPECIAL)$/.test(it.format || ''));
+      var pool = [];
+      if (wantTv) {
+        var tvJ = await api('/search/tv', { query: it.t }).catch(function () { return null; });
+        pool = ((tvJ && tvJ.results) || []).map(function (x) { return Object.assign({}, x, { media_type: 'tv' }); });
+      }
+      if (!pool.length) {
+        var j = await api('/search/multi', { query: it.t });
+        pool = (j.results || []).filter(function (x) { return x && (x.media_type === 'tv' || x.media_type === 'movie'); });
+      }
+      var cleanQ = String(it.t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      var score = function (x) {
+        var sc = 0;
+        var nm = String(x.name || x.title || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+        var gids = Array.isArray(x.genre_ids) ? x.genre_ids : [];
+        if (wantTv && x.media_type === 'tv') sc += 40;
+        if (gids.indexOf(16) >= 0) sc += 80; // Prefer Animation (e.g., One Piece tv/37854) over live-action
+        if (nm === cleanQ) sc += 30;
+        if (x.original_language === 'ja') sc += 20;
+        return sc + Math.min(10, (Number(x.popularity) || 0) / 50);
+      };
+      var f = pool.slice().sort(function (a, b) { return score(b) - score(a); })[0];
       if (f) {
         var norm = normTmdb(f);
         if (it.al) norm.alId = it.al;
+        if (Number(it.knownEpisodes || it.episodes) > 0) norm.knownEpisodes = Number(it.knownEpisodes || it.episodes);
         detail(norm);
         return;
       }
@@ -3490,7 +3557,7 @@
     var sub = document.createElement('p');
     sub.textContent = 'Choose an episode to start playback (' + list.length + ' available).';
     m.appendChild(sub);
-    var ranges = chunkEpisodeRanges(list.length, 50);
+    var ranges = chunkEpisodeRanges(list.length, 100);
     var rangeBar = el('div', 'ep-range-tabs');
     if (ranges.length > 1) m.appendChild(rangeBar);
     var wrap = document.createElement('div');
@@ -3694,14 +3761,14 @@
     }
     host.appendChild(head);
 
-    var ranges = chunkEpisodeRanges(eps.length, 50);
+    var ranges = chunkEpisodeRanges(eps.length, 100);
     var activePos = 0;
     if (isSeasoned) {
       for (var k = 0; k < eps.length; k++) { if (Number(eps[k].n) === Number(s.episode)) { activePos = k; break; } }
     } else {
       activePos = s.idx || 0;
     }
-    var curRangeIdx = Math.min(Math.max(0, Math.floor(activePos / 50)), Math.max(0, ranges.length - 1));
+    var curRangeIdx = Math.min(Math.max(0, Math.floor(activePos / 100)), Math.max(0, ranges.length - 1));
     var tabs = el('div', 'ep-range-tabs');
     var grid = el('div', 'epgrid');
     host.appendChild(tabs);
@@ -3832,10 +3899,12 @@
     });
   }
 
-  /* TMDB season map for the playing show (one cached backend payload). */
+  /* TMDB season map for the playing show (active-season priority + cached payload). */
   async function loadSeries(tmdbId, ep) {
     try {
-      var j = await SC.eps(tmdbId);
+      var s0 = state.series;
+      var activeSe = (s0 && s0.mode === 'tmdb' && Number(s0.season) >= 0) ? Number(s0.season) : null;
+      var j = await SC.eps(tmdbId, activeSe != null ? { season: activeSe, timeoutMs: 10000 } : 15000);
       if (ep !== playEpoch) return;
       var s = state.series;
       if (!s || s.mode !== 'tmdb' || String(s.tmdb) !== String(tmdbId)) return;
@@ -6750,11 +6819,21 @@
       }
       return { season: sn.n, maxEp: sn.maxEp || 0, episodes: eps };
     });
+    var activeHint = (state.series && state.series.mode === 'mb')
+      ? { season: Number(state.series.season) || 1, episode: Number(state.series.episode) || 1, title: 'Episode ' + (Number(state.series.episode) || 1) }
+      : null;
+    var initSe = (activeSeason !== '' && activeSeason != null && isFinite(Number(activeSeason)))
+      ? Number(activeSeason)
+      : ((mappedSeasons[0] && mappedSeasons[0].season != null) ? mappedSeasons[0].season : 1);
     window.SBPick.openBatchEpisodePicker({
       seriesTitle: baseTitle,
       poster: po,
       seasons: mappedSeasons,
-      initialSeason: activeSeason || (mappedSeasons[0] && mappedSeasons[0].season) || 1,
+      initialSeason: initSe,
+      totalEpisodes: mappedSeasons.reduce(function (a, x) { return a + (x.maxEp || 0); }, 0) || Number(sub.totalEpisodes) || 0,
+      activeEpisode: activeHint,
+      playable: true,
+      chunkSize: 100,
       existingDownloads: DL.items || [],
       onQueueEpisodes: function (selectedList, chosenHeight) {
         var jobs = selectedList.map(function (ep) {
@@ -6772,22 +6851,73 @@
     if (!it || !d || !window.SBPick) return;
     var baseTitle = title || d.name || d.title || it.t || 'Series';
     var po = poster || it.poster || '';
-    var mappedSeasons = (d.seasons || []).filter(function (s2) { return Number(s2.season_number) > 0; }).map(function (s2) {
-      return { season: Number(s2.season_number), name: s2.name, maxEp: Number(s2.episode_count) || 0, episodes: null };
+    var rawSeasons = (d.seasons || []).filter(function (s2) { return Number(s2.season_number) > 0; });
+    if (!rawSeasons.length) rawSeasons = (d.seasons || []).filter(function (s2) { return Number(s2.season_number) >= 0; });
+    var knownTotal = Math.max(0, Number(d.number_of_episodes) || 0, Number(it.knownEpisodes || it.episodes) || 0);
+    var cache = state.epCache || {};
+    var mappedSeasons = rawSeasons.map(function (s2) {
+      var snNum = Number(s2.season_number);
+      var cKey = 'tmdb:' + it.tmdb + ':s' + snNum;
+      var cachedEps = Array.isArray(cache[cKey]) && cache[cKey].length
+        ? cache[cKey].map(function (ep) {
+            return { season: snNum, episode: Number(ep.episode_number || ep.n) || 1, title: ep.name || ('Episode ' + (ep.episode_number || ep.n || 1)) };
+          })
+        : null;
+      var maxEp = Math.max(Number(s2.episode_count) || 0, cachedEps ? cachedEps.length : 0);
+      return { season: snNum, name: s2.name || (snNum === 0 ? 'Specials' : ('Season ' + snNum)), maxEp: maxEp, episodes: cachedEps };
     });
+    var activeHint = (state.series && state.series.mode === 'tmdb' && String(state.series.tmdb) === String(it.tmdb))
+      ? { season: Number(state.series.season) || 1, episode: Number(state.series.episode) || 1, title: 'Episode ' + (Number(state.series.episode) || 1) }
+      : null;
+    var initSe = (activeSeason !== '' && activeSeason != null && isFinite(Number(activeSeason)))
+      ? Number(activeSeason)
+      : ((mappedSeasons[0] && mappedSeasons[0].season != null) ? mappedSeasons[0].season : 1);
+
+    async function fetchOrResolveSeason(se) {
+      var cKey = 'tmdb:' + it.tmdb + ':s' + se;
+      if (Array.isArray(cache[cKey]) && cache[cKey].length) {
+        return cache[cKey].map(function (ep) {
+          return { season: se, episode: Number(ep.episode_number || ep.n) || 1, title: ep.name || ('Episode ' + (ep.episode_number || ep.n || 1)) };
+        });
+      }
+      var sd = null;
+      try { sd = await api('/tv/' + it.tmdb + '/season/' + se); } catch (e) {}
+      var eps = (sd && Array.isArray(sd.episodes)) ? sd.episodes : [];
+      if (eps.length) {
+        state.epCache = state.epCache || {};
+        state.epCache[cKey] = eps;
+        return eps.map(function (ep) {
+          return { season: se, episode: Number(ep.episode_number) || 1, title: ep.name || ('Episode ' + ep.episode_number) };
+        });
+      }
+      if (SC && SC.eps) {
+        try {
+          var epRes = await SC.eps(it.tmdb, { season: se, timeoutMs: 9500 });
+          var hitSn = epRes && Array.isArray(epRes.seasons) && epRes.seasons.filter(function (x) { return Number(x.n) === Number(se); })[0];
+          if (hitSn && Array.isArray(hitSn.eps) && hitSn.eps.length) {
+            state.epCache = state.epCache || {};
+            state.epCache[cKey] = hitSn.eps.map(function (e2) { return { season_number: se, episode_number: e2.n, name: e2.name || ('Episode ' + e2.n) }; });
+            return hitSn.eps.map(function (e2) {
+              return { season: se, episode: Number(e2.n) || 1, title: e2.name || ('Episode ' + (e2.n || 1)) };
+            });
+          }
+        } catch (e2) {}
+      }
+      return [];
+    }
+
     window.SBPick.openBatchEpisodePicker({
       seriesTitle: baseTitle,
       poster: po,
       seasons: mappedSeasons,
-      initialSeason: activeSeason || (mappedSeasons[0] && mappedSeasons[0].season) || 1,
+      initialSeason: initSe,
+      totalEpisodes: knownTotal,
+      activeEpisode: activeHint,
+      playable: true,
+      chunkSize: 100,
       existingDownloads: DL.items || [],
-      fetchSeason: async function (se) {
-        var sd = await api('/tv/' + it.tmdb + '/season/' + se);
-        var eps = (sd && Array.isArray(sd.episodes)) ? sd.episodes : [];
-        return eps.map(function (ep) {
-          return { season: se, episode: Number(ep.episode_number) || 1, title: ep.name || ('Episode ' + ep.episode_number) };
-        });
-      },
+      fetchSeason: fetchOrResolveSeason,
+      resolveEpisodes: fetchOrResolveSeason,
       onQueueEpisodes: async function (selectedList, chosenHeight) {
         var jobs = selectedList.map(function (ep) {
           return function (qh) {

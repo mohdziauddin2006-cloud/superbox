@@ -103,6 +103,12 @@
       '.sbp-stab{padding:7px 13px;border-radius:999px;border:0;background:rgba(255,255,255,.07);color:inherit;font-size:12.5px;font-weight:600;white-space:nowrap;cursor:pointer}',
       'html[data-theme="light"] .sbp-stab,body[data-theme="light"] .sbp-stab{background:rgba(15,23,42,.06)}',
       '.sbp-stab.on{background:#ffc105;color:#111}',
+      '.sbp-ranges{display:flex;gap:6px;overflow-x:auto;padding:2px 0 4px;scrollbar-width:none;-webkit-overflow-scrolling:touch}',
+      '.sbp-ranges::-webkit-scrollbar{display:none}',
+      '.sbp-rtab{flex:0 0 auto;padding:5px 11px;border-radius:999px;border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.055);color:inherit;font-size:11.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;cursor:pointer}',
+      'html[data-theme="light"] .sbp-rtab,body[data-theme="light"] .sbp-rtab{background:rgba(15,23,42,.05);border-color:rgba(15,23,42,.1)}',
+      '.sbp-rtab.on{background:#ffc105;color:#111;border-color:transparent}',
+      '.sbp-status{font-size:11.5px;opacity:.68;margin:0}',
       '.sbp-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}',
       '.sbp-tool{padding:6px 11px;border-radius:999px;border:0;background:rgba(255,255,255,.07);color:inherit;font-size:12px;font-weight:600;cursor:pointer}',
       'html[data-theme="light"] .sbp-tool,body[data-theme="light"] .sbp-tool{background:rgba(15,23,42,.06)}',
@@ -422,18 +428,65 @@
 
   function openBatchEpisodePicker(opts) {
     opts = opts || {};
-    var seasons = (opts.seasons || []).map(function (s) {
+    var EP_CHUNK_SIZE = clamp(Number(opts.chunkSize) || 100, 25, 250);
+    var totalEpisodesHint = Math.max(0, Number(opts.totalEpisodes) || 0);
+    var activeEpHint = opts.activeEpisode && typeof opts.activeEpisode === 'object' ? opts.activeEpisode : null;
+    var playableShow = opts.playable !== false;
+    function parseSeasonNum(v, fallback) {
+      if (v === '' || v == null) return fallback;
+      var n = Number(v);
+      return isFinite(n) ? n : fallback;
+    }
+    function parseEpNum(v, fallback) {
+      var n = Number(v);
+      return isFinite(n) && n > 0 ? n : fallback;
+    }
+    var seasons = (opts.seasons || []).map(function (s, idx) {
+      var seNum = parseSeasonNum(s.season != null ? s.season : (s.n != null ? s.n : s.se), idx + 1);
+      var epsList = Array.isArray(s.episodes) && s.episodes.length ? s.episodes.slice() : null;
+      var maxEp = Math.max(
+        0,
+        Number(s.maxEp) || 0,
+        Number(s.episode_count) || 0,
+        Number(s.totalEpisodes) || 0,
+        epsList ? epsList.length : 0
+      );
       return {
-        season: Number(s.season != null ? s.season : (s.n != null ? s.n : s.se)) || 1,
-        name: s.name || ('Season ' + (s.season || s.n || s.se || 1)),
-        episodes: Array.isArray(s.episodes) ? s.episodes.slice() : null,
-        maxEp: Number(s.maxEp || s.episode_count || (s.episodes && s.episodes.length) || 0)
+        season: seNum,
+        name: s.name || (seNum === 0 ? 'Specials' : ('Season ' + seNum)),
+        episodes: epsList,
+        maxEp: maxEp
       };
     });
     if (!seasons.length) {
-      seasons = [{ season: 1, name: 'Season 1', episodes: opts.episodes || [], maxEp: (opts.episodes || []).length }];
+      var fallbackCount = Math.max(
+        Array.isArray(opts.episodes) ? opts.episodes.length : 0,
+        totalEpisodesHint,
+        (activeEpHint && Number(activeEpHint.episode)) || 0
+      );
+      seasons = [{
+        season: parseSeasonNum(opts.initialSeason, 1),
+        name: parseSeasonNum(opts.initialSeason, 1) === 0 ? 'Specials' : 'Season 1',
+        episodes: Array.isArray(opts.episodes) && opts.episodes.length ? opts.episodes.slice() : null,
+        maxEp: fallbackCount
+      }];
     }
-    var activeSeason = Number(opts.initialSeason) || seasons[0].season;
+    if (seasons.length === 1 && !seasons[0].maxEp && totalEpisodesHint > 0) {
+      seasons[0].maxEp = totalEpisodesHint;
+    }
+    if (activeEpHint) {
+      var ahSe = parseSeasonNum(activeEpHint.season, seasons[0].season);
+      var ahEp = parseEpNum(activeEpHint.episode, 1);
+      var ahSn = seasons.filter(function (x) { return x.season === ahSe; })[0];
+      if (ahSn && ahSn.maxEp < ahEp && !(ahSn.episodes && ahSn.episodes.length >= ahEp)) {
+        ahSn.maxEp = ahEp;
+      }
+    }
+    var activeSeason = parseSeasonNum(opts.initialSeason, seasons[0].season);
+    if (!seasons.some(function (x) { return x.season === activeSeason; })) activeSeason = seasons[0].season;
+    var activeRange = 0;
+    var loadGen = 0;
+    var rowNodes = {}; // "se:ep" -> { row, chk }
     var existingMap = getExistingMap(opts.existingDownloads || [], opts.seriesTitle || '');
     var selectedMap = {}; // "se:ep" -> epObj
     var pref = getSavedQuality();
@@ -507,6 +560,18 @@
     tools.appendChild(btnClear);
     body.appendChild(tools);
 
+    var syncNote = document.createElement('div');
+    syncNote.className = 'sbp-status';
+    syncNote.style.display = 'none';
+    body.appendChild(syncNote);
+
+    var rangeBar = document.createElement('div');
+    rangeBar.className = 'sbp-ranges';
+    rangeBar.setAttribute('role', 'tablist');
+    rangeBar.setAttribute('aria-label', 'Episode ranges');
+    rangeBar.style.display = 'none';
+    body.appendChild(rangeBar);
+
     var epListHost = document.createElement('div');
     epListHost.className = 'sbp-ep-list';
     body.appendChild(epListHost);
@@ -552,20 +617,73 @@
       return seasons.filter(function (x) { return x.season === activeSeason; })[0] || seasons[0];
     }
 
-    function ensureSeasonEpisodes(sn) {
-      if (Array.isArray(sn.episodes) && sn.episodes.length) return sn.episodes;
+    function normalizeEpisodeList(list, seasonNum) {
+      var seen = {};
       var out = [];
-      for (var i = 1; i <= (sn.maxEp || 0); i++) {
+      (list || []).forEach(function (ep, idx) {
+        if (ep == null) return;
+        var isObj = typeof ep === 'object';
+        var sNum = isObj ? parseSeasonNum(ep.season != null ? ep.season : ep.season_number, seasonNum) : seasonNum;
+        var eNum = isObj ? parseEpNum(ep.episode != null ? ep.episode : (ep.episode_number != null ? ep.episode_number : (ep.n != null ? ep.n : ep.ep)), idx + 1) : parseEpNum(ep, idx + 1);
+        if (seen[eNum]) return;
+        seen[eNum] = 1;
+        var title = isObj ? (ep.title || ep.name || ep.t || ('Episode ' + eNum)) : ('Episode ' + eNum);
+        out.push(isObj ? Object.assign({}, ep, { season: sNum, episode: eNum, title: title }) : { season: sNum, episode: eNum, title: title });
+      });
+      out.sort(function (a, b) { return a.episode - b.episode; });
+      return out;
+    }
+
+    function ensureSeasonEpisodes(sn) {
+      if (Array.isArray(sn.episodes) && sn.episodes.length) {
+        return normalizeEpisodeList(sn.episodes, sn.season);
+      }
+      var count = Math.min(2000, Math.max(0, Number(sn.maxEp) || 0));
+      var out = [];
+      for (var i = 1; i <= count; i++) {
         out.push({ season: sn.season, episode: i, title: 'Episode ' + i });
       }
       return out;
+    }
+
+    function buildRanges(total) {
+      var n = Math.max(0, Number(total) || 0);
+      var out = [];
+      for (var s = 1; s <= n; s += EP_CHUNK_SIZE) {
+        var e = Math.min(n, s + EP_CHUNK_SIZE - 1);
+        out.push({ start: s, end: e, fromIdx: s - 1, toIdx: e, label: s + '\u2013' + e });
+      }
+      return out;
+    }
+
+    function toggleRowVisual(row, chk, isOn) {
+      if (!row) return;
+      row.classList.toggle('on', !!isOn);
+      if (chk) chk.innerHTML = isOn ? '&#10003;' : '';
+    }
+
+    function refreshVisibleSelectionVisuals() {
+      Object.keys(rowNodes).forEach(function (k) {
+        var ref = rowNodes[k];
+        if (ref && ref.row) toggleRowVisual(ref.row, ref.chk, !!selectedMap[k]);
+      });
+    }
+
+    function setSyncStatus(msg) {
+      if (msg) {
+        syncNote.textContent = msg;
+        syncNote.style.display = 'block';
+      } else {
+        syncNote.textContent = '';
+        syncNote.style.display = 'none';
+      }
     }
 
     function updateFooter() {
       var list = Object.keys(selectedMap).map(function (k) { return selectedMap[k]; });
       var n = list.length;
       var estTotal = n * estimateEpBytes(chosenQuality);
-      countInfo.textContent = n + ' episode' + (n === 1 ? '' : 's') + ' selected' + (n > 0 ? (' · ~' + humanBytes(estTotal)) : '');
+      countInfo.textContent = n + ' episode' + (n === 1 ? '' : 's') + ' selected' + (n > 0 ? (' \u00B7 ~' + humanBytes(estTotal)) : '');
       goBtn.textContent = n > 0 ? ('Download ' + n + ' Episode' + (n === 1 ? '' : 's')) : 'Select episodes';
       goBtn.disabled = n === 0;
     }
@@ -576,9 +694,10 @@
         var tb = document.createElement('button');
         tb.type = 'button';
         tb.className = 'sbp-stab' + (sn.season === activeSeason ? ' on' : '');
-        tb.textContent = 'Season ' + sn.season;
+        tb.textContent = sn.season === 0 ? 'Specials' : ('Season ' + sn.season);
         tb.onclick = function () {
           activeSeason = sn.season;
+          activeRange = 0;
           renderSeasons();
           loadAndPaintEpisodes();
         };
@@ -590,13 +709,41 @@
       var sn = currentSeasonObj();
       var eps = ensureSeasonEpisodes(sn);
       epListHost.innerHTML = '';
+      rowNodes = {};
       if (!eps.length) {
+        rangeBar.innerHTML = '';
+        rangeBar.style.display = 'none';
         epListHost.innerHTML = '<div class="sbp-sub">No episodes found for this season.</div>';
         return;
       }
-      eps.forEach(function (ep) {
-        var sNum = Number(ep.season != null ? ep.season : sn.season) || sn.season;
-        var eNum = Number(ep.episode != null ? ep.episode : (ep.episode_number || ep.n)) || 1;
+      var ranges = buildRanges(eps.length);
+      activeRange = clamp(activeRange, 0, Math.max(0, ranges.length - 1));
+      if (ranges.length > 1) {
+        rangeBar.innerHTML = '';
+        rangeBar.style.display = 'flex';
+        ranges.forEach(function (rg, rIdx) {
+          var rb = document.createElement('button');
+          rb.type = 'button';
+          rb.className = 'sbp-rtab' + (rIdx === activeRange ? ' on' : '');
+          rb.textContent = rg.label;
+          rb.onclick = function () {
+            activeRange = rIdx;
+            paintEpisodes();
+            try { body.scrollTop = 0; } catch (e) {}
+          };
+          rangeBar.appendChild(rb);
+        });
+      } else {
+        rangeBar.innerHTML = '';
+        rangeBar.style.display = 'none';
+      }
+
+      var curRange = ranges[activeRange] || { fromIdx: 0, toIdx: eps.length };
+      var slice = eps.slice(curRange.fromIdx, curRange.toIdx);
+      var frag = document.createDocumentFragment();
+      slice.forEach(function (ep) {
+        var sNum = parseSeasonNum(ep.season, sn.season);
+        var eNum = parseEpNum(ep.episode != null ? ep.episode : (ep.episode_number || ep.n), 1);
         var k = keyOf(sNum, eNum);
         var state = existingMap[k] || '';
         var row = document.createElement('button');
@@ -606,29 +753,112 @@
           ? '<span class="sbp-ep-tag">&#10003; Offline</span>'
           : (state ? '<span class="sbp-ep-tag q">' + esc(state) + '</span>' : '');
         var epTitle = ep.title || ep.name || ('Episode ' + eNum);
-        var label = /^episode\s+\d+$/i.test(epTitle.trim()) ? ('S' + sNum + ' · E' + eNum) : ('S' + sNum + 'E' + eNum + ' · ' + epTitle);
-        row.innerHTML =
-          '<span class="sbp-chk">' + (selectedMap[k] ? '&#10003;' : '') + '</span>' +
-          '<span class="sbp-ep-txt">' + esc(label) + '</span>' + tagHtml;
+        var label = /^episode\s+\d+$/i.test(epTitle.trim()) ? ('S' + sNum + ' \u00B7 E' + eNum) : ('S' + sNum + 'E' + eNum + ' \u00B7 ' + epTitle);
+        var chk = document.createElement('span');
+        chk.className = 'sbp-chk';
+        chk.innerHTML = selectedMap[k] ? '&#10003;' : '';
+        var txt = document.createElement('span');
+        txt.className = 'sbp-ep-txt';
+        txt.textContent = label;
+        row.appendChild(chk);
+        row.appendChild(txt);
+        if (tagHtml) {
+          var tmp = document.createElement('span');
+          tmp.innerHTML = tagHtml;
+          if (tmp.firstChild) row.appendChild(tmp.firstChild);
+        }
+        rowNodes[k] = { row: row, chk: chk };
         row.onclick = function () {
-          if (selectedMap[k]) delete selectedMap[k];
-          else selectedMap[k] = Object.assign({}, ep, { season: sNum, episode: eNum, title: epTitle });
-          paintEpisodes();
+          var nextOn = !selectedMap[k];
+          if (nextOn) selectedMap[k] = Object.assign({}, ep, { season: sNum, episode: eNum, title: epTitle });
+          else delete selectedMap[k];
+          toggleRowVisual(row, chk, nextOn);
           updateFooter();
         };
-        epListHost.appendChild(row);
+        frag.appendChild(row);
+      });
+      epListHost.appendChild(frag);
+    }
+
+    function applyFallbackEpisodes(sn) {
+      var count = Math.max(
+        sn.maxEp || 0,
+        seasons.length === 1 ? totalEpisodesHint : 0,
+        (activeEpHint && parseSeasonNum(activeEpHint.season, sn.season) === sn.season) ? parseEpNum(activeEpHint.episode, 1) : 0
+      );
+      if (count > 0) {
+        sn.maxEp = count;
+        return;
+      }
+      if (playableShow || activeEpHint) {
+        var epNum = (activeEpHint && parseSeasonNum(activeEpHint.season, sn.season) === sn.season)
+          ? parseEpNum(activeEpHint.episode, 1)
+          : 1;
+        var epTitle = (activeEpHint && activeEpHint.title) || ('Episode ' + epNum);
+        sn.episodes = [{ season: sn.season, episode: epNum, title: epTitle }];
+        sn.maxEp = Math.max(sn.maxEp, epNum);
+      }
+    }
+
+    function syncSelectedTitles(sn) {
+      (sn.episodes || []).forEach(function (ep) {
+        var k = keyOf(sn.season, ep.episode);
+        if (selectedMap[k]) {
+          selectedMap[k] = Object.assign({}, selectedMap[k], ep, {
+            season: sn.season,
+            episode: ep.episode,
+            title: ep.title || selectedMap[k].title
+          });
+        }
       });
     }
 
     async function loadAndPaintEpisodes() {
       var sn = currentSeasonObj();
-      if ((!sn.episodes || !sn.episodes.length) && typeof opts.fetchSeason === 'function') {
-        epListHost.innerHTML = '<div class="sbp-sub">Loading Season ' + sn.season + ' episodes…</div>';
-        try {
-          var loaded = await opts.fetchSeason(sn.season);
-          if (Array.isArray(loaded) && loaded.length) sn.episodes = loaded;
-        } catch (e) {}
+      var myGen = ++loadGen;
+      if (activeEpHint && parseSeasonNum(activeEpHint.season, sn.season) === sn.season && activeRange === 0) {
+        var hintIdx = Math.floor(Math.max(0, parseEpNum(activeEpHint.episode, 1) - 1) / EP_CHUNK_SIZE);
+        if (hintIdx > 0) activeRange = hintIdx;
       }
+
+      /* Paint immediately (< 100 ms) from cache or known episode counts before network calls. */
+      var immediateEps = ensureSeasonEpisodes(sn);
+      if (immediateEps.length) {
+        setSyncStatus((!sn.episodes || !sn.episodes.length) && typeof opts.fetchSeason === 'function'
+          ? ('Refreshing ' + (sn.season === 0 ? 'Specials' : ('Season ' + sn.season)) + ' episode titles\u2026')
+          : '');
+        paintEpisodes();
+        updateFooter();
+      } else {
+        setSyncStatus('');
+        rangeBar.innerHTML = '';
+        rangeBar.style.display = 'none';
+        epListHost.innerHTML = '<div class="sbp-sub">Loading ' + (sn.season === 0 ? 'Specials' : ('Season ' + sn.season)) + ' episodes\u2026</div>';
+        updateFooter();
+      }
+
+      if (!sn.episodes || !sn.episodes.length) {
+        var loaded = null;
+        if (typeof opts.fetchSeason === 'function') {
+          try { loaded = await opts.fetchSeason(sn.season); } catch (e) { loaded = null; }
+        }
+        if (myGen !== loadGen) return;
+        if ((!Array.isArray(loaded) || !loaded.length) && typeof opts.resolveEpisodes === 'function') {
+          try { loaded = await opts.resolveEpisodes(sn.season); } catch (e) { loaded = null; }
+        }
+        if (myGen !== loadGen) return;
+
+        if (Array.isArray(loaded) && loaded.length) {
+          sn.episodes = normalizeEpisodeList(loaded, sn.season);
+          sn.maxEp = Math.max(sn.maxEp, sn.episodes.length);
+          syncSelectedTitles(sn);
+        } else if (!ensureSeasonEpisodes(sn).length) {
+          applyFallbackEpisodes(sn);
+        }
+      }
+
+      if (myGen !== loadGen) return;
+      setSyncStatus('');
       paintEpisodes();
       updateFooter();
     }
@@ -636,19 +866,19 @@
     btnAll.onclick = function () {
       var sn = currentSeasonObj();
       ensureSeasonEpisodes(sn).forEach(function (ep) {
-        var sNum = Number(ep.season != null ? ep.season : sn.season) || sn.season;
-        var eNum = Number(ep.episode != null ? ep.episode : (ep.episode_number || ep.n)) || 1;
+        var sNum = parseSeasonNum(ep.season, sn.season);
+        var eNum = parseEpNum(ep.episode != null ? ep.episode : (ep.episode_number || ep.n), 1);
         selectedMap[keyOf(sNum, eNum)] = Object.assign({}, ep, { season: sNum, episode: eNum, title: ep.title || ep.name || ('Episode ' + eNum) });
       });
-      paintEpisodes();
+      refreshVisibleSelectionVisuals();
       updateFooter();
     };
 
     btnUnwatched.onclick = function () {
       var sn = currentSeasonObj();
       ensureSeasonEpisodes(sn).forEach(function (ep) {
-        var sNum = Number(ep.season != null ? ep.season : sn.season) || sn.season;
-        var eNum = Number(ep.episode != null ? ep.episode : (ep.episode_number || ep.n)) || 1;
+        var sNum = parseSeasonNum(ep.season, sn.season);
+        var eNum = parseEpNum(ep.episode != null ? ep.episode : (ep.episode_number || ep.n), 1);
         var k = keyOf(sNum, eNum);
         if (existingMap[k] || isSessionWatched(opts.seriesTitle, sNum, eNum)) {
           delete selectedMap[k];
@@ -656,13 +886,13 @@
           selectedMap[k] = Object.assign({}, ep, { season: sNum, episode: eNum, title: ep.title || ep.name || ('Episode ' + eNum) });
         }
       });
-      paintEpisodes();
+      refreshVisibleSelectionVisuals();
       updateFooter();
     };
 
     btnClear.onclick = function () {
       selectedMap = {};
-      paintEpisodes();
+      refreshVisibleSelectionVisuals();
       updateFooter();
     };
 

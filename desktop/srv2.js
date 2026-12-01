@@ -2005,22 +2005,72 @@ function mergeLadders(primary, secondary) {
 /* Full season/episode map for a TMDB show: /eps?tmdb=<id>. Every season and
    every episode in ONE payload - no per-episode round trips while browsing. */
 const EPS_CACHE = new Map();
+const EPS_SEASON_CACHE = new Map();
+const EPS_INFLIGHT = new Map();
 const AI_EPS_CACHE = new Map();
 const JAV_EPS_CACHE = new Map();
-async function tmdbEpisodes(id) {
+function pruneEpsCacheMap(map, ttl) {
+  if (map.size <= 160) return;
+  const now = Date.now();
+  for (const [k2, v2] of map) {
+    if (now - v2.t > ttl) map.delete(k2);
+  }
+  while (map.size > 160) {
+    const oldest = map.keys().next().value;
+    if (!oldest) break;
+    map.delete(oldest);
+  }
+}
+async function tmdbEpisodes(id, seasonOpt) {
   const key = String(id || '').trim();
   if (!key) return null;
-  const hit = EPS_CACHE.get(key);
-  if (hit && Date.now() - hit.t < 600000) return hit.v;
-  const v = await tmdbClient.fetchAllEpisodes(key, TMDB_KEY, { timeoutMs: 4200 });
-  if (v && Array.isArray(v.seasons) && v.seasons.some(function (s) { return s.eps && s.eps.length; })) {
-    EPS_CACHE.set(key, { t: Date.now(), v: v });
+  const se = (seasonOpt !== '' && seasonOpt != null && isFinite(Number(seasonOpt))) ? Number(seasonOpt) : null;
+  const fullHit = EPS_CACHE.get(key);
+  if (fullHit && Date.now() - fullHit.t < 900000) return fullHit.v;
+  if (se != null) {
+    const sKey = 'tmdb:' + key + ':s' + se;
+    const sHit = EPS_SEASON_CACHE.get(sKey);
+    if (sHit && Date.now() - sHit.t < 900000) return sHit.v;
+    if (EPS_INFLIGHT.has(sKey)) return EPS_INFLIGHT.get(sKey);
+    const work = (async function () {
+      try {
+        const sv = await tmdbClient.fetchSeasonEpisodes(key, se, TMDB_KEY, { timeoutMs: 8500 });
+        if (sv && sv.ok) {
+          EPS_SEASON_CACHE.set(sKey, { t: Date.now(), v: sv });
+          pruneEpsCacheMap(EPS_SEASON_CACHE, 900000);
+          return sv;
+        }
+      } catch (e) {}
+      return null;
+    })().finally(function () { EPS_INFLIGHT.delete(sKey); });
+    EPS_INFLIGHT.set(sKey, work);
+    const fast = await work;
+    if (fast && fast.ok) return fast;
   }
-  if (EPS_CACHE.size > 60) {
-    const now = Date.now();
-    for (const [k2, v2] of EPS_CACHE) { if (now - v2.t > 600000) EPS_CACHE.delete(k2); }
-  }
-  return v;
+  const allKey = 'tmdb:' + key + ':all';
+  if (EPS_INFLIGHT.has(allKey)) return EPS_INFLIGHT.get(allKey);
+  const fullWork = (async function () {
+    const v = await tmdbClient.fetchAllEpisodes(key, TMDB_KEY, {
+      timeoutMs: 6500,
+      prioritySeason: se
+    });
+    if (v && Array.isArray(v.seasons) && v.seasons.some(function (s) { return s.eps && s.eps.length; })) {
+      EPS_CACHE.set(key, { t: Date.now(), v: v });
+      v.seasons.forEach(function (sn) {
+        if (sn && Array.isArray(sn.eps) && sn.eps.length) {
+          EPS_SEASON_CACHE.set('tmdb:' + key + ':s' + sn.n, {
+            t: Date.now(),
+            v: { ok: true, id: key, name: v.name || '', seasons: [sn], totalEpisodes: v.totalEpisodes || sn.eps.length }
+          });
+        }
+      });
+      pruneEpsCacheMap(EPS_CACHE, 900000);
+      pruneEpsCacheMap(EPS_SEASON_CACHE, 900000);
+    }
+    return v;
+  })().finally(function () { EPS_INFLIGHT.delete(allKey); });
+  EPS_INFLIGHT.set(allKey, fullWork);
+  return fullWork;
 }
 
 /* Rule34 backend feed with a STRICT server-side dedupe: every post is keyed
@@ -2591,7 +2641,7 @@ const CATALOG_PAGE_TTL = 10 * 60 * 1000;
 const catalogCache = new Map();
 function isCatalogPath(path) {
   return path === '/tmdb' || path.indexOf('/tmdb/') === 0 ||
-    path === '/eps' || path === '/r34' || path === '/jav' || path === '/jav/eps' || path === '/ai/eps' || path === '/page';
+    path === '/eps' || path === '/api/episodes' || path === '/r34' || path === '/jav' || path === '/jav/eps' || path === '/ai/eps' || path === '/page';
 }
 function catalogTtl(path) {
   return path === '/page' ? CATALOG_PAGE_TTL : CATALOG_TTL;
@@ -3884,17 +3934,21 @@ async function handle(req, res){
     }
   }
 
-  /* Full season/episode map for a TMDB show - the player's Season/Episode
-     selector and Prev Ep / Next Ep controls read this one payload. */
-  if (path === '/eps') {
+  /* Full or active-season episode map for a TMDB show (/eps or /api/episodes) -
+     cached per (provider, id, season) so 1000+ ep & multi-season shows load fast. */
+  if (path === '/eps' || path === '/api/episodes') {
     const id = u.searchParams.get('tmdb') || u.searchParams.get('id') || '';
+    const se = u.searchParams.get('se') || u.searchParams.get('season');
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
     if (!id) return res.end('{"ok":false,"seasons":[]}');
     try {
-      const v = await within(20000, function () { return tmdbEpisodes(id); }, null);
+      const v = await within(20000, function () { return tmdbEpisodes(id, se); }, null);
       const body = JSON.stringify(v || { ok: false, seasons: [] });
       if (v && v.ok !== false) {
         setCatalogCached(req.url, 200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, body, CATALOG_TTL);
+      }
+      if (se != null && !EPS_CACHE.has(String(id).trim())) {
+        setTimeout(function () { tmdbEpisodes(id, null).catch(function () {}); }, 25).unref();
       }
       return res.end(body);
     } catch (e) {
@@ -4138,7 +4192,8 @@ async function handle(req, res){
     try {
       /* Non-blocking TMDB proxy: short AbortController timeout + disk cache +
          retry-with-backoff + graceful fallback so TMDB outages never block UI. */
-      const r = await tmdbClient.tmdbJson(tgt.href, { timeoutMs: 3800, retries: 2, allowFallback: true });
+      const isSeasonReq = /\/season\/\d+/i.test(tgt.pathname);
+      const r = await tmdbClient.tmdbJson(tgt.href, { timeoutMs: isSeasonReq ? 8500 : 4200, retries: 2, allowFallback: true });
       const body = r.body;
       const cType = (r.headers && r.headers['content-type']) || 'application/json; charset=utf-8';
       const hdrs = {

@@ -31,6 +31,7 @@
     tabData: {},
     catByTab: { movies: "All", series: "All", anime: "All" },
     detailCache: new Map(),
+    epCache: new Map(),
     lastPlayed: null,
     quality: 0,
     autoplay: true,
@@ -1743,7 +1744,7 @@
   }
 
   function epRangesMarkup(total, activeIdx, attr) {
-    var ranges = chunkRanges(total, 50);
+    var ranges = chunkRanges(total, 100);
     if (ranges.length <= 1) return "";
     return '<div class="ep-range-tabs" role="tablist" aria-label="Episode ranges">' + ranges.map(function (r, idx) {
       return '<button type="button" class="ep-range-tab' + (idx === activeIdx ? " on" : "") + '" ' + attr + '="' + idx + '">' + r.label + "</button>";
@@ -1753,7 +1754,7 @@
   function epGridMarkup(data, se, chunkIdx) {
     var sn = data.seasons.filter(function (x) { return x.se === se; })[0] || data.seasons[0];
     if (!sn) return "";
-    var ranges = chunkRanges(sn.maxEp, 50);
+    var ranges = chunkRanges(sn.maxEp, 100);
     var cIdx = Math.max(0, Math.min(chunkIdx != null ? chunkIdx : S.detailEpChunk, Math.max(0, ranges.length - 1)));
     S.detailEpChunk = cIdx;
     var cur = ranges[cIdx] || { start: 1, end: sn.maxEp };
@@ -4938,6 +4939,8 @@
     var s = data.s;
     var baseTitle = s.title || (data.item && data.item.t) || "SuperBox";
     var po = mediaUrl(s.cover) || (data.item && data.item.poster) || "";
+    var subjectId = s.subjectId || (data.item && data.item.id) || "";
+    var detailPath = s.detailPath || (data.item && data.item.dp) || "";
     var mappedSeasons = (data.seasons || []).map(function (sn) {
       var eps = [];
       for (var i = 1; i <= (sn.maxEp || 0); i++) {
@@ -4945,12 +4948,46 @@
       }
       return { season: sn.se, maxEp: sn.maxEp || 0, episodes: eps };
     });
+    var activeHint = null;
+    if (S.playback && String(S.playback.id || "") === String(subjectId)) {
+      activeHint = { season: Number(S.playback.se) || 1, episode: Number(S.playback.ep) || 1, title: "Episode " + (Number(S.playback.ep) || 1) };
+    } else if (S.lastPlayed && String(S.lastPlayed.id || "") === String(subjectId)) {
+      activeHint = { season: Number(S.lastPlayed.se) || 1, episode: Number(S.lastPlayed.ep) || 1, title: "Episode " + (Number(S.lastPlayed.ep) || 1) };
+    }
+    var initSe = (activeSeason !== "" && activeSeason != null && isFinite(Number(activeSeason)))
+      ? Number(activeSeason)
+      : ((mappedSeasons[0] && mappedSeasons[0].season != null) ? mappedSeasons[0].season : 1);
+    var totalEps = mappedSeasons.reduce(function (a, x) { return a + (x.maxEp || 0); }, 0) || Number(data.totalEpisodes || s.totalEpisodes) || 0;
+
+    async function fetchMbSeason(se) {
+      var cacheKey = "mb:" + subjectId + ":s" + se;
+      var cached = S.epCache && S.epCache.get(cacheKey);
+      if (cached && cached.length) return cached;
+      if (!subjectId && !detailPath) return [];
+      try {
+        var j = await api("episodes?subjectId=" + enc(subjectId) + "&detailPath=" + enc(detailPath) + "&se=" + enc(se) + (baseTitle ? "&title=" + enc(baseTitle) : ""));
+        var seasons = (j && Array.isArray(j.seasons)) ? j.seasons : [];
+        var hit = seasons.filter(function (x) { return Number(x.se) === Number(se); })[0] || seasons[0];
+        var max = hit ? Math.min(2000, Math.max(0, Number(hit.maxEp) || (Array.isArray(hit.episodes) ? hit.episodes.length : 0))) : 0;
+        var out = [];
+        for (var i = 1; i <= max; i++) out.push({ season: se, episode: i, title: "Episode " + i });
+        if (out.length && S.epCache) S.epCache.set(cacheKey, out);
+        return out;
+      } catch (e) { return []; }
+    }
+
     window.SBPick.openBatchEpisodePicker({
       seriesTitle: baseTitle,
       poster: po,
       seasons: mappedSeasons,
-      initialSeason: activeSeason || (mappedSeasons[0] && mappedSeasons[0].season) || 1,
+      initialSeason: initSe,
+      totalEpisodes: totalEps,
+      activeEpisode: activeHint,
+      playable: true,
+      chunkSize: 100,
       existingDownloads: DL.items || [],
+      fetchSeason: fetchMbSeason,
+      resolveEpisodes: fetchMbSeason,
       onQueueEpisodes: function (selectedList, chosenHeight) {
         var jobs = selectedList.map(function (ep) {
           return function (qh) {

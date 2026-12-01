@@ -1363,12 +1363,65 @@
     }
   }
 
-  /* Full season/episode map for a TMDB show (series player selector). One
-     request carries every season with every episode; the backend caches it. */
-  async function eps(tmdbId, ms) {
+  var EP_MEM_CACHE = new Map();
+  var EP_INFLIGHT = new Map();
+  function epMemKey(provider, id, se) {
+    return String(provider || 'tmdb') + ':' + String(id || '') + ':s' + (se != null ? String(se) : 'all');
+  }
+  function epMemGet(key) {
+    var hit = EP_MEM_CACHE.get(key);
+    if (hit && (Date.now() - hit.at) < 15 * 60 * 1000) return hit.v;
+    return null;
+  }
+  function epMemSet(key, val) {
+    if (!val) return;
+    if (EP_MEM_CACHE.size > 160) EP_MEM_CACHE.delete(EP_MEM_CACHE.keys().next().value);
+    EP_MEM_CACHE.set(key, { at: Date.now(), v: val });
+  }
+
+  /* Full season/episode map for a TMDB show (series player selector). Supports
+     active-season priority (?se=) plus per-(provider, id, season) memory cache. */
+  async function eps(tmdbId, msOrOpts) {
     if (!tmdbId) return null;
+    var opts = typeof msOrOpts === 'number' ? { timeoutMs: msOrOpts } : (msOrOpts || {});
+    var se = opts.season != null && isFinite(Number(opts.season)) ? Number(opts.season) : null;
+    var key = epMemKey('tmdb', tmdbId, se);
+    var cached = epMemGet(key);
+    if (cached) return cached;
+    if (se != null) {
+      var allCached = epMemGet(epMemKey('tmdb', tmdbId, null));
+      if (allCached && Array.isArray(allCached.seasons)) {
+        var foundSn = allCached.seasons.filter(function (s) { return s && Number(s.n) === se; })[0];
+        if (foundSn && Array.isArray(foundSn.eps) && foundSn.eps.length) {
+          var singleHit = { ok: true, id: String(tmdbId), name: allCached.name || '', seasons: [foundSn] };
+          epMemSet(key, singleHit);
+          return singleHit;
+        }
+      }
+    }
+    if (EP_INFLIGHT.has(key)) return EP_INFLIGHT.get(key);
     var B = await base();
-    try { return await fetchJSON(B + '/eps?tmdb=' + enc(tmdbId), ms || 15000); } catch (e) { return null; }
+    var work = (async function () {
+      try {
+        var qs = 'tmdb=' + enc(tmdbId) + (se != null ? '&se=' + enc(se) : '');
+        var res = await fetchJSON(B + '/eps?' + qs, opts.timeoutMs || (se != null ? 10000 : 16000));
+        if (res && res.ok && Array.isArray(res.seasons) && res.seasons.length) {
+          epMemSet(key, res);
+          res.seasons.forEach(function (sn) {
+            if (sn && Array.isArray(sn.eps) && sn.eps.length) {
+              epMemSet(epMemKey('tmdb', tmdbId, sn.n), { ok: true, id: String(tmdbId), name: res.name || '', seasons: [sn] });
+            }
+          });
+        }
+        return res;
+      } catch (e) {
+        return null;
+      } finally {
+        EP_INFLIGHT.delete(key);
+      }
+    })();
+    EP_INFLIGHT.set(key, work);
+    return work;
   }
 
   /* ---------------- thumbnails ---------------- */
@@ -1507,7 +1560,7 @@
       var hit = tmdbLsGet(key, false);
       if (hit) return hit;
     }
-    var timeoutMs = Math.max(1500, Math.min(8000, Number(opts.timeoutMs) || 4500));
+    var timeoutMs = Math.max(1500, Math.min(15000, Number(opts.timeoutMs) || (/\/season\//i.test(clean) ? 8500 : 4500)));
     var retries = opts.retries != null ? opts.retries : 1;
     var B = await base();
     var backoffs = [250, 600];
