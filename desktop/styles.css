@@ -3497,3 +3497,63 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 [data-pi-sub="sm"] video::cue { font-size: 0.9em; }
 [data-pi-sub="md"] video::cue { font-size: 1.15em; }
 [data-pi-sub="lg"] video::cue { font-size: 1.45em; }
+
+/* ---------------- Phase 1: More Content Two-Step Vault & Private Hub ---------------- */
+.vault-pass-box { text-align: center; }
+.vault-input-wrap {
+  position: relative; display: flex; align-items: center; margin: 4px 0 10px;
+}
+.vault-input-wrap input {
+  width: 100%; padding: 12px 44px 12px 14px; border-radius: 13px;
+  background: #0d1018; border: 1px solid var(--line-2); color: var(--text);
+  font-size: 14px; outline: none; user-select: text;
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+.vault-input-wrap input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-glow); }
+.vault-eye {
+  position: absolute; right: 6px; width: 34px; height: 34px; border-radius: 10px;
+  display: grid; place-items: center; border: 0; background: transparent;
+  color: var(--muted); cursor: pointer;
+}
+.vault-eye:hover { color: var(--text); background: rgba(255, 255, 255, 0.08); }
+.vault-err {
+  color: var(--danger); font-size: 12.5px; font-weight: 700; margin: 4px 0 8px; min-height: 18px;
+}
+.vault-actions { justify-content: center; }
+@keyframes sbShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  18% { transform: translate3d(-9px, 0, 0); }
+  36% { transform: translate3d(8px, 0, 0); }
+  54% { transform: translate3d(-6px, 0, 0); }
+  72% { transform: translate3d(5px, 0, 0); }
+  90% { transform: translate3d(-2px, 0, 0); }
+}
+.vault-pass-box.shake { animation: sbShake 0.42s cubic-bezier(0.36, 0.07, 0.19, 0.97) both; }
+.priv-hub-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+  margin-bottom: 14px; padding: 12px 16px; border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line);
+}
+.priv-tabs { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.priv-tab-btn {
+  border: 1px solid var(--line); background: rgba(255, 255, 255, 0.05); color: var(--muted);
+  border-radius: 999px; padding: 7px 14px; font-size: 12.5px; font-weight: 750; cursor: pointer;
+  transition: background .18s ease, border-color .18s ease, color .18s ease, transform .18s var(--ease-spring);
+}
+.priv-tab-btn:hover { color: var(--text); border-color: var(--line-2); }
+.priv-tab-btn.active {
+  background: linear-gradient(135deg, rgba(255, 77, 125, 0.24), rgba(168, 85, 247, 0.18));
+  border-color: rgba(255, 77, 125, 0.5); color: #fff;
+}
+.priv-lock-btn {
+  border: 1px solid rgba(255, 92, 114, 0.35); background: rgba(255, 92, 114, 0.12);
+  color: #ffb3bf; border-radius: 999px; padding: 7px 14px; font-size: 12px; font-weight: 750; cursor: pointer;
+}
+.priv-lock-btn:hover { background: rgba(255, 92, 114, 0.22); color: #fff; }
+.priv-search-box { margin-bottom: 18px; }
+[data-theme="light"] .vault-input-wrap input { background: rgba(15, 23, 42, 0.05); border-color: rgba(15, 23, 42, 0.14); color: #0f172a; }
+[data-theme="light"] .vault-eye:hover { background: rgba(15, 23, 42, 0.08); }
+[data-theme="light"] .priv-hub-head { background: rgba(15, 23, 42, 0.035); border-color: rgba(15, 23, 42, 0.1); }
+[data-theme="light"] .priv-tab-btn { background: rgba(15, 23, 42, 0.05); border-color: rgba(15, 23, 42, 0.12); color: #475569; }
+[data-theme="light"] .priv-tab-btn.active { background: rgba(219, 39, 119, 0.13); border-color: rgba(219, 39, 119, 0.42); color: #9d174d; }
+[data-theme="light"] .priv-lock-btn { background: rgba(225, 29, 72, 0.1); border-color: rgba(225, 29, 72, 0.3); color: #be123c; }

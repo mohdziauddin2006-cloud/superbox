@@ -156,7 +156,9 @@
 
     function paint() {
       var q = state.q.toLowerCase();
+      var vaultOk = !!(window.SBVault && window.SBVault.isUnlocked && window.SBVault.isUnlocked());
       var list = S.filter(function (x) {
+        if (x.adult && !vaultOk) return false;
         if (state.kind !== 'all' && x.k !== state.kind) return false;
         if (!q) return true;
         return (x.n + ' ' + x.note + ' ' + x.r + ' ' + hostOf(x.u)).toLowerCase().indexOf(q) >= 0;
@@ -198,11 +200,10 @@
       if (!item) return;
       if (item.adult) {
         var go = function () { open(item, opts); };
-        if (typeof window.SBRequireAge === 'function') { window.SBRequireAge('Adult source directory', go); return; }
-        if (window.SBAndroid && typeof window.SBAndroid.requireAge18 === 'function') { window.SBAndroid.requireAge18('Adult source directory', go); return; }
-        var ok = false;
-        try { ok = window.confirm('This source is for adults only (18+). Continue?'); } catch (err) {}
-        if (!ok) return;
+        if (window.SBVault && typeof window.SBVault.open === 'function') { window.SBVault.open(go); return; }
+        if (typeof window.SBRequireAge === 'function') { window.SBRequireAge('Private Content', go); return; }
+        if (window.SBAndroid && typeof window.SBAndroid.requireAge18 === 'function') { window.SBAndroid.requireAge18('Private Content', go); return; }
+        return;
       }
       open(item, opts);
     });

@@ -26,6 +26,7 @@
   var sheet = document.getElementById("sheet");
   var dlDelModal = document.getElementById("dlDelModal");
   var drawer = document.getElementById("navDrawer");
+  var vaultPassModal = document.getElementById("vaultPassModal");
   var ageGate = document.getElementById("ageGateModal");
   var detail = document.getElementById("detail");
   var searchPage = document.getElementById("searchPage");
@@ -53,6 +54,7 @@
   function scope() {
     var picker = document.getElementById("dlPickerBackdrop");
     if (shown(picker)) return picker;
+    if (shown(vaultPassModal)) return vaultPassModal;
     if (shown(ageGate)) return ageGate;
     if (shown(dlDelModal)) return dlDelModal;
     if (shown(drawer)) return drawer;
@@ -281,7 +283,7 @@
         .observe(el, { attributes: true, attributeFilter: ["class", "aria-hidden"] });
     } catch (e) {}
   }
-  [ageGate, dlDelModal, drawer, sheet].forEach(watchSurface);
+  [vaultPassModal, ageGate, dlDelModal, drawer, sheet].forEach(watchSurface);
 
   if (view && window.MutationObserver) {
     try {

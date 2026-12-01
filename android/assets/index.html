@@ -131,7 +131,7 @@ try {
   <div class="nav-drawer-body">
     <div class="nav-drawer-label">Browse</div>
     <div class="nav-drawer-list">
-      <button type="button" class="nd-item on" data-nav="home"><span>Home</span><em>Unified Safe / Deep Search</em></button>
+      <button type="button" class="nd-item on" data-nav="home"><span>Home</span><em>Family-safe movies, TV &amp; anime</em></button>
       <button type="button" class="nd-item" data-nav="spotlight"><span>Spotlight</span><em>Curated blockbusters</em></button>
       <button type="button" class="nd-item" data-nav="movies"><span>Movies</span><em>Cinema &amp; box office</em></button>
       <button type="button" class="nd-item" data-nav="series"><span>Series</span><em>TV shows &amp; seasons</em></button>
@@ -145,30 +145,50 @@ try {
       <button type="button" class="nd-item" data-nav="reading"><span>Reading</span><em>Kid-safe manga &amp; books</em></button>
       <button type="button" class="nd-item" data-nav="downloads"><span>Downloads</span><em>Saved videos &amp; downloads</em></button>
       <button type="button" class="nd-item" data-nav="me"><span>Profile &amp; Settings</span><em>Theme, Shield &amp; preferences</em></button>
-    </div>
-    <div class="nav-drawer-label adult-lbl">18+ Isolated Vault</div>
-    <div class="nav-drawer-list">
-      <button type="button" class="nd-item adult" data-nav="adult-video"><span>18+ Video</span><em>Age-gated video vault</em></button>
-      <button type="button" class="nd-item adult" data-nav="adult-reading"><span>18+ Reading</span><em>Hentai20 · nHentai</em></button>
+      <button type="button" class="nd-item" data-nav="more-content"><span>More Content</span><em>PIN-protected private collections</em></button>
     </div>
   </div>
 </aside>
 
-<!-- 18+ DARK-GLASS AGE-GATE MODAL -->
+<!-- STEP 1: MORE CONTENT PASSWORD MODAL (volatile per-visit lock) -->
+<div id="vaultPassModal" class="age-modal hidden" role="dialog" aria-modal="true" aria-labelledby="vaultPassTitle">
+  <div class="age-card vault-card">
+    <button id="vaultPassX" class="age-x" type="button" aria-label="Close password prompt" title="Close (Esc)">&#215;</button>
+    <span class="age-kicker">PROTECTED ACCESS</span>
+    <h3 id="vaultPassTitle">More Content</h3>
+    <p>Enter the access password to view More Content. Access locks automatically when you return to the main app.</p>
+    <form id="vaultPassForm" autocomplete="off">
+      <div class="vault-input-wrap">
+        <input id="vaultPassInput" type="password" placeholder="Enter access password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Access password" />
+        <button id="vaultPassEye" class="vault-eye" type="button" aria-label="Show password" aria-pressed="false" title="Show password">
+          <svg class="eye-open" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+          <svg class="eye-shut hidden" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M10.6 10.6A3 3 0 0 0 13.4 13.4"/><path d="M9.9 5.2A10.7 10.7 0 0 1 12 5.5c6.2 0 10 6.5 10 6.5a18.2 18.2 0 0 1-4.1 4.8"/><path d="M6.3 6.3A18.3 18.3 0 0 0 2 12s3.8 6.5 10 6.5c1.7 0 3.3-.4 4.7-1"/></svg>
+        </button>
+      </div>
+      <div id="vaultPassErr" class="vault-err hidden" role="alert">Incorrect password. Please try again.</div>
+      <div class="age-actions">
+        <button id="vaultPassCancel" class="btn-ghost" type="button">Cancel</button>
+        <button id="vaultPassSubmit" class="btn-primary" type="submit">Unlock</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- STEP 2: 18+ AGE VERIFICATION MODAL -->
 <div id="ageGateModal" class="age-modal hidden" role="dialog" aria-modal="true" aria-labelledby="ageGateTitle">
   <div class="age-card">
     <button id="ageGateX" class="age-x" type="button" aria-label="Close age verification" title="Close (Esc)">&#215;</button>
     <div class="age-badge">18+</div>
-    <span class="age-kicker">ADULT CONTENT VERIFICATION</span>
-    <h3 id="ageGateTitle">Confirm you are 18 or older</h3>
-    <p id="ageGateSub">This area is isolated from standard Reading, Kids, and Safe Search. Confirmation lasts for this session only.</p>
+    <span class="age-kicker">AGE VERIFICATION</span>
+    <h3 id="ageGateTitle">18+ Age Verification</h3>
+    <p id="ageGateSub">Please confirm that you are 18 years or older to view adult material inside More Content.</p>
     <div class="age-points">
-      <div><span>Isolation</span><b>Hidden from Kids &amp; Reading</b></div>
-      <div><span>Privacy</span><b>Shield routed · Zero history</b></div>
+      <div><span>Isolation</span><b>Hidden from family tabs</b></div>
+      <div><span>Auto-Lock</span><b>Re-locks on exit or restart</b></div>
     </div>
     <div class="age-actions">
-      <button id="ageGateCancel" class="btn-ghost" type="button">Go Back</button>
-      <button id="ageGateConfirm" class="btn-primary age-confirm-btn" type="button">I am 18+ — Enter</button>
+      <button id="ageGateCancel" class="btn-ghost" type="button">No, Go Back</button>
+      <button id="ageGateConfirm" class="btn-primary age-confirm-btn" type="button">Yes, Continue</button>
     </div>
   </div>
 </div>

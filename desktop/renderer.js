@@ -188,12 +188,12 @@
     }
     var addedAdultDiv = false;
     overflowBtns.forEach(function (srcBtn, idx) {
-      var isAdult = srcBtn.classList.contains('nav-adult');
-      if (isAdult && !addedAdultDiv && idx > 0) {
+      var isPriv = srcBtn.getAttribute('data-sec') === 'more-content';
+      if (isPriv && !addedAdultDiv && idx > 0) {
         menu.appendChild(el('div', 'nav-more-div'));
       }
-      if (isAdult) addedAdultDiv = true;
-      var mi = el('button', 'nav-more-item' + (isAdult ? ' nav-adult' : '') + (srcBtn.classList.contains('active') ? ' active' : ''), srcBtn.textContent);
+      if (isPriv) addedAdultDiv = true;
+      var mi = el('button', 'nav-more-item' + (srcBtn.classList.contains('active') ? ' active' : ''), srcBtn.textContent);
       mi.type = 'button';
       mi.setAttribute('role', 'menuitem');
       mi.setAttribute('data-sec', srcBtn.getAttribute('data-sec') || '');
@@ -241,51 +241,168 @@
     ind.style.transform = 'translate3d(' + active.offsetLeft + 'px, 0, 0)';
   }
 
-  /* ---------------- 18+ dark-glass Age-Gate (session-scoped) ---------------- */
-  var AGE18_KEY = 'sb.age18.ok';
+  /* ---------------- Two-Step More Content Vault (Volatile per-visit only) ---------------- */
+  try { sessionStorage.removeItem('sb.age18.ok'); } catch (e) {}
+  var VAULT_PASSWORD = 'superbox@123';
+  var vaultUnlocked = false;
+  var vaultPendingCb = null;
+
+  function isPrivateSection(sec) {
+    return sec === 'more-content' || sec === 'adult' || sec === 'adult-reading' || sec === 'private-search' || sec === 'private-downloads';
+  }
   function hasAge18() {
-    try { return sessionStorage.getItem(AGE18_KEY) === '1'; } catch (e) { return false; }
+    return vaultUnlocked === true;
   }
-  function setAge18Ok() {
-    try { sessionStorage.setItem(AGE18_KEY, '1'); } catch (e) {}
+  function lockVault() {
+    vaultUnlocked = false;
+    state.searchMode = 'safe';
+    try { if (typeof DL !== 'undefined') DL.showAdult = false; } catch (e) {}
+    var pInp = $('#vaultPassInput');
+    if (pInp) pInp.value = '';
+    try {
+      if (window.READER && window.READER.close) window.READER.close();
+    } catch (e) {}
   }
-  var ageGateCb = null;
-  function closeAgeGate() {
+  function closePassGate() {
+    var m = $('#vaultPassModal');
+    if (m) m.classList.add('hidden');
+    var pInp = $('#vaultPassInput');
+    if (pInp) { pInp.value = ''; pInp.type = 'password'; }
+    var err = $('#vaultPassErr');
+    if (err) err.classList.add('hidden');
+    var eye = $('#vaultPassEye');
+    if (eye) {
+      eye.setAttribute('aria-pressed', 'false');
+      eye.setAttribute('aria-label', 'Show password');
+      var eo = eye.querySelector('.eye-open'); if (eo) eo.classList.remove('hidden');
+      var es = eye.querySelector('.eye-shut'); if (es) es.classList.add('hidden');
+    }
+  }
+  function closeAgeGate(returnHome) {
     var m = $('#ageGateModal');
     if (m) m.classList.add('hidden');
-    ageGateCb = null;
+    vaultPendingCb = null;
+    if (returnHome && !vaultUnlocked && isPrivateSection(state.section)) {
+      renderSection('home');
+    }
   }
-  function requireAge18(reason, onOk) {
-    if (hasAge18()) { if (typeof onOk === 'function') onOk(); return; }
+  function openAgeConfirm(onOk) {
     var m = $('#ageGateModal');
-    if (!m) { setAge18Ok(); if (typeof onOk === 'function') onOk(); return; }
-    ageGateCb = onOk || null;
+    if (!m) return;
+    vaultPendingCb = onOk || null;
     var t = $('#ageGateTitle');
     var sub = $('#ageGateSub');
-    if (t) t.textContent = reason && reason.title ? reason.title : 'Confirm you are 18 or older';
-    if (sub) sub.textContent = reason && reason.desc
-      ? reason.desc
-      : 'This area contains explicit adult material and is strictly isolated from standard Reading, Kids, and Safe Search. Confirmation lasts for this session only.';
+    if (t) t.textContent = '18+ Age Verification';
+    if (sub) sub.textContent = 'Please confirm that you are 18 years or older to access More Content. Access locks automatically when you return to Home or close SuperBox.';
     m.classList.remove('hidden');
+    var okBtn = $('#ageGateConfirm');
+    if (okBtn) setTimeout(function () { try { okBtn.focus(); } catch (e) {} }, 30);
+  }
+  function openPassGate(onOk) {
+    var m = $('#vaultPassModal');
+    if (!m) return;
+    vaultPendingCb = onOk || null;
+    var pInp = $('#vaultPassInput');
+    var err = $('#vaultPassErr');
+    var eye = $('#vaultPassEye');
+    if (pInp) { pInp.value = ''; pInp.type = 'password'; }
+    if (err) err.classList.add('hidden');
+    if (eye) {
+      eye.setAttribute('aria-pressed', 'false');
+      eye.setAttribute('aria-label', 'Show password');
+      var eo = eye.querySelector('.eye-open'); if (eo) eo.classList.remove('hidden');
+      var es = eye.querySelector('.eye-shut'); if (es) es.classList.add('hidden');
+    }
+    m.classList.remove('hidden');
+    requestAnimationFrame(function () {
+      if (pInp) try { pInp.focus(); } catch (e) {}
+    });
+  }
+  function requireAge18(reason, onOk) {
+    var cb = typeof reason === 'function' ? reason : onOk;
+    if (vaultUnlocked) { if (typeof cb === 'function') cb(); return; }
+    openPassGate(cb);
   }
   window.SBRequireAge = requireAge18;
+  window.SBVault = {
+    isUnlocked: hasAge18,
+    lock: lockVault,
+    open: function (onOk) {
+      if (vaultUnlocked) { if (typeof onOk === 'function') onOk(); return; }
+      openPassGate(onOk || function () { renderSection('adult'); });
+    }
+  };
 
   function wireAgeGate() {
+    var pm = $('#vaultPassModal');
+    if (pm && !pm.dataset.wired) {
+      pm.dataset.wired = '1';
+      var form = $('#vaultPassForm');
+      var pInp = $('#vaultPassInput');
+      var eye = $('#vaultPassEye');
+      var pCancel = $('#vaultPassCancel');
+      var pX = $('#vaultPassCloseX');
+      var pBox = pm.querySelector('.vault-pass-box');
+      if (eye && pInp) {
+        eye.onclick = function () {
+          var show = pInp.type === 'password';
+          pInp.type = show ? 'text' : 'password';
+          eye.setAttribute('aria-pressed', show ? 'true' : 'false');
+          eye.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+          var eo = eye.querySelector('.eye-open'); if (eo) eo.classList.toggle('hidden', show);
+          var es = eye.querySelector('.eye-shut'); if (es) es.classList.toggle('hidden', !show);
+        };
+      }
+      if (form) {
+        form.onsubmit = function (ev) {
+          ev.preventDefault();
+          var val = String((pInp && pInp.value) || '').trim().toLowerCase();
+          if (val !== VAULT_PASSWORD) {
+            vaultUnlocked = false;
+            var err = $('#vaultPassErr');
+            if (err) err.classList.remove('hidden');
+            if (pBox) {
+              pBox.classList.remove('shake');
+              void pBox.offsetWidth;
+              pBox.classList.add('shake');
+            }
+            if (pInp) { pInp.focus(); pInp.select(); }
+            return;
+          }
+          var fn = vaultPendingCb;
+          closePassGate();
+          openAgeConfirm(fn);
+        };
+      }
+      var cancelPass = function () {
+        vaultPendingCb = null;
+        closePassGate();
+        if (isPrivateSection(state.section)) renderSection('home');
+      };
+      if (pCancel) pCancel.onclick = cancelPass;
+      if (pX) pX.onclick = cancelPass;
+      pm.addEventListener('click', function (e) { if (e.target === pm) cancelPass(); });
+    }
+
     var m = $('#ageGateModal');
     if (!m || m.dataset.wired) return;
     m.dataset.wired = '1';
     var ok = $('#ageGateConfirm');
     var cancel = $('#ageGateCancel');
     if (ok) ok.onclick = function () {
-      var fn = ageGateCb;
-      setAge18Ok();
-      closeAgeGate();
+      var fn = vaultPendingCb;
+      vaultUnlocked = true;
+      closeAgeGate(false);
       if (typeof fn === 'function') fn();
     };
-    if (cancel) cancel.onclick = closeAgeGate;
+    var cancelAge = function () {
+      vaultUnlocked = false;
+      closeAgeGate(true);
+    };
+    if (cancel) cancel.onclick = cancelAge;
     var x = $('#ageGateCloseX');
-    if (x) x.onclick = closeAgeGate;
-    m.addEventListener('click', function (e) { if (e.target === m) closeAgeGate(); });
+    if (x) x.onclick = cancelAge;
+    m.addEventListener('click', function (e) { if (e.target === m) cancelAge(); });
   }
 
   /* ---------------- chunked episode range helper (1-50, 51-100, 101+) ---------------- */
@@ -1551,13 +1668,13 @@
     watchVpn();
   }
 
-  /* Unified Home Search Bar with animated Safe / Deep pill toggle */
+  /* Unified Family Home Search Bar (100% Safe unless unlocked inside More Content) */
   function homeSearchBar(initialQuery) {
     var wrap = el('div', 'home-search-wrap');
     var form = document.createElement('form');
     form.id = 'homeSearchBar';
     form.className = 'home-search-bar';
-    form.setAttribute('data-search-mode', state.searchMode || 'safe');
+    form.setAttribute('data-search-mode', 'safe');
     form.autocomplete = 'off';
     form.innerHTML = '<svg class="home-search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.4-3.4"></path></svg>';
     var inp = document.createElement('input');
@@ -1567,31 +1684,12 @@
     inp.autocapitalize = 'off';
     inp.spellcheck = false;
     inp.value = initialQuery || '';
-    inp.placeholder = state.searchMode === 'deep'
-      ? 'Deep Search across standard + expanded 18+ catalogs...'
-      : 'Search movies, series, anime, K-drama, web series, reading...';
+    inp.placeholder = 'Search movies, series, anime, K-drama, web series, reading...';
     form.appendChild(inp);
 
     var aiBarPill = el('span', 'ai-search-pill');
     aiBarPill.innerHTML = '<i class="ai-spark-dot" aria-hidden="true">\u2726</i> AI Smart Search';
     form.appendChild(aiBarPill);
-
-    var toggle = el('div', 'search-mode-toggle');
-    toggle.id = 'homeSearchMode';
-    toggle.setAttribute('role', 'group');
-    toggle.setAttribute('aria-label', 'Search catalog mode');
-    toggle.setAttribute('data-mode', state.searchMode || 'safe');
-    toggle.appendChild(el('span', 'search-mode-thumb'));
-
-    var bSafe = el('button', state.searchMode !== 'deep' ? 'on' : '', 'Safe');
-    bSafe.type = 'button';
-    bSafe.setAttribute('data-mode-btn', 'safe');
-    var bDeep = el('button', state.searchMode === 'deep' ? 'on' : '', 'Deep');
-    bDeep.type = 'button';
-    bDeep.setAttribute('data-mode-btn', 'deep');
-    toggle.appendChild(bSafe);
-    toggle.appendChild(bDeep);
-    form.appendChild(toggle);
 
     var submit = el('button', 'primary', 'Search');
     submit.type = 'submit';
@@ -1600,47 +1698,16 @@
 
     var hint = el('div', 'home-search-hint');
     var leftHint = el('div', 'home-search-hint-l');
-    var modeTag = el('span', 'mode-tag' + (state.searchMode === 'deep' ? ' deep' : ''),
-      state.searchMode === 'deep' ? '\u25CF Deep Search active (18+ verified)' : '\u25CF Safe Search active (Standard catalog)');
+    var modeTag = el('span', 'mode-tag', '\u25CF Safe Search active (Family catalog)');
     leftHint.appendChild(modeTag);
     var rightNote = el('span', null, 'Press Enter to search across SuperBox');
     hint.appendChild(leftHint);
     hint.appendChild(rightNote);
     wrap.appendChild(hint);
 
-    function applyMode(mode) {
-      state.searchMode = mode === 'deep' ? 'deep' : 'safe';
-      form.setAttribute('data-search-mode', state.searchMode);
-      toggle.setAttribute('data-mode', state.searchMode);
-      bSafe.classList.toggle('on', state.searchMode === 'safe');
-      bDeep.classList.toggle('on', state.searchMode === 'deep');
-      modeTag.classList.toggle('deep', state.searchMode === 'deep');
-      modeTag.textContent = state.searchMode === 'deep'
-        ? '\u25CF Deep Search active (18+ verified)'
-        : '\u25CF Safe Search active (Standard catalog)';
-      inp.placeholder = state.searchMode === 'deep'
-        ? 'Deep Search across standard + expanded 18+ catalogs...'
-        : 'Search movies, series, anime, K-drama, web series, reading...';
-      try {
-        window.dispatchEvent(new CustomEvent('sb:search-mode', { detail: { mode: state.searchMode } }));
-      } catch (e) {}
-    }
-
-    bSafe.onclick = function () { applyMode('safe'); };
-    bDeep.onclick = function () {
-      if (state.searchMode === 'deep') return;
-      requireAge18({
-        title: 'Enable Deep Search (18+)',
-        desc: 'Deep Search expands Home search across all catalogs including 18+ sources. Confirm you are 18 or older to unlock Deep mode for this session.'
-      }, function () {
-        applyMode('deep');
-        toast('Deep Search unlocked for this session.');
-      });
-    };
-
     form.onsubmit = function (e) {
       e.preventDefault();
-      runSearch(inp.value, { mode: state.searchMode, scope: 'home' });
+      runSearch(inp.value, { mode: 'safe', scope: 'home' });
     };
     return wrap;
   }
@@ -1657,7 +1724,7 @@
     cartoons:  { k: '',           t: 'Cartoons',   sub: 'Classic & modern animated series',                 ph: 'Search Cartoons...' },
     livetv:    { k: '',           t: 'Live TV',    sub: 'Live international channels & news streams',       ph: 'Filter or search Live TV channels...' },
     tube:      { k: '',           t: 'Tube',       sub: 'Ad-free video streams & trending channels',        ph: 'Search Tube...' },
-    adult:     { k: '18+ Isolated Vault', t: '18+ Video', sub: 'Age-gated adult vault \u00B7 Zero history', ph: 'Search 18+ Video...' }
+    adult:     { k: 'Private Content', t: 'More Content', sub: 'Unlocked for this visit \u00B7 Auto-locks on exit', ph: 'Search 18+ Video...' }
   };
 
   function pageHeaderBar(sec, phOverride) {
@@ -1715,38 +1782,44 @@
     if (window.READER) { try { window.READER.close(); } catch (e) {} }
     /* The SOURCES tab is strictly removed and hidden from all menus & views. */
     if (sec === 'sources') sec = 'home';
-    /* Isolate 18+ Video and 18+ Reading behind dark-glass Age-Gate */
-    if ((sec === 'adult' || sec === 'adult-reading') && !hasAge18()) {
-      requireAge18({
-        title: sec === 'adult-reading' ? 'Enter 18+ Reading Vault' : 'Enter 18+ Video Vault',
-        desc: 'This 18+ vault is completely isolated from standard Reading, Kids, and Safe Search. Confirm you are 18 or older to proceed.'
-      }, function () {
-        renderSection(sec, sub);
+    /* Isolate More Content (18+ Video, 18+ Reading, Private Search, Private Downloads) behind volatile Two-Step Unlock */
+    if (isPrivateSection(sec) && !hasAge18()) {
+      openPassGate(function () {
+        renderSection(sec === 'more-content' ? 'adult' : sec, sub);
       });
       return;
     }
-    if (sec === 'moviebox') return renderSuperBox();
+    if (sec === 'moviebox') { lockVault(); return renderSuperBox(); }
     heroStop();
     state.section = sec;
     if (sub) state.sub = sub;
     try { document.body.setAttribute('data-sec', sec); } catch (e) {}
-    document.querySelectorAll('#nav button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-sec') === sec); });
+    var navSec = isPrivateSection(sec) ? 'more-content' : sec;
+    document.querySelectorAll('#nav button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-sec') === navSec); });
     updateNavIndicator();
     var c = content();
     c.innerHTML = '';
     c.scrollTop = 0;
     if (rowIO) { try { rowIO.disconnect(); } catch (e) {} rowIO = null; }
+    if (!isPrivateSection(sec)) {
+      lockVault();
+    }
     if (sec === 'reading') {
       if (window.READER) window.READER.render(c);
       return;
     }
     if (sec === 'adult-reading') {
-      if (window.READER && window.READER.renderAdult) window.READER.renderAdult(c, { source: sub || 'hentai20' });
-      return;
+      return renderPrivateHub('reading', sub);
+    }
+    if (sec === 'private-search') {
+      return renderPrivateHub('search', sub);
+    }
+    if (sec === 'private-downloads') {
+      return renderPrivateHub('downloads', sub);
     }
     if (sec === 'downloads') { renderDownloadsPage(); return; }
     if (sec === 'livetv') return renderLive();
-    if (sec === 'adult') return renderVault();
+    if (sec === 'adult' || sec === 'more-content') return renderPrivateHub('video', sub);
 
     var stage = el('div', 'view-enter');
     if (sec === 'home') {
@@ -1917,16 +1990,104 @@
     }
   }
 
-  /* 18+ Video vault: isolated from 18+ Reading, with sub-nav chips & scoped search */
-  function renderVault() {
+  /* Unlocked More Content Private Hub: houses 18+ Video, 18+ Reading, Private Search, and Private Downloads.
+     Immediately locks again whenever the user leaves for any family section or restarts SuperBox. */
+  function buildPrivateHubHeader(activeTab) {
+    var head = el('div', 'priv-hub-head');
+    var tabs = el('div', 'priv-tabs');
+    [
+      ['video', '18+ Video', 'adult'],
+      ['reading', '18+ Reading', 'adult-reading'],
+      ['search', 'Private Search', 'private-search'],
+      ['downloads', 'Private Downloads', 'private-downloads']
+    ].forEach(function (pair) {
+      var b = el('button', 'priv-tab-btn' + (activeTab === pair[0] ? ' active' : ''), pair[1]);
+      b.type = 'button';
+      b.setAttribute('data-priv-tab', pair[0]);
+      b.onclick = function () { renderSection(pair[2]); };
+      tabs.appendChild(b);
+    });
+    head.appendChild(tabs);
+    var lockBtn = el('button', 'priv-lock-btn', 'Lock & Exit');
+    lockBtn.type = 'button';
+    lockBtn.onclick = function () {
+      lockVault();
+      renderSection('home');
+      toast('More Content locked.');
+    };
+    head.appendChild(lockBtn);
+    return head;
+  }
+
+  function renderPrivateHub(tab, sub) {
     var c = content();
-    var sub = state.sub || 'jav';
-    r34Seen = new Set();
+    if (!hasAge18()) {
+      openPassGate(function () { renderPrivateHub(tab, sub); });
+      return;
+    }
     var stage = el('div', 'view-enter');
-    stage.appendChild(pageHeaderBar('adult', 'Search in ' + vaultLabel(sub) + ' (18+)...'));
+    stage.appendChild(buildPrivateHubHeader(tab));
+
+    if (tab === 'reading') {
+      c.appendChild(stage);
+      var readMount = el('div', 'vault-read18');
+      stage.appendChild(readMount);
+      if (window.READER && window.READER.renderAdult) {
+        window.READER.renderAdult(readMount, { source: sub || 'hentai20' });
+      } else {
+        readMount.appendChild(el('div', 'empty', '18+ Reading is unavailable.'));
+      }
+      return;
+    }
+
+    if (tab === 'downloads') {
+      c.appendChild(stage);
+      DL.showAdult = true;
+      var dlPage = el('div', 'dl-page');
+      dlPage.id = 'viewPrivateDownloads';
+      stage.appendChild(dlPage);
+      renderDownloadsBody(dlPage, { privateOnly: true });
+      dlRefresh();
+      return;
+    }
+
+    if (tab === 'search') {
+      var form = document.createElement('form');
+      form.className = 'home-search-bar priv-search-box';
+      form.autocomplete = 'off';
+      var inp = document.createElement('input');
+      inp.type = 'search';
+      inp.id = 'privateSearchInput';
+      inp.placeholder = 'Private Deep Search across standard + 18+ catalogs...';
+      inp.autocomplete = 'off';
+      inp.autocapitalize = 'off';
+      inp.spellcheck = false;
+      var go = el('button', 'primary', 'Search');
+      go.type = 'submit';
+      form.appendChild(inp);
+      form.appendChild(go);
+      stage.appendChild(form);
+      var resBox = el('div', '');
+      resBox.id = 'privateSearchResults';
+      stage.appendChild(resBox);
+      c.appendChild(stage);
+      form.onsubmit = function (ev) {
+        ev.preventDefault();
+        var q = inp.value.trim();
+        if (!q) return;
+        runPrivateSearch(resBox, q);
+      };
+      setTimeout(function () { try { inp.focus(); } catch (e) {} }, 40);
+      return;
+    }
+
+    var curSub = sub || state.sub || 'jav';
+    state.sub = curSub;
+    r34Seen = new Set();
+    stage.appendChild(pageHeaderBar('adult', 'Search in ' + vaultLabel(curSub) + ' (18+)...'));
     var bar = el('div', 'subnav');
     (Z.VAULT_GROUPS || []).forEach(function (g) {
-      var b = el('button', 'chip' + (g.id === sub ? ' active' : ''), g.t);
+      var b = el('button', 'chip' + (g.id === curSub ? ' active' : ''), g.t);
       b.type = 'button';
       b.setAttribute('data-vsub', g.id);
       b.onclick = function (ev) { ev.preventDefault(); state.sub = g.id; renderSection('adult'); };
@@ -1934,17 +2095,42 @@
     });
     stage.appendChild(bar);
     c.appendChild(stage);
-    /* The 18+ Reading room is a dedicated, age-gated reader built from the
-       Hentai20 and nHentai native adapters. It never shares a provider,
-       title or cover with the general Reading room. */
-    if (sub === 'read18') {
+    if (curSub === 'read18') {
       var rh = el('div', 'vault-read18');
       stage.appendChild(rh);
-      if (window.READER) window.READER.render(rh, { adult: true });
+      if (window.READER && window.READER.renderAdult) window.READER.renderAdult(rh, { source: 'hentai20' });
+      else if (window.READER) window.READER.render(rh, { adult: true });
       else stage.appendChild(el('div', 'empty', 'Reading is unavailable.'));
       return;
     }
-    paintRows(stage, rowsFor('adult', sub));
+    paintRows(stage, rowsFor('adult', curSub));
+  }
+
+  async function runPrivateSearch(resHost, q) {
+    if (!hasAge18() || !resHost) return;
+    resHost.innerHTML = '';
+    resHost.appendChild(resultsHead(q, 'Private Deep Search \u00B7 Standard + Isolated 18+ catalogs'));
+    var dedupe = SC.dedupeItems || function (a) { return a; };
+    var tasks = [
+      mbSearch(q).catch(function () { return []; }),
+      tmdbSearch(q, false).catch(function () { return []; }),
+      SC.search(q, 'adult', 'jav').catch(function () { return []; }),
+      SC.search(q, 'adult', 'eporner').catch(function () { return []; }),
+      SC.search(q, 'adult', 'hentai').catch(function () { return []; })
+    ];
+    var res = await Promise.all(tasks);
+    if (!hasAge18() || !resHost.isConnected) return;
+    var deepMerged = dedupe((res[2] || []).concat(res[3] || [], res[4] || []));
+    var defs = [
+      ['18+ Vault (Private)', deepMerged],
+      ['Spotlight', dedupe(res[0])],
+      ['Movies & Series', dedupe(res[1])]
+    ];
+    await paintResultRows(resHost, defs, {
+      q: q,
+      partition: 'isolated',
+      scope: 'private'
+    });
   }
 
   var liveChs = [];
@@ -2844,7 +3030,7 @@
         season: opts.season != null ? opts.season : (state.series ? state.series.season : undefined),
         episode: opts.episode != null ? opts.episode : (state.series ? state.series.episode : undefined),
         poster: poster,
-        adult: !!opts.adult || state.section === 'adult'
+        adult: !!opts.adult || isPrivateSection(state.section)
       }).catch(function () {});
     }
     var ep0 = playEpoch;
@@ -4080,7 +4266,7 @@
       variants: curVariants,
       audio: curAudioLbl,
       seriesTitle: curSeriesTitle,
-      adult: !!opts.adult || state.section === 'adult',
+      adult: !!opts.adult || isPrivateSection(state.section),
       season: curSe,
       episode: curEp,
       ref: opts.ref || '',
@@ -4299,7 +4485,7 @@
       quality: 'Auto',
       variants: [],
       seriesTitle: (state.series && state.series.title) || (state.current && state.current.mt === 'tv' ? state.current.t : '') || '',
-      adult: !!opts.adult || state.section === 'adult',
+      adult: !!opts.adult || isPrivateSection(state.section),
       season: curSe,
       episode: curEp,
       meta: state.current ? {
@@ -5254,20 +5440,17 @@
     return raw.map(normTmdb);
   }
 
-  /* Home = Unified Search: concurrently queries ALL registered catalog providers
-     with cross-provider deduplication; Deep mode gated behind #ageGateModal. */
+  /* Home = Unified Family Search: strictly Safe catalogs & 'safe' AI partition. */
   async function superSearch(q, mode) {
-    var useMode = (mode || state.searchMode || 'safe') === 'deep' && hasAge18() ? 'deep' : 'safe';
+    lockVault();
     var c = content();
     c.innerHTML = '';
     var stage = el('div', 'view-enter');
     stage.appendChild(homeSearchBar(q));
-    stage.appendChild(resultsHead(q, useMode === 'deep'
-      ? 'Deep Search \u00B7 All standard + expanded 18+ catalogs'
-      : 'Safe Search \u00B7 Spotlight, Movies, Series, Anime, K-Drama, Web Series, Cartoons & Tube'));
+    stage.appendChild(resultsHead(q, 'Safe Search \u00B7 Spotlight, Movies, Series, Anime, K-Drama, Web Series, Cartoons & Tube'));
     c.appendChild(stage);
     try {
-      window.dispatchEvent(new CustomEvent('sb:search', { detail: { query: q, mode: useMode, scope: 'home' } }));
+      window.dispatchEvent(new CustomEvent('sb:search', { detail: { query: q, mode: 'safe', scope: 'home' } }));
     } catch (e) {}
     var tasks = [
       mbSearch(q).catch(function () { return []; }),
@@ -5278,11 +5461,6 @@
       archiveCartoonSearch(q).catch(function () { return []; }),
       SC.ytSearch(q).catch(function () { return []; })
     ];
-    if (useMode === 'deep') {
-      tasks.push(SC.search(q, 'adult', 'jav').catch(function () { return []; }));
-      tasks.push(SC.search(q, 'adult', 'eporner').catch(function () { return []; }));
-      tasks.push(SC.search(q, 'adult', 'hentai').catch(function () { return []; }));
-    }
     var res = await Promise.all(tasks);
     var dedupe = SC.dedupeItems || function (a) { return a; };
     var defs = [
@@ -5294,13 +5472,9 @@
       ['Cartoons', dedupe(res[5])],
       ['Tube', dedupe(res[6])]
     ];
-    if (useMode === 'deep') {
-      var deepMerged = dedupe((res[7] || []).concat(res[8] || [], res[9] || []));
-      defs.push(['18+ Vault (Deep)', deepMerged]);
-    }
     await paintResultRows(stage, defs, {
       q: q,
-      partition: useMode === 'deep' ? 'isolated' : 'safe',
+      partition: 'safe',
       scope: 'home'
     });
   }
@@ -5454,6 +5628,8 @@
 
   /* ---------------- settings ---------------- */
   function openSettings() {
+    lockVault();
+    if (isPrivateSection(state.section)) renderSection('home');
     var m = $('#settingsModal');
     var body = m.querySelector('.box');
     if (body) body.scrollTop = 0;
@@ -5587,7 +5763,8 @@
         if ($('#navMoreMenu') && !$('#navMoreMenu').classList.contains('hidden')) { closeNavMoreMenu(); return; }
         if (window.SBPlayit && window.SBPlayit.handleBack && window.SBPlayit.handleBack()) return;
         if ($('#dlSettingsBackdrop')) { closeDlSettings(); return; }
-        if ($('#ageGateModal') && !$('#ageGateModal').classList.contains('hidden')) { closeAgeGate(); return; }
+        if ($('#vaultPassModal') && !$('#vaultPassModal').classList.contains('hidden')) { vaultPendingCb = null; closePassGate(); if (isPrivateSection(state.section)) renderSection('home'); return; }
+        if ($('#ageGateModal') && !$('#ageGateModal').classList.contains('hidden')) { vaultUnlocked = false; closeAgeGate(true); return; }
         if ($('#dlDelModal') && !$('#dlDelModal').classList.contains('hidden')) { closeDlConfirm(); return; }
         if ($('#sourcesOverlay') && !$('#sourcesOverlay').classList.contains('hidden')) { closeSourcesDirectory(); return; }
         if ($('#vpnPanel') && $('#vpnPanel').classList.contains('open')) { closeVpnPanel(); return; }
@@ -5604,7 +5781,8 @@
       if ($('#navMoreMenu') && !$('#navMoreMenu').classList.contains('hidden')) { closeNavMoreMenu(); return true; }
       if (window.SBPlayit && window.SBPlayit.handleBack && window.SBPlayit.handleBack()) return true;
       if ($('#dlSettingsBackdrop')) { closeDlSettings(); return true; }
-      if ($('#ageGateModal') && !$('#ageGateModal').classList.contains('hidden')) { closeAgeGate(); return true; }
+      if ($('#vaultPassModal') && !$('#vaultPassModal').classList.contains('hidden')) { vaultPendingCb = null; closePassGate(); if (isPrivateSection(state.section)) renderSection('home'); return true; }
+      if ($('#ageGateModal') && !$('#ageGateModal').classList.contains('hidden')) { vaultUnlocked = false; closeAgeGate(true); return true; }
       if ($('#dlDelModal') && !$('#dlDelModal').classList.contains('hidden')) { closeDlConfirm(); return true; }
       if ($('#vpnPanel') && $('#vpnPanel').classList.contains('open')) { closeVpnPanel(); return true; }
       if ($('#updateModal') && !$('#updateModal').classList.contains('hidden')) { $('#updateModal').classList.add('hidden'); return true; }
@@ -5634,11 +5812,11 @@
         subtitles: plSubFile
       },
       setSearchMode: function (mode) {
-        if (mode === 'deep' && !hasAge18()) {
-          requireAge18({ title: 'Enable Deep Search (18+)' }, function () { state.searchMode = 'deep'; if (state.section === 'home') renderSection('home'); });
+        if (mode === 'deep') {
+          openPassGate(function () { renderSection('private-search'); });
           return;
         }
-        state.searchMode = mode === 'deep' ? 'deep' : 'safe';
+        state.searchMode = 'safe';
         if (state.section === 'home') renderSection('home');
       },
       getSearchMode: function () { return state.searchMode; },
@@ -5726,7 +5904,10 @@
     return h ? (h + 'h ' + m + 'm') : (Math.max(1, m) + ' min');
   }
   function dlBadge() {
-    var active = DL.items.filter(function (x) { return x.status === 'downloading' || x.status === 'queued'; }).length;
+    var active = DL.items.filter(function (x) {
+      if (x.adult && !hasAge18()) return false;
+      return x.status === 'downloading' || x.status === 'queued';
+    }).length;
     var b = $('#dlBadge');
     if (b) { b.textContent = String(active); b.classList.toggle('hidden', active === 0); }
     var btn = $('#dlBtn');
@@ -6040,25 +6221,6 @@
       list.appendChild(pqRow);
     }
 
-    // 18+ Vault visibility
-    var vRow = el('div', 'dl-set-row');
-    var vCopy = el('div', 'dl-set-copy');
-    vCopy.appendChild(el('b', '', '18+ Offline Vault'));
-    vCopy.appendChild(el('span', '', 'Keep age-verified downloads hidden by default'));
-    vRow.appendChild(vCopy);
-    var vaultBtn = el('button', 'dl-ctrl-btn' + (allowAdult ? ' on' : ''), allowAdult ? 'Visible' : 'Hidden');
-    vaultBtn.type = 'button';
-    vaultBtn.onclick = function () {
-      closeDlSettings();
-      if (allowAdult) { DL.showAdult = false; renderDownloadsBody(host); return; }
-      requireAge18({ title: 'Show 18+ Offline Downloads', desc: '18+ offline downloads stay isolated behind Age Verification.' }, function () {
-        DL.showAdult = true;
-        renderDownloadsBody(host);
-      });
-    };
-    vRow.appendChild(vaultBtn);
-    list.appendChild(vRow);
-
     card.appendChild(list);
     var ifaces = (DL.config && DL.config.interfaces && DL.config.interfaces.length) ? DL.config.interfaces.join(', ') : 'Default route';
     card.appendChild(el('div', 'dl-set-foot', 'Network path: ' + ifaces));
@@ -6068,11 +6230,12 @@
     document.body.appendChild(backdrop);
   }
 
-  function renderDownloadsBody(host) {
+  function renderDownloadsBody(host, opts) {
     if (!host) return;
-    var allowAdult = DL.showAdult && hasAge18();
-    var visible = DL.items.filter(function (x) { return allowAdult ? true : !x.adult; });
-    var visibleSniff = DL.sniff.filter(function (x) { return allowAdult ? true : !x.adult; });
+    if (opts && opts.privateOnly != null) host.dataset.priv = opts.privateOnly ? '1' : '';
+    var privateOnly = host.dataset.priv === '1' && hasAge18();
+    var visible = DL.items.filter(function (x) { return privateOnly ? !!x.adult : !x.adult; });
+    var visibleSniff = DL.sniff.filter(function (x) { return privateOnly ? !!x.adult : !x.adult; });
 
     var activeItems = visible.filter(function (x) { return !isItemDone(x); });
     var doneItems = visible.filter(isItemDone);
@@ -6249,6 +6412,7 @@
   }
 
   function renderDownloadsPage() {
+    lockVault();
     heroStop();
     state.section = 'downloads';
     try { document.body.setAttribute('data-sec', 'downloads'); } catch (e) {}
@@ -6260,14 +6424,16 @@
     var page = el('div', 'dl-page view-enter');
     page.id = 'viewDownloads';
     c.appendChild(page);
-    renderDownloadsBody(page);
+    renderDownloadsBody(page, { privateOnly: false });
     dlRefresh();
   }
 
   function renderDl() {
     dlBadge();
     var host = $('#viewDownloads');
-    if (host && state.section === 'downloads') renderDownloadsBody(host);
+    if (host && state.section === 'downloads') renderDownloadsBody(host, { privateOnly: false });
+    var privHost = $('#viewPrivateDownloads');
+    if (privHost && state.section === 'private-downloads' && hasAge18()) renderDownloadsBody(privHost, { privateOnly: true });
   }
   async function dlRefresh() {
     try {
@@ -6306,7 +6472,7 @@
         episode: item.episode,
         seriesTitle: item.seriesTitle || undefined,
         meta: item.meta || undefined,
-        adult: !!item.adult || state.section === 'adult',
+        adult: !!item.adult || isPrivateSection(state.section),
         ref: item.ref || '',
         headers: item.headers || undefined,
         page: item.page || '',
@@ -6391,7 +6557,7 @@
         ref: res.ref || '',
         headers: res.headers || undefined,
         size: Number(res.size || 0) || 0,
-        adult: !!opts.adult || state.section === 'adult'
+        adult: !!opts.adult || isPrivateSection(state.section)
       };
       if (opts.skipPicker) await enqueueDlDirect(payload);
       else await dlStart(payload, opts);
@@ -6644,7 +6810,7 @@
     dlRefresh();
     setInterval(function () {
       var busy = DL.items.some(function (x) { return x.status === 'downloading' || x.status === 'queued'; });
-      if (state.section === 'downloads' || busy) dlRefresh();
+      if (state.section === 'downloads' || state.section === 'private-downloads' || busy) dlRefresh();
     }, 1500);
   }
   document.addEventListener('DOMContentLoaded', wireDownloads);

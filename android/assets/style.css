@@ -2521,3 +2521,52 @@ html, body { max-width: 100%; overflow-x: clip; }
 [data-pi-sub="sm"] video::cue { font-size: 0.9em; }
 [data-pi-sub="md"] video::cue { font-size: 1.15em; }
 [data-pi-sub="lg"] video::cue { font-size: 1.45em; }
+
+/* Phase 1: More Content Step 1 Password Modal + Unlocked Private Hub */
+.vault-card { border-color: var(--line-2) !important; }
+.vault-card .age-kicker { color: var(--gold); }
+.vault-input-wrap { position: relative; display: flex; align-items: center; margin: 4px 0 8px; }
+.vault-input-wrap input {
+  width: 100%; padding: 11px 42px 11px 13px; border-radius: 12px;
+  background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line-2); color: var(--text);
+  font-size: 14px; outline: none; user-select: text;
+}
+.vault-input-wrap input:focus { border-color: var(--gold); }
+.vault-eye {
+  position: absolute; right: 6px; width: 34px; height: 34px; border-radius: 9px;
+  display: grid; place-items: center; color: var(--muted);
+}
+.vault-err { color: #ff6b81; font-size: 12px; font-weight: 700; margin: 2px 0 10px; min-height: 16px; }
+@keyframes sbShake {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  18% { transform: translate3d(-8px, 0, 0); }
+  36% { transform: translate3d(8px, 0, 0); }
+  54% { transform: translate3d(-5px, 0, 0); }
+  72% { transform: translate3d(5px, 0, 0); }
+}
+.vault-card.shake { animation: sbShake 0.4s cubic-bezier(0.36, 0.07, 0.19, 0.97) both; }
+.priv-hub-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  margin: 8px 14px 6px; padding: 10px 12px; border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04); border: 1px solid var(--line);
+}
+.priv-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.priv-tab-btn {
+  padding: 6px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 750;
+  color: var(--muted); background: rgba(255, 255, 255, 0.05); border: 1px solid var(--line);
+}
+.priv-tab-btn.active {
+  background: linear-gradient(135deg, rgba(255, 77, 125, 0.28), rgba(217, 70, 239, 0.22));
+  border-color: rgba(255, 77, 125, 0.52); color: #fff;
+}
+.priv-lock-btn {
+  padding: 6px 12px; border-radius: 999px; font-size: 11px; font-weight: 800;
+  background: rgba(240, 57, 48, 0.16); border: 1px solid rgba(240, 57, 48, 0.36); color: #ffb3b8;
+}
+[data-theme="light"] .vault-card { border-color: rgba(15, 23, 42, 0.16) !important; }
+[data-theme="light"] .vault-card .age-kicker { color: #b45309; }
+[data-theme="light"] .vault-input-wrap input { background: rgba(15, 23, 42, 0.05); border-color: rgba(15, 23, 42, 0.15); color: #0f172a; }
+[data-theme="light"] .priv-hub-head { background: rgba(15, 23, 42, 0.04); border-color: rgba(15, 23, 42, 0.1); }
+[data-theme="light"] .priv-tab-btn { background: rgba(15, 23, 42, 0.05); border-color: rgba(15, 23, 42, 0.1); color: #475569; }
+[data-theme="light"] .priv-tab-btn.active { background: rgba(225, 29, 72, 0.14); border-color: rgba(225, 29, 72, 0.4); color: #9f1239; }
+[data-theme="light"] .priv-lock-btn { background: rgba(220, 38, 38, 0.1); border-color: rgba(220, 38, 38, 0.3); color: #b91c1c; }

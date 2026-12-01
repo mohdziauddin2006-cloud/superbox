@@ -762,24 +762,24 @@
   // ------------------------------------------------------------ 18+ view
   function openAdult() {
     if (App && App.requireAge18) {
-      App.requireAge18('18+ Video Vault', function () { renderAdult(); });
+      App.requireAge18('More Content', function () { renderAdult(); });
       return;
     }
     renderAdult();
   }
 
-  function renderAdult() {
+  function renderAdult(mountEl, opts) {
+    opts = opts || {};
     st.token++;
     closeDetail(true);
-    var view = document.getElementById('view');
-    if (!view) return;
-    view.innerHTML = '<div class="page-head adult-head">' +
-      '<button class="lib-back" data-lib-home aria-label="Back to Home">‹ Home</button>' +
-      '<div class="page-kicker" style="color:#fb7185">18+ Isolated Vault</div>' +
-      '<h1 class="page-title">18+ Video</h1>' +
-      '<div class="page-sub">Age-gated adult video vault — isolated from standard tabs &amp; Reading</div>' +
+    var host = mountEl || document.getElementById('view');
+    if (!host) return;
+    host.innerHTML = (opts.embedded ? '' : '<div class="page-head adult-head"><button class="lib-back" data-lib-home aria-label="Back to Home">‹ Home</button>') +
+      '<div class="' + (opts.embedded ? 'page-head adult-head' : '') + '">' +
+      '<div class="page-kicker" style="color:#fb7185">Private Video</div>' +
+      (opts.embedded ? '' : '<h1 class="page-title">18+ Video</h1><div class="page-sub">Age-verified video vault — isolated from family tabs &amp; Reading</div>') +
       scopedSearchMarkup('adult-video', 'Search 18+ Video vault...', true) +
-      '<div class="chips" id="libAdultChips">' + vaultChips() + '</div></div>' +
+      '<div class="chips" id="libAdultChips">' + vaultChips() + '</div></div>' + (opts.embedded ? '' : '</div>') +
       '<div id="libAdultSearchResults" class="hidden" style="padding:0 16px 24px"></div>' +
       '<div id="libAdultRows"></div>';
     var token = st.token;
@@ -789,14 +789,15 @@
        vault. General Reading never imports these providers. */
     if (st.sub === 'read18') {
       top.innerHTML = '<div id="libAdultRead"></div>';
-      if (window.READER) window.READER.render(document.getElementById('libAdultRead'), { adult: true });
+      if (window.READER && window.READER.renderAdult) window.READER.renderAdult(document.getElementById('libAdultRead'));
+      else if (window.READER) window.READER.render(document.getElementById('libAdultRead'), { adult: true });
       else top.innerHTML = '<div class="empty"><b>Reading is unavailable</b>Restart SuperBox and try again.</div>';
     } else {
       if (window.READER && window.READER.close) { try { window.READER.close(); } catch (e) {} }
       paintRows(top, rowsFor('adult', st.sub), token);
-      bindScopedSectionSearch(view, 'adult-video', top, resHost);
+      bindScopedSectionSearch(host, 'adult-video', top, resHost);
     }
-    var backBtn = view.querySelector('[data-lib-home]');
+    var backBtn = host.querySelector('[data-lib-home]');
     if (backBtn) backBtn.onclick = function () { if (App && App.switchTab) App.switchTab('home'); };
     $$('#libAdultChips .chip').forEach(function (b) {
       b.onclick = function () {
@@ -808,7 +809,8 @@
         st.token++;
         if (st.sub === 'read18') {
           top.innerHTML = '<div id="libAdultRead"></div>';
-          if (window.READER) window.READER.render(document.getElementById('libAdultRead'), { adult: true });
+          if (window.READER && window.READER.renderAdult) window.READER.renderAdult(document.getElementById('libAdultRead'));
+          else if (window.READER) window.READER.render(document.getElementById('libAdultRead'), { adult: true });
           else top.innerHTML = '<div class="empty"><b>Reading is unavailable</b>Restart SuperBox and try again.</div>';
         } else {
           if (window.READER && window.READER.close) { try { window.READER.close(); } catch (e) {} }

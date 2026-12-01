@@ -543,6 +543,17 @@ html.tv-mode .age-card p {
   font-size: 17px;
 }
 
+html.tv-mode .vault-input-wrap input {
+  font-size: 18px;
+  padding: 14px 48px 14px 16px;
+}
+
+html.tv-mode .priv-tab-btn,
+html.tv-mode .priv-lock-btn {
+  font-size: 14px;
+  padding: 9px 16px;
+}
+
 /* ------------------------------------------------------------ focus ring
    Every focusable control gets a high-contrast ring that reads on both
    themes. Cards additionally lift their poster, so the focused title is

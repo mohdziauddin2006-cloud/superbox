@@ -194,9 +194,11 @@
   }
 
   function lockBody() {
+    var passModal = document.getElementById("vaultPassModal");
     var ageModal = document.getElementById("ageGateModal");
+    var passOpen = !!(passModal && !passModal.classList.contains("hidden"));
     var ageOpen = !!(ageModal && !ageModal.classList.contains("hidden"));
-    var lock = S.detailOpen || S.searchOpen || S.playerOpen || S.sheetOpen || S.drawerOpen || ageOpen;
+    var lock = S.detailOpen || S.searchOpen || S.playerOpen || S.sheetOpen || S.drawerOpen || passOpen || ageOpen;
     document.body.style.overflow = lock ? "hidden" : "";
   }
 
@@ -211,36 +213,118 @@
     return out;
   }
 
-  // ------------------------------------------------ dark-glass 18+ Age-Gate
+  // -------------------------------- Two-Step More Content Vault (volatile only)
+  try { sessionStorage.removeItem("sb.age18.ok"); } catch (e) {}
+  var VAULT_PASSWORD = "superbox@123";
+  var vaultUnlocked = false;
   var agePendingCb = null;
-  function closeAgeGate() {
+  var passFadeTimer = 0;
+  var ageFadeTimer = 0;
+
+  function isPrivateSection(sec) {
+    return sec === "more-content" || sec === "adult" || sec === "adult-video" || sec === "adult-reading" || sec === "private-search" || sec === "private-downloads";
+  }
+  function hasAge18() {
+    return vaultUnlocked === true;
+  }
+  function lockVault() {
+    vaultUnlocked = false;
+    S.searchMode = "safe";
+    try { if (typeof DL !== "undefined") DL.showAdult = false; } catch (e) {}
+    var inp = document.getElementById("vaultPassInput");
+    if (inp) inp.value = "";
+  }
+  function closePassGate(returnHome) {
+    var modal = document.getElementById("vaultPassModal");
+    if (!modal) return;
+    clearTimeout(passFadeTimer);
+    modal.classList.remove("open");
+    var inp = document.getElementById("vaultPassInput");
+    if (inp) { inp.value = ""; inp.type = "password"; }
+    var err = document.getElementById("vaultPassErr");
+    if (err) err.classList.add("hidden");
+    var eye = document.getElementById("vaultPassEye");
+    if (eye) {
+      eye.setAttribute("aria-pressed", "false");
+      var eo = eye.querySelector(".eye-open"); if (eo) eo.classList.remove("hidden");
+      var es = eye.querySelector(".eye-shut"); if (es) es.classList.add("hidden");
+    }
+    passFadeTimer = setTimeout(function () {
+      if (!modal.classList.contains("open")) {
+        modal.classList.add("hidden");
+        lockBody();
+      }
+    }, 240);
+    if (returnHome) {
+      agePendingCb = null;
+      if (isPrivateSection(S.activeSection)) switchTab("home");
+    }
+  }
+  function closeAgeGate(returnHome) {
     var modal = document.getElementById("ageGateModal");
     if (!modal) return;
+    clearTimeout(ageFadeTimer);
     modal.classList.remove("open");
-    setTimeout(function () {
+    ageFadeTimer = setTimeout(function () {
       if (!modal.classList.contains("open")) {
         modal.classList.add("hidden");
         lockBody();
       }
     }, 240);
     agePendingCb = null;
+    if (returnHome && !vaultUnlocked && isPrivateSection(S.activeSection)) {
+      switchTab("home");
+    }
   }
-  window.SBRequireAge = function (reason, onOk) { return requireAge18(reason, onOk); };
-
-  function requireAge18(reason, onOk) {
-    var verified = false;
-    try { verified = sessionStorage.getItem("sb.age18.ok") === "1"; } catch (e) {}
-    if (verified) { if (onOk) onOk(); return; }
+  function openPassGate(onOk) {
+    var modal = document.getElementById("vaultPassModal");
+    if (!modal) return;
+    clearTimeout(passFadeTimer);
+    agePendingCb = onOk || null;
+    var inp = document.getElementById("vaultPassInput");
+    var err = document.getElementById("vaultPassErr");
+    var eye = document.getElementById("vaultPassEye");
+    if (inp) { inp.value = ""; inp.type = "password"; }
+    if (err) err.classList.add("hidden");
+    if (eye) {
+      eye.setAttribute("aria-pressed", "false");
+      var eo = eye.querySelector(".eye-open"); if (eo) eo.classList.remove("hidden");
+      var es = eye.querySelector(".eye-shut"); if (es) es.classList.add("hidden");
+    }
+    modal.classList.remove("hidden");
+    modal.classList.add("open");
+    lockBody();
+    requestAnimationFrame(function () {
+      if (inp) setTimeout(function () { try { inp.focus(); } catch (e) {} }, 60);
+    });
+  }
+  function openAgeConfirm(onOk) {
     var modal = document.getElementById("ageGateModal");
-    if (!modal) { if (onOk) onOk(); return; }
+    if (!modal) return;
+    clearTimeout(ageFadeTimer);
     agePendingCb = onOk || null;
     var tEl = document.getElementById("ageGateTitle");
     var sEl = document.getElementById("ageGateSub");
-    if (tEl) tEl.textContent = "Confirm you are 18+ to enter " + (reason || "18+ Vault");
-    if (sEl) sEl.textContent = "This area is completely isolated from standard Reading, Kids, and Safe Search. Verification lasts for this session only.";
+    if (tEl) tEl.textContent = "18+ Age Verification";
+    if (sEl) sEl.textContent = "Please confirm that you are 18 years or older to view adult material inside More Content. Access locks automatically when you exit.";
     modal.classList.remove("hidden");
+    modal.classList.add("open");
     lockBody();
-    requestAnimationFrame(function () { modal.classList.add("open"); });
+  }
+  window.SBRequireAge = function (reason, onOk) { return requireAge18(reason, onOk); };
+  window.SBVault = {
+    isUnlocked: hasAge18,
+    lock: lockVault,
+    open: function (onOk) {
+      if (vaultUnlocked) { if (onOk) onOk(); return; }
+      openPassGate(onOk || function () { renderPrivateHub("video"); });
+    }
+  };
+
+  function requireAge18(reason, onOk) {
+    var cb = typeof reason === "function" ? reason : onOk;
+    if (vaultUnlocked) { if (cb) cb(); return; }
+    openPassGate(cb);
   }
 
   // ---------------------------------------------------------------- network
@@ -631,69 +715,39 @@
   }
 
   function homeSearchMarkup() {
-    var deep = S.searchMode === "deep";
     return '<div class="home-search-wrap" id="homeSearchWrap">' +
-      '<form class="home-search-bar' + (deep ? " deep-mode" : "") + '" id="homeSearchBar" data-home-search="1">' +
+      '<form class="home-search-bar" id="homeSearchBar" data-home-search="1">' +
       '<svg class="hs-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.2-3.2"></path></svg>' +
-      '<input id="homeSearchInput" class="hs-input" type="search" autocomplete="off" spellcheck="false" placeholder="' +
-      (deep ? "Deep search all catalogs..." : "Search movies, series, anime...") + '">' +
+      '<input id="homeSearchInput" class="hs-input" type="search" autocomplete="off" spellcheck="false" placeholder="Search movies, series, anime...">' +
       '<button type="submit" class="hs-go-icon" aria-label="Search">' +
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"></path><path d="m13 6 6 6-6 6"></path></svg>' +
       '</button>' +
       '</form>' +
       '<div class="home-search-subbar">' +
       '<div class="home-search-controls">' +
-      '<div class="search-mode-toggle' + (deep ? " deep" : "") + '" id="homeSearchMode" role="group" aria-label="Search safety mode">' +
-      '<span class="search-mode-thumb" aria-hidden="true"></span>' +
-      '<button type="button" class="' + (!deep ? "on" : "") + '" data-smode="safe">Safe</button>' +
-      '<button type="button" class="' + (deep ? "on" : "") + '" data-smode="deep">Deep</button>' +
-      '</div>' +
       '<span class="ai-search-pill"><i class="ai-spark-dot" aria-hidden="true">✦</i> AI Smart Search</span>' +
-      '</div>' +
-      '<div class="home-search-status' + (deep ? " deep" : "") + '" id="homeSearchStatus">' +
-      (deep ? "Deep mode active · Searching all catalogs (18+ verified)" : "Safe mode active · Family-friendly standard catalog") +
+      '<div class="home-search-status" id="homeSearchStatus">Safe Search active · Family-friendly catalog</div>' +
       '</div></div></div>' +
       '<div id="homeSearchResults" class="hidden" style="padding:0 16px 16px"></div>';
   }
 
   function setHomeSearchMode(mode) {
     if (mode === "deep") {
-      requireAge18("Deep All-Catalog Search", function () {
-        S.searchMode = "deep";
-        syncHomeSearchUi();
-        var inp = document.getElementById("homeSearchInput");
-        if (inp && inp.value.trim()) runHomeSearch(inp.value.trim());
-      });
+      openPassGate(function () { renderPrivateHub("search"); });
       return;
     }
     S.searchMode = "safe";
-    syncHomeSearchUi();
     var inp2 = document.getElementById("homeSearchInput");
     if (inp2 && inp2.value.trim()) runHomeSearch(inp2.value.trim());
   }
 
   function syncHomeSearchUi() {
-    var deep = S.searchMode === "deep";
-    var bar = document.getElementById("homeSearchBar");
-    var tog = document.getElementById("homeSearchMode");
-    var inp = document.getElementById("homeSearchInput");
-    var stEl = document.getElementById("homeSearchStatus");
-    if (bar) bar.classList.toggle("deep-mode", deep);
-    if (tog) {
-      tog.classList.toggle("deep", deep);
-      $$("[data-smode]", tog).forEach(function (b) {
-        b.classList.toggle("on", b.getAttribute("data-smode") === S.searchMode);
-      });
-    }
-    if (inp) inp.placeholder = deep ? "Deep search all catalogs..." : "Search movies, series, anime...";
-    if (stEl) {
-      stEl.classList.toggle("deep", deep);
-      stEl.textContent = deep ? "Deep mode active · Searching all catalogs (18+ verified)" : "Safe mode active · Family-friendly standard catalog";
-    }
+    S.searchMode = "safe";
   }
 
   var homeSearchToken = 0;
   async function runHomeSearch(q) {
+    lockVault();
     var box = document.getElementById("homeSearchResults");
     var rowsWrap = document.getElementById("homeRowsWrap");
     if (!box) return;
@@ -707,7 +761,7 @@
     var tok = ++homeSearchToken;
     if (rowsWrap) rowsWrap.classList.add("hidden");
     box.classList.remove("hidden");
-    box.innerHTML = '<div class="section-head"><h2>' + (S.searchMode === "deep" ? "Deep" : "Safe") + ' Search: “' + esc(q) + '”</h2></div>' +
+    box.innerHTML = '<div class="section-head"><h2>Safe Search: “' + esc(q) + '”</h2></div>' +
       '<div class="grid">' + Array(7).join('<div class="sk-card"><div class="sk sk-poster"></div><div class="sk sk-line"></div></div>') + "</div>";
     var words = q.toLowerCase().split(/\s+/).filter(Boolean);
     var local = S.index.filter(function (it) {
@@ -719,13 +773,6 @@
       var jobs = [];
       if (window.LIB && window.LIB.searchAll) {
         jobs.push(window.LIB.searchAll(q).catch(function () { return []; }));
-      }
-      if (S.searchMode === "deep" && window.SC) {
-        if (window.SC.epRow) jobs.push(window.SC.epRow({ q: q, order: "most-popular", badge: "18+" }).catch(function () { return []; }));
-        if (window.SC.search) {
-          jobs.push(window.SC.search(q, "adult", "jav").catch(function () { return []; }));
-          jobs.push(window.SC.search(q, "adult", "hentai").catch(function () { return []; }));
-        }
       }
       var settled = await Promise.all(jobs);
       settled.forEach(function (part) { if (part && part.length) libList = libList.concat(part); });
@@ -740,16 +787,16 @@
       }).slice(0, 48);
     } catch (e) {}
     var smart = await aiSmartSearch(q, [local, libList], {
-      partition: S.searchMode === "deep" ? "isolated" : "safe",
-      scope: S.searchMode === "deep" ? "" : "home"
+      partition: "safe",
+      scope: "home"
     });
     if (tok !== homeSearchToken || !box.isConnected) return;
     var smartItems = (smart && smart.items) || [];
     var totalCount = smartItems.length;
-    box.innerHTML = '<div class="section-head"><h2>' + (S.searchMode === "deep" ? "Deep" : "Safe") + ' results for “' + esc(q) + '” <em>' + totalCount + '</em>' +
+    box.innerHTML = '<div class="section-head"><h2>Safe results for “' + esc(q) + '” <em>' + totalCount + '</em>' +
       (smart && smart.ai ? AI_BADGE : "") + '</h2>' +
       '<button type="button" id="homeSearchClearBtn">Clear</button></div>' +
-      (totalCount ? '<div class="grid">' + cards(smartItems, { withMatch: true }) + "</div>" : '<div class="empty"><b>No matches found</b>Try another title or switch Safe / Deep mode.</div>');
+      (totalCount ? '<div class="grid">' + cards(smartItems, { withMatch: true }) + "</div>" : '<div class="empty"><b>No matches found</b>Try another title or spelling.</div>');
     var cb = document.getElementById("homeSearchClearBtn");
     if (cb) cb.onclick = function () {
       var inp = document.getElementById("homeSearchInput");
@@ -770,9 +817,6 @@
       clearTimeout(tmr);
       tmr = setTimeout(function () { runHomeSearch(v); }, 380);
     };
-    $$("[data-smode]", form).forEach(function (b) {
-      b.onclick = function () { setHomeSearchMode(b.getAttribute("data-smode")); };
-    });
   }
 
   function homeMarkup() {
@@ -2989,6 +3033,7 @@
 
   // ---------------------------------------------------------------- search
   function openSearch() {
+    lockVault();
     S.searchOpen = true;
     searchPage.classList.remove("hidden");
     searchPage.setAttribute("aria-hidden", "false");
@@ -3507,24 +3552,117 @@
     }, 280);
   }
 
-  function renderAdultReading() {
+  function renderPrivateHub(tab) {
+    if (!hasAge18()) {
+      openPassGate(function () { renderPrivateHub(tab || "video"); });
+      return;
+    }
+    tab = tab || "video";
     clearInterval(S.heroTimer);
-    S.activeSection = "adult-reading";
-    syncDrawerActive("adult-reading");
-    view.innerHTML = '<div id="readingHost"></div>';
-    if (window.READER && window.READER.renderAdult) {
-      window.READER.renderAdult(document.getElementById("readingHost"));
+    var secMap = {
+      video: "adult-video",
+      reading: "adult-reading",
+      search: "private-search",
+      downloads: "private-downloads"
+    };
+    S.activeSection = secMap[tab] || "adult-video";
+    syncDrawerActive("more-content");
+    view.innerHTML =
+      '<div class="priv-hub-head">' +
+      '<div class="priv-tabs">' +
+      '<button type="button" class="priv-tab-btn' + (tab === "video" ? " active" : "") + '" data-priv-tab="video">18+ Video</button>' +
+      '<button type="button" class="priv-tab-btn' + (tab === "reading" ? " active" : "") + '" data-priv-tab="reading">18+ Reading</button>' +
+      '<button type="button" class="priv-tab-btn' + (tab === "search" ? " active" : "") + '" data-priv-tab="search">Private Search</button>' +
+      '<button type="button" class="priv-tab-btn' + (tab === "downloads" ? " active" : "") + '" data-priv-tab="downloads">Private Downloads</button>' +
+      '</div>' +
+      '<button type="button" class="priv-lock-btn" id="privLockExitBtn">Lock &amp; Exit</button>' +
+      '</div>' +
+      '<div id="privHubBody"></div>';
+    $$("[data-priv-tab]", view).forEach(function (b) {
+      b.onclick = function () { renderPrivateHub(b.getAttribute("data-priv-tab")); };
+    });
+    var lockBtn = document.getElementById("privLockExitBtn");
+    if (lockBtn) lockBtn.onclick = function () {
+      lockVault();
+      switchTab("home");
+      toast("More Content locked.");
+    };
+    var body = document.getElementById("privHubBody");
+    if (!body) return;
+    if (tab === "reading") {
+      if (window.READER && window.READER.renderAdult) window.READER.renderAdult(body);
+      else body.innerHTML = errorView("18+ Reading unavailable", "The reader module failed to load.");
+    } else if (tab === "downloads") {
+      DL.showAdult = true;
+      var dlPage = document.createElement("div");
+      dlPage.id = "viewPrivateDownloads";
+      dlPage.className = "dl-page";
+      body.appendChild(dlPage);
+      renderDownloadsBody(dlPage, { privateOnly: true });
+      dlRefresh();
+    } else if (tab === "search") {
+      body.innerHTML = '<div style="padding:8px 14px">' +
+        '<form class="scoped-search-bar adult-theme" id="privSearchForm"><input type="search" id="privSearchInput" class="ss-input" autocomplete="off" spellcheck="false" placeholder="Private Deep Search (standard + 18+ catalogs)..."><button type="submit" class="ss-go">Search</button></form>' +
+        '</div><div id="privSearchRes" style="padding:0 16px 24px"></div>';
+      var pForm = document.getElementById("privSearchForm");
+      var pInp = document.getElementById("privSearchInput");
+      var pRes = document.getElementById("privSearchRes");
+      if (pForm && pInp && pRes) {
+        pForm.onsubmit = function (ev) {
+          ev.preventDefault();
+          runPrivateSearch(pRes, pInp.value);
+        };
+        setTimeout(function () { try { pInp.focus(); } catch (e) {} }, 60);
+      }
     } else {
-      view.innerHTML = errorView("18+ Reading unavailable", "The reader module failed to load.");
+      if (window.LIB && window.LIB.renderAdult) window.LIB.renderAdult(body, { embedded: true });
+      else body.innerHTML = errorView("18+ Video unavailable", "The library module failed to load.");
     }
     window.scrollTo(0, 0);
     removeBoot();
+  }
+
+  async function runPrivateSearch(resHost, q) {
+    if (!hasAge18() || !resHost) return;
+    q = String(q || "").trim();
+    if (!q) { resHost.innerHTML = ""; return; }
+    resHost.innerHTML = '<div class="section-head"><h2>Private Deep Search: “' + esc(q) + '”</h2></div>' +
+      '<div class="grid">' + Array(7).join('<div class="sk-card"><div class="sk sk-poster"></div><div class="sk sk-line"></div></div>') + "</div>";
+    var jobs = [];
+    if (window.LIB && window.LIB.searchAll) jobs.push(window.LIB.searchAll(q).catch(function () { return []; }));
+    if (window.SC) {
+      if (window.SC.epRow) jobs.push(window.SC.epRow({ q: q, order: "most-popular", badge: "18+" }).catch(function () { return []; }));
+      if (window.SC.search) {
+        jobs.push(window.SC.search(q, "adult", "jav").catch(function () { return []; }));
+        jobs.push(window.SC.search(q, "adult", "hentai").catch(function () { return []; }));
+      }
+    }
+    var settled = await Promise.all(jobs);
+    if (!hasAge18() || !resHost.isConnected) return;
+    var combined = [];
+    settled.forEach(function (part) { if (part && part.length) combined = combined.concat(part); });
+    if (window.SC && window.SC.dedupeItems) combined = window.SC.dedupeItems(combined);
+    var smart = await aiSmartSearch(q, [combined], { partition: "isolated", scope: "", limit: 48 });
+    if (!hasAge18() || !resHost.isConnected) return;
+    var list = (smart && smart.items) || combined || [];
+    resHost.innerHTML = '<div class="section-head"><h2>Private results for “' + esc(q) + '” <em>' + list.length + '</em>' + (smart && smart.ai ? AI_BADGE : "") + '</h2></div>' +
+      (list.length ? '<div class="grid">' + (window.LIB && window.LIB.cards ? window.LIB.cards(list, { withMatch: true }) : cards(list, { withMatch: true })) + '</div>' : '<div class="empty"><b>No matches found</b>Try another query.</div>');
   }
 
   function navigateSection(sec) {
     sec = String(sec || "home").toLowerCase();
     if (sec === "sources") sec = "home";
     closeNavDrawer();
+    if (isPrivateSection(sec)) {
+      var tab = sec === "adult-reading" ? "reading" : sec === "private-search" ? "search" : sec === "private-downloads" ? "downloads" : "video";
+      if (!hasAge18()) {
+        openPassGate(function () { renderPrivateHub(tab); });
+      } else {
+        renderPrivateHub(tab);
+      }
+      return;
+    }
+    lockVault();
     if (sec === "downloads") {
       switchTab("downloads");
       return;
@@ -3551,20 +3689,6 @@
       if (window.LIB && window.LIB.openLive) window.LIB.openLive();
       return;
     }
-    if (sec === "adult" || sec === "adult-video") {
-      requireAge18("18+ Video Vault", function () {
-        S.activeSection = "adult-video";
-        syncDrawerActive("adult-video");
-        if (window.LIB && window.LIB.renderAdult) window.LIB.renderAdult();
-      });
-      return;
-    }
-    if (sec === "adult-reading") {
-      requireAge18("18+ Reading Vault", function () {
-        renderAdultReading();
-      });
-      return;
-    }
     if (["webseries", "kdrama", "kids", "cartoons", "tube"].indexOf(sec) >= 0) {
       S.activeSection = sec;
       syncDrawerActive(sec);
@@ -3589,23 +3713,66 @@
       b.onclick = function () { navigateSection(b.getAttribute("data-nav")); };
     });
 
+    var passModal = document.getElementById("vaultPassModal");
+    var passForm = document.getElementById("vaultPassForm");
+    var passInput = document.getElementById("vaultPassInput");
+    var passEye = document.getElementById("vaultPassEye");
+    var passCancel = document.getElementById("vaultPassCancel");
+    var passX = document.getElementById("vaultPassX");
+    var passCard = passModal ? passModal.querySelector(".vault-card") : null;
+    if (passEye && passInput) {
+      passEye.onclick = function () {
+        var show = passInput.type === "password";
+        passInput.type = show ? "text" : "password";
+        passEye.setAttribute("aria-pressed", show ? "true" : "false");
+        var eo = passEye.querySelector(".eye-open"); if (eo) eo.classList.toggle("hidden", show);
+        var es = passEye.querySelector(".eye-shut"); if (es) es.classList.toggle("hidden", !show);
+      };
+    }
+    if (passForm) {
+      passForm.onsubmit = function (ev) {
+        ev.preventDefault();
+        var val = String((passInput && passInput.value) || "").trim().toLowerCase();
+        if (val !== VAULT_PASSWORD) {
+          vaultUnlocked = false;
+          var err = document.getElementById("vaultPassErr");
+          if (err) err.classList.remove("hidden");
+          if (passCard) {
+            passCard.classList.remove("shake");
+            void passCard.offsetWidth;
+            passCard.classList.add("shake");
+          }
+          if (passInput) { passInput.focus(); passInput.select(); }
+          return;
+        }
+        var nextCb = agePendingCb;
+        closePassGate(false);
+        openAgeConfirm(nextCb);
+      };
+    }
+    var onPassCancel = function () { closePassGate(true); };
+    if (passCancel) passCancel.onclick = onPassCancel;
+    if (passX) passX.onclick = onPassCancel;
+    if (passModal) passModal.addEventListener("click", function (e) { if (e.target === passModal) onPassCancel(); });
+
     var ageCancel = document.getElementById("ageGateCancel");
     var ageConfirm = document.getElementById("ageGateConfirm");
     var ageModal = document.getElementById("ageGateModal");
-    if (ageCancel) ageCancel.onclick = closeAgeGate;
+    var onAgeCancel = function () {
+      vaultUnlocked = false;
+      closeAgeGate(true);
+    };
+    if (ageCancel) ageCancel.onclick = onAgeCancel;
     var ageX = document.getElementById("ageGateX");
-    if (ageX) ageX.onclick = closeAgeGate;
+    if (ageX) ageX.onclick = onAgeCancel;
     if (ageModal) ageModal.addEventListener("click", function (e) {
-      if (e.target === ageModal) closeAgeGate();
+      if (e.target === ageModal) onAgeCancel();
     });
     if (ageConfirm) ageConfirm.onclick = function () {
-      try { sessionStorage.setItem("sb.age18.ok", "1"); } catch (e) {}
       var cb = agePendingCb;
-      closeAgeGate();
+      vaultUnlocked = true;
+      closeAgeGate(false);
       if (cb) cb();
-    };
-    if (ageModal) ageModal.onclick = function (ev) {
-      if (ev.target === ageModal) closeAgeGate();
     };
 
     var pSimBtn = document.getElementById("pSimilarBtn");
@@ -3653,9 +3820,15 @@
     if (sheetX) sheetX.onclick = closeSheet;
     wireDownloads();
     document.addEventListener("keydown", function (e) {
-      if (e.key === "Escape" && document.getElementById("dlSettingsBackdrop")) { e.preventDefault(); closeDlSettings(); return; }
-      if (e.key === "Escape" && DL.delTarget) { e.preventDefault(); closeDlConfirm(); return; }
-      if (e.key === "Escape" && S.sheetOpen) { e.preventDefault(); closeSheet(); }
+      if (e.key === "Escape") {
+        if (document.getElementById("dlSettingsBackdrop")) { e.preventDefault(); closeDlSettings(); return; }
+        var pm = document.getElementById("vaultPassModal");
+        if (pm && !pm.classList.contains("hidden")) { e.preventDefault(); closePassGate(true); return; }
+        var am = document.getElementById("ageGateModal");
+        if (am && !am.classList.contains("hidden")) { e.preventDefault(); vaultUnlocked = false; closeAgeGate(true); return; }
+        if (DL.delTarget) { e.preventDefault(); closeDlConfirm(); return; }
+        if (S.sheetOpen) { e.preventDefault(); closeSheet(); }
+      }
     });
 
     pPlay.onclick = togglePlay;
@@ -3749,6 +3922,7 @@
   }
 
   function switchTab(tab) {
+    lockVault();
     if (!tab) tab = "home";
     if (tab === "sources") tab = "home";
     if (["home", "movies", "series", "downloads", "more", "anime", "reading", "me"].indexOf(tab) < 0) tab = "home";
@@ -3805,11 +3979,7 @@
       '<button type="button" class="more-tile" data-mnav="search"><b>Global Search</b><i>Safe &amp; AI Smart Search</i></button>' +
       '<button type="button" class="more-tile" data-mnav="downloads"><b>Downloads</b><i>Offline videos &amp; queue</i></button>' +
       '<button type="button" class="more-tile" data-mnav="me"><b>Profile &amp; Settings</b><i>Theme, Shield &amp; defaults</i></button>' +
-      '</div>' +
-      '<div class="more-sec-lbl adult">18+ Isolated Vault</div>' +
-      '<div class="more-grid">' +
-      '<button type="button" class="more-tile adult" data-mnav="adult-video"><b>18+ Video</b><i>Age-verified video vault</i></button>' +
-      '<button type="button" class="more-tile adult" data-mnav="adult-reading"><b>18+ Reading</b><i>Isolated adult comics</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="more-content"><b>More Content</b><i>Protected collections</i></button>' +
       '</div>' +
       '</div>';
     $$("#view [data-mnav]").forEach(function (el) {
@@ -3903,6 +4073,7 @@
   }
   function dlBadge() {
     var active = DL.items.filter(function (x) {
+      if (x.adult && !hasAge18()) return false;
       return x.status === "downloading" || x.status === "queued";
     }).length;
     var b = document.getElementById("dlBadge");
@@ -4214,21 +4385,6 @@
       list.appendChild(pqRow);
     }
 
-    var vRow = dlNode("div", "dl-set-row");
-    var vCopy = dlNode("div", "dl-set-copy");
-    vCopy.appendChild(dlNode("b", "", "18+ Offline Vault"));
-    vCopy.appendChild(dlNode("span", "", "Keep age-verified downloads hidden by default"));
-    vRow.appendChild(vCopy);
-    var vaultBtn = dlNode("button", "dl-ctrl-btn" + (allowAdult ? " on" : ""), allowAdult ? "Visible" : "Hidden");
-    vaultBtn.type = "button";
-    vaultBtn.onclick = function () {
-      closeDlSettings();
-      if (allowAdult) { DL.showAdult = false; renderDownloadsBody(host); return; }
-      requireAge18("18+ Offline Vault", function () { DL.showAdult = true; renderDownloadsBody(host); });
-    };
-    vRow.appendChild(vaultBtn);
-    list.appendChild(vRow);
-
     card.appendChild(list);
     var ifaces = (DL.config && DL.config.interfaces && DL.config.interfaces.length) ? DL.config.interfaces.join(", ") : "Default route";
     card.appendChild(dlNode("div", "dl-set-foot", "Network path: " + ifaces));
@@ -4238,13 +4394,12 @@
     document.body.appendChild(backdrop);
   }
 
-  function renderDownloadsBody(host) {
+  function renderDownloadsBody(host, opts) {
     if (!host) return;
-    var verified = false;
-    try { verified = sessionStorage.getItem("sb.age18.ok") === "1"; } catch (e) {}
-    var allowAdult = DL.showAdult && verified;
-    var visible = DL.items.filter(function (x) { return allowAdult ? true : !x.adult; });
-    var visibleSniff = DL.sniff.filter(function (x) { return allowAdult ? true : !x.adult; });
+    if (opts && opts.privateOnly != null) host.dataset.priv = opts.privateOnly ? "1" : "";
+    var privateOnly = host.dataset.priv === "1" && hasAge18();
+    var visible = DL.items.filter(function (x) { return privateOnly ? !!x.adult : !x.adult; });
+    var visibleSniff = DL.sniff.filter(function (x) { return privateOnly ? !!x.adult : !x.adult; });
 
     var activeItems = visible.filter(function (x) { return !dlDone(x); });
     var doneItems = visible.filter(dlDone);
@@ -4408,11 +4563,12 @@
   }
 
   function renderDownloadsPage() {
+    lockVault();
     clearInterval(S.heroTimer);
     S.activeSection = "downloads";
     syncDrawerActive("downloads");
     view.innerHTML = '<div id="viewDownloads" class="dl-page"></div>';
-    renderDownloadsBody(document.getElementById("viewDownloads"));
+    renderDownloadsBody(document.getElementById("viewDownloads"), { privateOnly: false });
     dlRefresh();
     removeBoot();
   }
@@ -4420,7 +4576,9 @@
   function renderDl() {
     dlBadge();
     var host = document.getElementById("viewDownloads");
-    if (host && S.tab === "downloads") renderDownloadsBody(host);
+    if (host && S.tab === "downloads") renderDownloadsBody(host, { privateOnly: false });
+    var privHost = document.getElementById("viewPrivateDownloads");
+    if (privHost && S.activeSection === "private-downloads" && hasAge18()) renderDownloadsBody(privHost, { privateOnly: true });
   }
   function dlRefresh() {
     return Promise.all([
@@ -4456,7 +4614,7 @@
       episode: item.episode,
       seriesTitle: item.seriesTitle || undefined,
       meta: item.meta || undefined,
-      adult: !!item.adult || String(S.activeSection || "").indexOf("adult") >= 0,
+      adult: !!item.adult || isPrivateSection(S.activeSection),
       ref: item.ref || "",
       headers: item.headers || undefined,
       page: item.page || "",
@@ -4541,7 +4699,7 @@
         ref: res.ref || "",
         headers: res.headers || undefined,
         size: Number(res.size || 0) || 0,
-        adult: !!opts.adult || String(S.activeSection || "").indexOf("adult") >= 0
+        adult: !!opts.adult || isPrivateSection(S.activeSection)
       };
       if (opts.skipPicker) await enqueueDlDirect(payload);
       else await dlStart(payload, opts);
@@ -4737,7 +4895,7 @@
     dlRefresh();
     setInterval(function () {
       var busy = DL.items.some(function (x) { return x.status === "downloading" || x.status === "queued"; });
-      if (S.tab === "downloads" || busy) dlRefresh();
+      if (S.tab === "downloads" || S.activeSection === "private-downloads" || busy) dlRefresh();
     }, 1500);
   }
   window.SB_DL = {
@@ -4756,8 +4914,10 @@
     if (window.SBPlayit && window.SBPlayit.handleBack && window.SBPlayit.handleBack()) return true;
     if (document.getElementById("dlSettingsBackdrop")) { closeDlSettings(); return true; }
     if (document.getElementById("dlPickerBackdrop") && window.SBPick) { window.SBPick.closeModal(); return true; }
+    var passModal = document.getElementById("vaultPassModal");
+    if (passModal && !passModal.classList.contains("hidden")) { closePassGate(true); return true; }
     var ageModal = document.getElementById("ageGateModal");
-    if (ageModal && !ageModal.classList.contains("hidden")) { closeAgeGate(); return true; }
+    if (ageModal && !ageModal.classList.contains("hidden")) { vaultUnlocked = false; closeAgeGate(true); return true; }
     if (DL.delTarget) { closeDlConfirm(); return true; }
     if (S.drawerOpen) { closeNavDrawer(); return true; }
     if (S.similarOpen) { closeSimilarTray(); return true; }
