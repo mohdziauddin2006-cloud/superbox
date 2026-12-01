@@ -2092,23 +2092,37 @@
   }
 
   function showControls() {
+    if (window.SBPlayit && window.SBPlayit.state && window.SBPlayit.state().attached) {
+      window.SBPlayit.showHud();
+      return;
+    }
     if (!pUi) return;
     if (typeof PL !== "undefined" && PL.locked) return;
     pUi.classList.remove("hide");
     clearTimeout(S.controlsTimer);
-    if (video && !video.paused) {
-      S.controlsTimer = setTimeout(hideControls, 3600);
+    var sheetOpen = !!(sheet && sheet.classList.contains("open"));
+    if (video && !video.paused && !sheetOpen) {
+      S.controlsTimer = setTimeout(hideControls, 2500);
     }
   }
 
   function hideControls() {
+    if (window.SBPlayit && window.SBPlayit.state && window.SBPlayit.state().attached) {
+      window.SBPlayit.hideHud();
+      return;
+    }
     if (!pUi) return;
-    if (video && video.paused) return;
+    var sheetOpen = !!(sheet && sheet.classList.contains("open"));
+    if ((video && video.paused) || sheetOpen) return;
     pUi.classList.add("hide");
     clearTimeout(S.controlsTimer);
   }
 
   function toggleControls() {
+    if (window.SBPlayit && window.SBPlayit.state && window.SBPlayit.state().attached) {
+      window.SBPlayit.toggleHud();
+      return;
+    }
     if (!pUi) return;
     if (typeof PL !== "undefined" && PL.locked) return;
     if (pUi.classList.contains("hide")) showControls();
@@ -2841,7 +2855,10 @@
     S.sheetOpen = true;
     lockBody();
     if (ready) ready(sheetContent);
-    requestAnimationFrame(function () { sheet.classList.add("open"); });
+    requestAnimationFrame(function () {
+      sheet.classList.add("open");
+      if (S.playerOpen && window.SBPlayit && window.SBPlayit.showHud) window.SBPlayit.showHud(true);
+    });
   }
 
   function closeSheet() {
@@ -2851,6 +2868,7 @@
     sheet.classList.remove("open");
     sheet.setAttribute("aria-hidden", "true");
     lockBody();
+    if (S.playerOpen && window.SBPlayit && window.SBPlayit.resetTimer) window.SBPlayit.resetTimer();
     clearTimeout(S.sheetHideTimer);
     S.sheetHideTimer = setTimeout(function () {
       if (!S.sheetOpen) sheet.classList.add("hidden");
