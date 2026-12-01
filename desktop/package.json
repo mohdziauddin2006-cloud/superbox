@@ -72,13 +72,6 @@
           "filter": [
             "**/*"
           ]
-        },
-        {
-          "from": "models",
-          "to": "models",
-          "filter": [
-            "**/*"
-          ]
         }
       ],
       "icon": "../build-resources/icon.ico",
@@ -90,7 +83,7 @@
       "identity": null,
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
-      "x64ArchFiles": "**/node_modules/onnxruntime-node/**",
+      "x64ArchFiles": "**/node_modules/{onnxruntime-node,@img}/**",
       "artifactName": "SuperBox-${version}-mac-${arch}.${ext}",
       "target": [
         {
@@ -145,16 +138,7 @@
       "icon": "../build-resources/icon-512.png",
       "artifactName": "SuperBox-${version}-linux-${arch}.${ext}",
       "synopsis": "Ad-free movies, series, anime, manga and live TV",
-      "description": "SuperBox brings ad-free movies, series, anime, manga and live TV into one desktop app with a built-in Shield and offline downloads.",
-      "extraResources": [
-        {
-          "from": "models",
-          "to": "models",
-          "filter": [
-            "**/*"
-          ]
-        }
-      ]
+      "description": "SuperBox brings ad-free movies, series, anime, manga and live TV into one desktop app with a built-in Shield and offline downloads."
     },
     "nsis": {
       "oneClick": false,
