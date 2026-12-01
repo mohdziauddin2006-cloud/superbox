@@ -367,14 +367,6 @@ public class LocalServer {
             }
             /* Soul-style sniffer: only full-video manifests / streams enter here;
                raw segments are automatically filtered out by DownloadManager.sniff. */
-            if ("/stream".equals(path) || "/raw".equals(path)
-                    || "/hls".equals(path) || "/dash".equals(path)) {
-                String su = qs.get("url");
-                if (su != null && !su.isEmpty()) {
-                    String sKind = "/hls".equals(path) ? "hls" : ("/dash".equals(path) ? "dash" : "");
-                    downloads.sniff(su, qs.get("title"), sKind);
-                }
-            }
             if ("/stream".equals(path) || "/raw".equals(path)) {
                 JSONObject ph = resolveProxyHeaders(qs);
                 ACTIVE_PROXY_HDR.set(ph);
@@ -2428,12 +2420,14 @@ public class LocalServer {
     private JSONObject setActiveMedia(JSONObject ctx) {
         if (ctx == null || ctx.optString("title", "").trim().isEmpty()) {
             activeMediaContext = null;
+            downloads.setActiveMedia(null);
             return null;
         }
         try {
             JSONObject copy = new JSONObject(ctx.toString());
             copy.put("ts", System.currentTimeMillis());
             activeMediaContext = copy;
+            downloads.setActiveMedia(copy);
             return copy;
         } catch (Exception ignored) {
             return null;

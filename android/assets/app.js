@@ -2134,7 +2134,6 @@
       }
     } catch (e) {}
     if (!pb.local) {
-      sniffStream(q.url, pb.title);
       dlFetch("/api/dl/cache-stream", {
         url: q.url,
         masterUrl: q.url,
@@ -4671,28 +4670,20 @@
     });
   }
   function showSniffPill(item) {
-    DL.latest = item;
+    if (item) DL.latest = item;
     var p = document.getElementById("sniffPill");
-    if (!p) return;
-    var label = document.getElementById("sniffLabel");
-    if (label) {
-      label.textContent = (item.title && item.title !== "Detected stream" ? item.title + " · " : "") +
-        (item.kind === "hls" ? "HLS full video ready" : "Full video ready");
-    }
-    p.classList.remove("hidden");
-    clearTimeout(showSniffPill._t);
-    showSniffPill._t = setTimeout(function () { p.classList.add("hidden"); }, 12000);
+    if (p) p.classList.add("hidden");
   }
   function sniffStream(url, title) {
     if (!url || !/^https?:/i.test(url)) return;
     if (/\/offline\//.test(url) || /^https?:\/\/(?:127\.|localhost)/i.test(url)) return;
+    if (!title || /^detected\s+stream$/i.test(String(title).trim())) return;
     var kind = /\.m3u8(?:[?#]|$)/i.test(url) ? "hls" : (/\.mpd(?:[?#]|$)/i.test(url) ? "dash" : "mp4");
     fetch("/api/sniff/add", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url: url, title: title || "Detected stream", kind: kind })
+      body: JSON.stringify({ url: url, title: title, kind: kind })
     }).catch(function () {});
-    showSniffPill({ url: url, title: title || "Detected stream", kind: kind });
     if (S.tab === "downloads") dlRefresh();
   }
   function wireDownloads() {

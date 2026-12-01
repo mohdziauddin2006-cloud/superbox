@@ -4019,16 +4019,6 @@
     try {
       if (window.SBPick && curSeriesTitle && curEp > 0) window.SBPick.markWatched(curSeriesTitle, curSe || 1, curEp);
     } catch (e) {}
-    try {
-      if (/^https?:/i.test(upstream) && !/^https?:\/\/127\./i.test(upstream)) {
-        dlBase().then(function (B) {
-          fetch(B + '/api/sniff/add', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: upstream, title: title || 'SuperBox', ref: opts.ref || '', page: opts.page || '' })
-          }).catch(function () {});
-        }).catch(function () {});
-      }
-    } catch (e) {}
     var ep = playEpoch;
     stopEmbed();
     var v = $('#pVideo');
@@ -6461,15 +6451,13 @@
     });
   }
   function showSniffPill(item) {
-    DL.latest = item;
+    if (item) DL.latest = item;
     var p = $('#sniffPill');
-    if (!p) return;
-    $('#sniffLabel').textContent = (item.title && item.title !== 'Detected stream' ? item.title + ' \u00B7 ' : '') + (item.kind === 'hls' ? 'HLS full video' : 'Full video ready');
-    p.classList.remove('hidden');
-    clearTimeout(showSniffPill._t);
-    showSniffPill._t = setTimeout(function () { p.classList.add('hidden'); }, 12000);
+    if (p) p.classList.add('hidden');
   }
   function wireDownloads() {
+    var pInit = $('#sniffPill');
+    if (pInit) pInit.classList.add('hidden');
     var btn = $('#dlBtn');
     if (btn) btn.onclick = function () {
       if (state.section === 'downloads') renderSection('home');
@@ -6491,7 +6479,7 @@
     if (window.bridge && window.bridge.onSniff) {
       window.bridge.onSniff(function (item) {
         if (!item || !item.url) return;
-        showSniffPill(item);
+        DL.latest = item;
         if (state.section === 'downloads') dlRefresh();
       });
     }

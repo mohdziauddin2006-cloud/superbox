@@ -37,6 +37,9 @@ import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -181,6 +184,7 @@ public class DownloadManager {
         final List<SegmentJob> segs = new ArrayList<>();
         final List<String> durs = new ArrayList<>();
         String mapUri = null;
+        String mapRange = null;
         int duration = 0;
         boolean endList = false;
     }
@@ -191,18 +195,39 @@ public class DownloadManager {
         String url;
         String keyUri;
         String keyIv;
+        String byteRange;
         File outFile;
+    }
+
+    private static class FetchTextRes {
+        final String text;
+        final String finalUrl;
+        FetchTextRes(String text, String finalUrl) {
+            this.text = text;
+            this.finalUrl = finalUrl;
+        }
+    }
+
+    private static class ByteRangeSpec {
+        final String range;
+        final long next;
+        ByteRangeSpec(String range, long next) {
+            this.range = range;
+            this.next = next;
+        }
     }
 
     private final Context context;
     private final Net net;
     private volatile Resolver resolver = null;
+    private volatile JSONObject activeMediaContext = null;
     private final File root;
     private final File indexFile;
     private final File configFile;
     private final Map<String, Item> items = new HashMap<>();
     private final List<JSONObject> sniffed = new ArrayList<>();
     private final ExecutorService workers = Executors.newCachedThreadPool();
+    private final ScheduledExecutorService tickerExec = Executors.newSingleThreadScheduledExecutor();
     private final Object lock = new Object();
     private final Set<String> activeDownloads = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
     private final ConcurrentHashMap<String, HostThrottle> hostThrottles = new ConcurrentHashMap<>();
@@ -587,6 +612,26 @@ public class DownloadManager {
         sniff(p);
     }
 
+    public void setActiveMedia(JSONObject ctx) {
+        if (ctx == null || ctx.optString("title", "").trim().isEmpty()) {
+            this.activeMediaContext = null;
+            return;
+        }
+        try {
+            JSONObject copy = new JSONObject(ctx.toString());
+            if (!copy.has("ts")) copy.put("ts", System.currentTimeMillis());
+            this.activeMediaContext = copy;
+        } catch (Exception ignored) {}
+    }
+
+    private static String sniffCollapseKey(String title, String seriesTitle, int season, int episode) {
+        String base = (seriesTitle != null && !seriesTitle.trim().isEmpty()) ? seriesTitle : title;
+        if (base == null) return "";
+        String norm = base.toLowerCase(Locale.US).replaceAll("[^a-z0-9]+", " ").trim();
+        if (norm.isEmpty()) return "";
+        return norm + ":" + season + ":" + episode;
+    }
+
     public JSONObject sniff(JSONObject p) {
         if (p == null) return null;
         String url = p.optString("url", "").trim();
@@ -606,21 +651,52 @@ public class DownloadManager {
         if ("mp4".equals(k) && !force && size > 0 && size < MIN_SNIFF_BYTES) return null;
 
         String key = canonicalUrl(url);
-        String title = p.optString("title", "");
+        String title = p.optString("title", "").trim();
         String poster = p.optString("poster", "");
         String quality = p.optString("quality", "");
+        String seriesTitle = p.optString("seriesTitle", "").trim();
+        int season = p.optInt("season", -1);
+        int episode = p.optInt("episode", -1);
+
+        JSONObject am = activeMediaContext;
+        if ((title.isEmpty() || "detected stream".equalsIgnoreCase(title)) && am != null) {
+            long ts = am.optLong("ts", 0L);
+            if (ts <= 0 || System.currentTimeMillis() - ts < 3L * 3600L * 1000L) {
+                title = am.optString("title", "").trim();
+                if (poster.isEmpty()) poster = am.optString("poster", "");
+                if (seriesTitle.isEmpty()) seriesTitle = am.optString("seriesTitle", "").trim();
+                if (season < 0 && am.has("season")) season = am.optInt("season", -1);
+                if (episode < 0 && am.has("episode")) episode = am.optInt("episode", -1);
+            }
+        }
+        if (title.isEmpty() || "detected stream".equalsIgnoreCase(title)) return null;
+
+        String collapseKey = sniffCollapseKey(title, seriesTitle, season, episode);
         synchronized (lock) {
             for (JSONObject o : sniffed) {
-                if (key.equals(canonicalUrl(o.optString("url")))) {
+                boolean sameUrl = key.equals(canonicalUrl(o.optString("url")));
+                boolean sameTitle = !collapseKey.isEmpty() && collapseKey.equals(
+                        sniffCollapseKey(o.optString("title", ""), o.optString("seriesTitle", ""),
+                                o.optInt("season", -1), o.optInt("episode", -1)));
+                if (sameUrl || sameTitle) {
                     try {
-                        if (!title.isEmpty()) o.put("title", safeName(title));
+                        o.put("title", safeName(title));
+                        if (!sameUrl && ("hls".equals(k) && !"hls".equals(o.optString("kind")))) {
+                            o.put("url", key);
+                            o.put("kind", k);
+                        }
                         if (!poster.isEmpty()) o.put("poster", poster);
                         if (!quality.isEmpty()) o.put("quality", quality);
+                        if (!seriesTitle.isEmpty()) o.put("seriesTitle", seriesTitle);
+                        if (season >= 0) o.put("season", season);
+                        if (episode >= 0) o.put("episode", episode);
                         if (size > 0) {
                             o.put("size", size);
                             o.put("sizeHuman", human(size));
                         }
                         if (p.has("qualities")) o.put("qualities", p.optJSONArray("qualities"));
+                        if (!p.optString("ref", "").isEmpty()) o.put("ref", p.optString("ref", ""));
+                        if (p.has("headers") && p.optJSONObject("headers") != null) o.put("headers", p.optJSONObject("headers"));
                         o.put("lastSeen", System.currentTimeMillis());
                     } catch (Exception ignored) {}
                     return o;
@@ -630,7 +706,7 @@ public class DownloadManager {
                 JSONObject o = new JSONObject();
                 o.put("id", UUID.randomUUID().toString().replace("-", "").substring(0, 16));
                 o.put("url", key);
-                o.put("title", title.isEmpty() ? "Detected stream" : safeName(title));
+                o.put("title", safeName(title));
                 o.put("kind", k);
                 o.put("type", type);
                 o.put("size", size);
@@ -640,9 +716,9 @@ public class DownloadManager {
                 if (p.has("qualities")) o.put("qualities", p.optJSONArray("qualities"));
                 o.put("ref", p.optString("ref", ""));
                 if (p.has("headers") && p.optJSONObject("headers") != null) o.put("headers", p.optJSONObject("headers"));
-                if (p.has("season")) o.put("season", p.optInt("season", -1));
-                if (p.has("episode")) o.put("episode", p.optInt("episode", -1));
-                if (p.has("seriesTitle")) o.put("seriesTitle", p.optString("seriesTitle", ""));
+                if (season >= 0) o.put("season", season);
+                if (episode >= 0) o.put("episode", episode);
+                if (!seriesTitle.isEmpty()) o.put("seriesTitle", seriesTitle);
                 o.put("page", p.optString("page", ""));
                 o.put("adult", p.optBoolean("adult", false));
                 o.put("ts", System.currentTimeMillis());
@@ -1317,10 +1393,52 @@ public class DownloadManager {
 
     // ---------------------------------------------------------- MP4 / Direct
 
+    private ScheduledFuture<?> startProgressTicker(final Item it, final AtomicLong committed,
+                                                     final ConcurrentHashMap<Integer, Long> liveMap,
+                                                     final long totalHint, final int totalSegs, final long gen) {
+        final long[] lastTick = new long[]{System.currentTimeMillis(), committed != null ? committed.get() : it.received};
+        return tickerExec.scheduleAtFixedRate(new Runnable() {
+            @Override public void run() {
+                if (it.paused || it.cancelled || it.gen != gen) return;
+                long rec;
+                if (committed != null) {
+                    long live = 0;
+                    if (liveMap != null) {
+                        for (Long v : liveMap.values()) if (v != null && v > 0) live += v;
+                    }
+                    rec = committed.get() + live;
+                    if (totalHint > 0 && rec > totalHint) rec = totalHint;
+                    it.received = rec;
+                } else {
+                    rec = it.received;
+                }
+                long nowMs = System.currentTimeMillis();
+                double dt = (nowMs - lastTick[0]) / 1000.0;
+                if (dt >= 0.4) {
+                    long spd = (long) Math.max(0.0, (rec - lastTick[1]) / dt);
+                    it.speed = spd;
+                    if (spd > 1 && totalHint > 0) {
+                        it.eta = Math.max(0L, Math.round((totalHint - rec) / (double) spd));
+                    } else if (spd > 1 && totalSegs > 0 && it.segmentsDone > 0) {
+                        long remSegs = Math.max(0, totalSegs - it.segmentsDone);
+                        double avgSeg = rec / (double) Math.max(1, it.segmentsDone);
+                        it.eta = Math.max(0L, Math.round((remSegs * avgSeg) / spd));
+                    } else {
+                        it.eta = 0L;
+                    }
+                    lastTick[0] = nowMs;
+                    lastTick[1] = rec;
+                    persist(false);
+                }
+            }
+        }, 450L, 450L, TimeUnit.MILLISECONDS);
+    }
+
     private void downloadSingleStream(Item it, File out, final long gen) throws Exception {
         it.maxWorkers = 1;
         it.activeWorkers = 1;
         Exception lastErr = null;
+        ScheduledFuture<?> ticker = startProgressTicker(it, null, null, it.total, 0, gen);
         try {
             for (int attempt = 0; attempt < 5; attempt++) {
                 if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
@@ -1374,6 +1492,7 @@ public class DownloadManager {
             }
             if (lastErr != null) throw lastErr;
         } finally {
+            if (ticker != null) ticker.cancel(false);
             it.activeWorkers = 0;
         }
     }
@@ -1415,6 +1534,7 @@ public class DownloadManager {
 
         final RandomAccessFile raf = new RandomAccessFile(out, "rw");
         boolean fallbackSingle = false;
+        ScheduledFuture<?> ticker = null;
         try {
             try { raf.setLength(it.total); } catch (Exception ignored) {}
 
@@ -1423,12 +1543,15 @@ public class DownloadManager {
             it.maxWorkers = maxCeiling;
             final AtomicInteger curMax = new AtomicInteger(baseWorkers);
             final AtomicInteger consecOk = new AtomicInteger(0);
+            final AtomicLong committedBytes = new AtomicLong(it.received);
+            final ConcurrentHashMap<Integer, Long> inFlightLive = new ConcurrentHashMap<>();
             final ConcurrentHashMap<Integer, Map<Integer, HttpURLConnection>> inFlight = new ConcurrentHashMap<>();
             final Set<Integer> commits = Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
             final AtomicBoolean failed = new AtomicBoolean(false);
             final AtomicBoolean fallBackToSingle = new AtomicBoolean(false);
             final Exception[] firstErr = new Exception[1];
             final AtomicInteger activeWorkers = new AtomicInteger(0);
+            ticker = startProgressTicker(it, committedBytes, inFlightLive, it.total, 0, gen);
 
             int poolSize = Math.min(maxCeiling, count);
             List<Future<?>> futures = new ArrayList<>();
@@ -1480,7 +1603,8 @@ public class DownloadManager {
                                 boolean direct = preferDirect(it.url, it) || attempt != 1;
                                 waitHostCooldown(it.url, it, gen);
                                 try {
-                                    byte[] buf = fetchChunk(it, idx, chunkSize, direct, wid, raceMap);
+                                    inFlightLive.put(idx, 0L);
+                                    byte[] buf = fetchChunk(it, idx, chunkSize, direct, wid, raceMap, inFlightLive);
                                     if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
                                     if (commits.add(idx)) {
                                         synchronized (raf) {
@@ -1490,9 +1614,10 @@ public class DownloadManager {
                                         synchronized (lock) {
                                             if (!it.chunks[idx]) {
                                                 it.chunks[idx] = true;
-                                                it.received += buf.length;
+                                                it.received = Math.max(it.received, committedBytes.addAndGet(buf.length));
                                             }
                                         }
+                                        inFlightLive.remove(idx);
                                         for (Map.Entry<Integer, HttpURLConnection> rEn : raceMap.entrySet()) {
                                             if (rEn.getKey() != wid) {
                                                 try { rEn.getValue().disconnect(); } catch (Exception ignored) {}
@@ -1528,7 +1653,10 @@ public class DownloadManager {
                             }
 
                             raceMap.remove(wid);
-                            if (raceMap.isEmpty()) inFlight.remove(idx);
+                            if (raceMap.isEmpty()) {
+                                inFlight.remove(idx);
+                                inFlightLive.remove(idx);
+                            }
                             it.activeWorkers = Math.max(0, activeWorkers.decrementAndGet());
 
                             if (!ok && !fallBackToSingle.get() && !commits.contains(idx) && !isRace
@@ -1548,6 +1676,7 @@ public class DownloadManager {
             else if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
             else if (failed.get() && firstErr[0] != null) throw firstErr[0];
         } finally {
+            if (ticker != null) ticker.cancel(false);
             it.activeWorkers = 0;
             try { raf.close(); } catch (Exception ignored) {}
             persist(true);
@@ -1559,7 +1688,8 @@ public class DownloadManager {
     }
 
     private byte[] fetchChunk(Item it, int index, int chunkSize, boolean direct,
-                              int wid, Map<Integer, HttpURLConnection> raceMap) throws Exception {
+                              int wid, Map<Integer, HttpURLConnection> raceMap,
+                              ConcurrentHashMap<Integer, Long> liveMap) throws Exception {
         long start = (long) index * chunkSize;
         long end = Math.min(it.total - 1, start + chunkSize - 1);
         int want = (int) (end - start + 1);
@@ -1571,7 +1701,7 @@ public class DownloadManager {
             if (code == 200 && it.total > want) {
                 throw new IOException("SERVER_IGNORED_RANGE");
             }
-            if (code == 429 || code == 503 || code == 403) {
+            if (code == 429 || code == 503 || code == 403 || code == 410) {
                 throw new ThrottleException(code, parseRetryAfterMs(c), !direct);
             }
             if (code != 200 && code != 206) throw new IOException("HTTP " + code);
@@ -1584,6 +1714,10 @@ public class DownloadManager {
                     int n = in.read(buf, off, want - off);
                     if (n < 0) break;
                     off += n;
+                    if (liveMap != null) {
+                        Long cur = liveMap.get(index);
+                        if (cur == null || off > cur) liveMap.put(index, (long) off);
+                    }
                 }
                 if (off < want) throw new IOException("short range " + off + "/" + want);
                 return buf;
@@ -1643,10 +1777,24 @@ public class DownloadManager {
         return info;
     }
 
+    private static ByteRangeSpec parseByteRangeSpec(String rawSpec, long nextCursor) {
+        if (rawSpec == null) return new ByteRangeSpec("", nextCursor);
+        String s = rawSpec.trim();
+        int at = s.indexOf('@');
+        long len = at >= 0 ? parseLong(s.substring(0, at), 0L) : parseLong(s, 0L);
+        long start = at >= 0 ? parseLong(s.substring(at + 1), nextCursor) : nextCursor;
+        if (len <= 0) return new ByteRangeSpec("", start);
+        long end = start + len - 1;
+        return new ByteRangeSpec("bytes=" + start + "-" + end, end + 1);
+    }
+
     private static ParsedPlaylist parseMediaPlaylist(String body, String base) {
         ParsedPlaylist p = new ParsedPlaylist();
-        String keyUri = null, keyIv = null;
         int seq = 0;
+        String keyUri = null;
+        String keyIv = "";
+        String pendingRange = null;
+        long nextRangeOffset = 0L;
         String[] lines = body.split("\\r?\\n");
         for (String raw : lines) {
             String line = raw.trim();
@@ -1664,6 +1812,15 @@ public class DownloadManager {
             }
             if (line.startsWith("#EXT-X-MAP")) {
                 p.mapUri = resolve(base, attr(line, "URI"));
+                String mr = attr(line, "BYTERANGE");
+                if (!mr.isEmpty()) p.mapRange = parseByteRangeSpec(mr, 0L).range;
+                continue;
+            }
+            if (line.startsWith("#EXT-X-BYTERANGE")) {
+                int colon = line.indexOf(':');
+                ByteRangeSpec br = parseByteRangeSpec(colon >= 0 ? line.substring(colon + 1) : "", nextRangeOffset);
+                pendingRange = br.range.isEmpty() ? null : br.range;
+                nextRangeOffset = br.next;
                 continue;
             }
             if (line.startsWith("#EXTINF")) {
@@ -1683,6 +1840,8 @@ public class DownloadManager {
             j.url = resolve(base, line);
             j.keyUri = keyUri;
             j.keyIv = keyIv;
+            j.byteRange = pendingRange;
+            pendingRange = null;
             p.segs.add(j);
         }
         return p;
@@ -1695,7 +1854,9 @@ public class DownloadManager {
         segDir.mkdirs();
 
         String playlistUrl = it.url;
-        String body = trimBom(fetchText(it, playlistUrl, false));
+        FetchTextRes pRes = fetchTextWithUrl(it, playlistUrl, false);
+        if (pRes.finalUrl != null && !pRes.finalUrl.isEmpty()) playlistUrl = pRes.finalUrl;
+        String body = trimBom(pRes.text);
         if (!body.contains("#EXTM3U")) throw new IOException("Not an HLS playlist");
 
         String audioPlaylistUrl = "";
@@ -1723,7 +1884,9 @@ public class DownloadManager {
                         }
                     }
                 }
-                body = trimBom(fetchText(it, playlistUrl, false));
+                FetchTextRes vRes = fetchTextWithUrl(it, playlistUrl, false);
+                if (vRes.finalUrl != null && !vRes.finalUrl.isEmpty()) playlistUrl = vRes.finalUrl;
+                body = trimBom(vRes.text);
             }
         }
 
@@ -1733,8 +1896,9 @@ public class DownloadManager {
         ParsedPlaylist audioPl = null;
         if (!audioPlaylistUrl.isEmpty()) {
             try {
-                String aBody = trimBom(fetchText(it, audioPlaylistUrl, false));
-                ParsedPlaylist ap = parseMediaPlaylist(aBody, audioPlaylistUrl);
+                FetchTextRes aRes = fetchTextWithUrl(it, audioPlaylistUrl, false);
+                String aBase = (aRes.finalUrl != null && !aRes.finalUrl.isEmpty()) ? aRes.finalUrl : audioPlaylistUrl;
+                ParsedPlaylist ap = parseMediaPlaylist(trimBom(aRes.text), aBase);
                 if (!ap.segs.isEmpty()) audioPl = ap;
             } catch (Exception ignored) {}
         }
@@ -1764,29 +1928,47 @@ public class DownloadManager {
         it.segments = totalJobs;
         it.duration = videoPl.duration;
         it.live = !videoPl.endList;
+        final AtomicLong committedBytes = new AtomicLong(0L);
         if (it.doneSegs == null || it.doneSegs.length != totalJobs) {
             it.doneSegs = new boolean[totalJobs];
             it.segmentsDone = 0;
             it.received = 0;
         } else {
             int doneCount = 0;
+            long prevBytes = 0L;
             for (int i = 0; i < totalJobs; i++) {
-                if (it.doneSegs[i] && jobs.get(i).outFile.exists()) doneCount++;
-                else it.doneSegs[i] = false;
+                if (it.doneSegs[i] && jobs.get(i).outFile.exists()) {
+                    doneCount++;
+                    prevBytes += jobs.get(i).outFile.length();
+                } else {
+                    it.doneSegs[i] = false;
+                }
             }
             it.segmentsDone = doneCount;
+            committedBytes.set(prevBytes);
+            it.received = prevBytes;
         }
         persist(true);
 
-        if (videoPl.mapUri != null && !new File(dir, "init.mp4").exists()) {
-            byte[] init = fetchBytes(it, videoPl.mapUri, false, 20 * 1024 * 1024);
-            writeFile(new File(dir, "init.mp4"), init);
-            it.received += init.length;
+        if (videoPl.mapUri != null) {
+            File vInit = new File(dir, "init.mp4");
+            if (!vInit.exists()) {
+                byte[] init = fetchSegmentBytes(it, videoPl.mapUri, false, 20 * 1024 * 1024, -1, null, videoPl.mapRange, null, -1);
+                writeFile(vInit, init);
+                it.received = committedBytes.addAndGet(init.length);
+            } else {
+                it.received = committedBytes.addAndGet(vInit.length());
+            }
         }
-        if (audioPl != null && audioPl.mapUri != null && !new File(new File(dir, "audio"), "init.mp4").exists()) {
-            byte[] init = fetchBytes(it, audioPl.mapUri, false, 20 * 1024 * 1024);
-            writeFile(new File(new File(dir, "audio"), "init.mp4"), init);
-            it.received += init.length;
+        if (audioPl != null && audioPl.mapUri != null) {
+            File aInit = new File(new File(dir, "audio"), "init.mp4");
+            if (!aInit.exists()) {
+                byte[] init = fetchSegmentBytes(it, audioPl.mapUri, false, 20 * 1024 * 1024, -1, null, audioPl.mapRange, null, -1);
+                writeFile(aInit, init);
+                it.received = committedBytes.addAndGet(init.length);
+            } else {
+                it.received = committedBytes.addAndGet(aInit.length());
+            }
         }
 
         final ConcurrentHashMap<String, byte[]> keyCache = new ConcurrentHashMap<>();
@@ -1805,11 +1987,14 @@ public class DownloadManager {
             it.maxWorkers = maxCeiling;
             final AtomicInteger curMax = new AtomicInteger(baseWorkers);
             final AtomicInteger consecOk = new AtomicInteger(0);
+            final ConcurrentHashMap<Integer, Long> inFlightLive = new ConcurrentHashMap<>();
             final ConcurrentHashMap<Integer, Map<Integer, HttpURLConnection>> inFlight = new ConcurrentHashMap<>();
             final Set<Integer> commits = Collections.newSetFromMap(new ConcurrentHashMap<Integer, Boolean>());
             final AtomicBoolean failed = new AtomicBoolean(false);
             final Exception[] firstErr = new Exception[1];
             final AtomicInteger activeWorkers = new AtomicInteger(0);
+            final ScheduledFuture<?> ticker = startProgressTicker(it, committedBytes, inFlightLive, 0L, totalJobs, gen);
+            try {
 
             int poolSize = Math.min(maxCeiling, totalJobs);
             List<Future<?>> futures = new ArrayList<>();
@@ -1860,7 +2045,8 @@ public class DownloadManager {
                                 boolean direct = preferDirect(job.url, it) || attempt != 1;
                                 waitHostCooldown(job.url, it, gen);
                                 try {
-                                    byte[] buf = fetchSegmentBytes(it, job.url, direct, 64 * 1024 * 1024, wid, raceMap);
+                                    inFlightLive.put(jIdx, 0L);
+                                    byte[] buf = fetchSegmentBytes(it, job.url, direct, 64 * 1024 * 1024, wid, raceMap, job.byteRange, inFlightLive, jIdx);
                                     if (job.keyUri != null && keyCache.get(job.keyUri) != null) {
                                         buf = decrypt(buf, keyCache.get(job.keyUri), job.keyIv, job.seq);
                                     }
@@ -1871,9 +2057,10 @@ public class DownloadManager {
                                             if (!it.doneSegs[jIdx]) {
                                                 it.doneSegs[jIdx] = true;
                                                 it.segmentsDone++;
-                                                it.received += buf.length;
+                                                it.received = Math.max(it.received, committedBytes.addAndGet(buf.length));
                                             }
                                         }
+                                        inFlightLive.remove(jIdx);
                                         for (Map.Entry<Integer, HttpURLConnection> rEn : raceMap.entrySet()) {
                                             if (rEn.getKey() != wid) {
                                                 try { rEn.getValue().disconnect(); } catch (Exception ignored) {}
@@ -1896,6 +2083,7 @@ public class DownloadManager {
                                         curMax.set(Math.max(1, curMax.get() / 2));
                                         consecOk.set(0);
                                         if (te.fromProxy) continue;
+                                        if (te.code == 403 || te.code == 410 || attempt >= 2) maybeReResolve(it);
                                         if (!sleepInterruptible(throttleBackoffMs(attempt, te.retryAfterMs), it, gen)) break;
                                         continue;
                                     }
@@ -1904,7 +2092,10 @@ public class DownloadManager {
                             }
 
                             raceMap.remove(wid);
-                            if (raceMap.isEmpty()) inFlight.remove(jIdx);
+                            if (raceMap.isEmpty()) {
+                                inFlight.remove(jIdx);
+                                inFlightLive.remove(jIdx);
+                            }
                             it.activeWorkers = Math.max(0, activeWorkers.decrementAndGet());
 
                             if (!ok && !commits.contains(jIdx) && !isRace
@@ -1922,6 +2113,10 @@ public class DownloadManager {
             }
             if (it.paused || it.cancelled || it.gen != gen) throw new IOException("paused");
             if (failed.get() && firstErr[0] != null) throw firstErr[0];
+            } finally {
+                if (ticker != null) ticker.cancel(false);
+                it.activeWorkers = 0;
+            }
         }
 
         // Write final local playlists (index.m3u8 + playlist.m3u8 alias)
@@ -1995,38 +2190,71 @@ public class DownloadManager {
     }
 
     private String fetchText(Item it, String url, boolean direct) throws IOException {
+        return fetchTextWithUrl(it, url, direct).text;
+    }
+
+    private FetchTextRes fetchTextWithUrl(Item it, String url, boolean direct) throws IOException {
         IOException last = null;
+        String curUrl = url;
         for (int attempt = 0; attempt < 4; attempt++) {
-            boolean useDirect = direct || preferDirect(url, it) || attempt != 1;
-            waitHostCooldown(url, it, it != null ? it.gen : -1);
+            boolean useDirect = direct || preferDirect(curUrl, it) || attempt != 1;
+            waitHostCooldown(curUrl, it, it != null ? it.gen : -1);
+            HttpURLConnection c = openWithHeaders(curUrl, it != null ? it.ref : "", null, useDirect, it != null ? it.headers : null);
+            if (it != null) it.conns.add(c);
             try {
-                byte[] b = fetchBytes(it, url, useDirect, 8 * 1024 * 1024);
-                return new String(b, StandardCharsets.UTF_8);
-            } catch (ThrottleException te) {
-                last = te;
-                markThrottled(url, it, te.fromProxy, te.retryAfterMs);
-                if (te.fromProxy) continue;
-                sleepInterruptible(throttleBackoffMs(attempt, te.retryAfterMs), it, it != null ? it.gen : -1);
+                int code = c.getResponseCode();
+                if (code == 429 || code == 503 || code == 403 || code == 410) {
+                    long ra = parseRetryAfterMs(c);
+                    markThrottled(curUrl, it, !useDirect, ra);
+                    last = new ThrottleException(code, ra, !useDirect);
+                    if ((code == 403 || code == 410) && it != null && !it.reResolvedOnce) {
+                        String prev = it.url;
+                        if (maybeReResolve(it) && it.url != null && curUrl.equals(prev)) curUrl = it.url;
+                    }
+                    if (!useDirect) continue;
+                    sleepInterruptible(throttleBackoffMs(attempt, ra), it, it != null ? it.gen : -1);
+                    continue;
+                }
+                if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
+                String finalUrl = c.getURL() != null ? c.getURL().toString() : curUrl;
+                try (InputStream raw = c.getInputStream();
+                     InputStream in = wrapEncoding(c, raw)) {
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[65536];
+                    int n, total = 0;
+                    int max = 8 * 1024 * 1024;
+                    while ((n = in.read(buf)) >= 0) {
+                        if (it != null && (it.paused || it.cancelled)) throw new IOException("paused");
+                        total += n;
+                        if (total > max) throw new IOException("response too large");
+                        out.write(buf, 0, n);
+                    }
+                    return new FetchTextRes(new String(out.toByteArray(), StandardCharsets.UTF_8), finalUrl);
+                }
             } catch (IOException ioe) {
                 last = ioe;
                 if (it != null && (it.paused || it.cancelled)) throw ioe;
+            } finally {
+                if (it != null) it.conns.remove(c);
+                try { c.disconnect(); } catch (Exception ignored) {}
             }
         }
         throw last != null ? last : new IOException("playlist fetch failed");
     }
 
     private byte[] fetchBytes(Item it, String url, boolean direct, int max) throws IOException {
-        return fetchSegmentBytes(it, url, direct, max, -1, null);
+        return fetchSegmentBytes(it, url, direct, max, -1, null, null, null, -1);
     }
 
     private byte[] fetchSegmentBytes(Item it, String url, boolean direct, int max,
-                                     int wid, Map<Integer, HttpURLConnection> raceMap) throws IOException {
-        HttpURLConnection c = openWithHeaders(url, it.ref, null, direct, it.headers);
+                                     int wid, Map<Integer, HttpURLConnection> raceMap,
+                                     String byteRange, ConcurrentHashMap<Integer, Long> liveMap, int liveKey) throws IOException {
+        HttpURLConnection c = openWithHeaders(url, it.ref, byteRange, direct, it.headers);
         it.conns.add(c);
         if (raceMap != null && wid >= 0) raceMap.put(wid, c);
         try {
             int code = c.getResponseCode();
-            if (code == 429 || code == 503 || code == 403) {
+            if (code == 429 || code == 503 || code == 403 || code == 410) {
                 throw new ThrottleException(code, parseRetryAfterMs(c), !direct);
             }
             if (code < 200 || code >= 300) throw new IOException("HTTP " + code);
@@ -2040,6 +2268,10 @@ public class DownloadManager {
                     total += n;
                     if (total > max) throw new IOException("response too large");
                     out.write(buf, 0, n);
+                    if (liveMap != null && liveKey >= 0) {
+                        Long cur = liveMap.get(liveKey);
+                        if (cur == null || total > cur) liveMap.put(liveKey, (long) total);
+                    }
                 }
                 return out.toByteArray();
             }

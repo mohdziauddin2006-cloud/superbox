@@ -3680,11 +3680,6 @@ async function handle(req, res){
     }
   }
 
-  /* Only enter full-video manifests / large container streams into sniffer (skip raw segment endpoints). */
-  if (t && (/^\/(?:stream|raw|hls|dash)$/.test(path))) {
-    try { dl().sniff(t, { ref: pRef, type: path === '/hls' ? 'application/vnd.apple.mpegurl' : (path === '/dash' ? 'application/dash+xml' : '') }); } catch (e) {}
-  }
-
   if (path === '/ping'){ res.writeHead(200, {'Content-Type':'application/json','Cache-Control':'no-store'}); return res.end(JSON.stringify({ ok: true, alt: ALT_OK ? ('127.0.0.2:' + LIVE_PORT) : '' })); }
   /* Session cookie sync: the real browser pushes clearance cookies here so
      Node-side grabs of challenge-protected hosts look like the same client. */

@@ -931,12 +931,10 @@ app.whenReady().then(function () {
           const kind = downloads.guessKind(u, ct);
           const media = /^(video|audio)\//i.test(ct) || /mpegurl|dash\+xml/i.test(ct) ||
             /\.(?:mp4|m4v|webm|mov|mkv|m3u8|mpd|mp3|m4a|aac|flac|ogg)(?:[?#]|$)/i.test(u);
-          if (media && kind && kind !== 'file') {
+          const act = typeof downloads.getActiveMedia === 'function' ? downloads.getActiveMedia() : null;
+          if (media && kind && kind !== 'file' && act && act.title) {
             const capHdrs = captured ? normalizeCapturedHeaders(captured.headers, '') : null;
-            const hit = downloads.sniff(u, { type: ct, size: fullSize, headers: capHdrs });
-            if (hit && win && !win.isDestroyed()) {
-              try { win.webContents.send('sniff-hit', hit); } catch (e) {}
-            }
+            downloads.sniff(u, { type: ct, size: fullSize, headers: capHdrs });
           }
         }
       }
