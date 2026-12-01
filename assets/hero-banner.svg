@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1600" height="640" viewBox="0 0 1600 640" role="img" aria-labelledby="title desc">
-  <title id="title">SuperBox 1.5.0 — Universal Family Edition</title>
-  <desc id="desc">A cinematic dark-gold banner for SuperBox 1.5.0 across Windows, macOS, Linux, Android and Android TV.</desc>
+  <title id="title">SuperBox 1.5.1 — Universal Family Edition</title>
+  <desc id="desc">A cinematic dark-gold banner for SuperBox 1.5.1 across Windows, macOS, Linux, Android and Android TV.</desc>
   <defs>
     <radialGradient id="aura" cx="0.82" cy="0.18" r="0.72">
       <stop offset="0" stop-color="#ffc105" stop-opacity="0.26"/>
@@ -77,7 +77,7 @@
 
   <line x1="106" y1="512" x2="620" y2="512" stroke="#ffffff" stroke-opacity="0.08"/>
   <g font-family="Segoe UI, Inter, Arial, sans-serif">
-    <text x="106" y="548" font-size="13" font-weight="700" letter-spacing="3" fill="#ffc105">V1.5.0</text>
+    <text x="106" y="548" font-size="13" font-weight="700" letter-spacing="3" fill="#ffc105">V1.5.1</text>
     <text x="176" y="548" font-size="12" font-weight="500" letter-spacing="1.4" fill="#74747f">UNIVERSAL FAMILY EDITION &#183; MORE CONTENT VAULT &#183; ZERO ADS</text>
     <text x="106" y="580" font-size="12" font-weight="400" fill="#55555f">No account. No trackers. No ads.</text>
   </g>

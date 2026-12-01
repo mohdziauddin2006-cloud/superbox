@@ -1,9 +1,9 @@
 <div align="center">
-  <img src="assets/hero-banner.svg" alt="SuperBox 1.5.0" width="640">
+  <img src="assets/hero-banner.svg" alt="SuperBox 1.5.1" width="640">
   <h1>CHANGELOG</h1>
   <p><b>One box. Every screen.</b></p>
   <p>
-    <img alt="Version 1.5.0" src="https://img.shields.io/badge/release-v1.5.0-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Version 1.5.1" src="https://img.shields.io/badge/release-v1.5.1-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Windows macOS Linux" src="https://img.shields.io/badge/desktop-Win%20%7C%20macOS%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Android and Android TV" src="https://img.shields.io/badge/mobile-Android%20%7C%20TV-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Offline ONNX AI" src="https://img.shields.io/badge/AI-offline%20ONNX-FFC105?style=flat-square&labelColor=0B0B0F">
@@ -14,6 +14,42 @@
 All notable changes to SuperBox are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
+
+## [1.5.1] - 2026-12-01
+
+### Added
+
+- **100-Episode Chunked Range Tabs (`1–100`, `101–200`, …)**: Added instant numbered range pills across the Detail sheet, Download episode picker (`dl-pickers.js`), and Android Phone / Android TV views so 1,100+ episode series like *One Piece* never stall rendering or scrolling.
+- **Instant `< 100 ms` Episode Skeletons & Active-Season Fast Endpoints**: Added `/eps?tmdb=...&se=...` and single-season `/api/episodes?...&se=...` caching on Desktop (`srv2.js`, `tmdb-client.js`) and Android (`LocalServer.java`, `libraries.js`), rendering selectable `E1..EN` entries immediately from known counts/cache while hydrating real episode titles in the background.
+- **Live v1.5.1 Cross-Platform Visual Showcase**: Captured headless dark/light Desktop, live muted PLAYit Player, Downloads drawer, Mobile (`390x844`), and Android TV (`1920x1080`) screenshots into `assets/screenshots/` via `tools/capture-screenshots.mjs`.
+
+### Fixed
+
+- **Empty `"No episodes found for this season."` in Download Picker**: Fixed Season `0` (Specials) coercion in `dl-pickers.js`, wired unified episode resolver + `state.epCache` sharing across Detail and Download pickers, raised TMDB `/season/` fetch timeouts with fast direct fallback, fixed AniList `format` + `episodes` prioritization for long-running TV anime, and patched checkbox state in-place without wiping DOM rows.
+- **Strict On-Demand Lazy AI on Mobile, Android TV & Low-RAM Desktops**: Auto-enabled strict on-demand AI (`<= 4 GB` RAM on Desktop; all Android Phone/Tablet/TV devices) with zero boot initialization, zero background shelf indexing during normal browsing, bounded similarity (`<= 24`) / search (`<= 48`) scoring only when Search or Similar Results opens, immediate `AbortController` / generation-token cancellation on navigation, and `30s` idle memory release.
+
+### Changed
+
+- Updated Desktop (`package.json`, `renderer.js`, `preload.js`, `index.html`), Android Phone/TV (`versionCode=12`, `versionName=1.5.1`), `assets/hero-banner.svg`, and `README.md` to `1.5.1` while keeping all frosted-glass blur, glows, Dark/Light palettes, and TV Leanback visuals pixel-identical.
+
+### Artifacts (SHA-256)
+
+| File | Size | SHA-256 |
+|---|---:|---|
+| `SuperBox-Setup-1.5.1-win-x64.exe` | 248,737,619 | `16023ad0085b79dda78e08bd8cdaaa83d63717e81051e11a49663b1b4701ae25` |
+| `SuperBox-Setup-1.5.1-win-arm64.exe` | 243,122,808 | `70a5f203bed8e16036bde7db0aa8c0f95ba34f3ae0af0065e7497cf80937994d` |
+| `SuperBox-1.5.1-mac-universal.dmg` | 343,229,456 | `ce847f491d25c09eb6c98b15e39b756b46a51cb4c7318e0c233db4086908104a` |
+| `SuperBox-1.5.1-mac-universal.zip` | 330,861,480 | `90d948c404b92748adccaca7f02885026e9f3a5ad08b51fb3922245e830c7dfb` |
+| `SuperBox-1.5.1-linux-x86_64.AppImage` | 449,076,336 | `26d6f4203807cd6c01e9041f5c628ca7631e9dcfc92d24891d58221ff8be5a9d` |
+| `SuperBox-1.5.1-linux-amd64.deb` | 366,646,036 | `6abf1d582822f21f872aec4c9781c7dff57ce2c482224a4b4ca4cb21c09f0c16` |
+| `SuperBox-1.5.1-linux-x86_64.rpm` | 330,247,518 | `002d2cdf44166a4c4cefc9dbfba7c720634db9037ddb19b3aaa4f7e94abdd1cf` |
+| `SuperBox-1.5.1-linux-x64.tar.gz` | 448,387,740 | `3b8b14f97c0287217128e3147b6b2498bcd976ac023765f14eef10d161607e7b` |
+| `SuperBox-1.5.1-linux-arm64.AppImage` | 226,849,233 | `0a9f7774f887154e7b5e665b75017d19dd9f7ca4f7ecb654e5604e9687c96c0d` |
+| `SuperBox-1.5.1-linux-arm64.deb` | 180,206,364 | `a66cbe69b5fe827d8fe3ad87ad48cae1d3fc41879875df1fd25aa6e4e8f6bd6d` |
+| `SuperBox-1.5.1-linux-aarch64.rpm` | 147,220,393 | `931cef0153b37913137de7538b8b1ccc098cd963f307430772e5ecdeffeb95f8` |
+| `SuperBox-1.5.1-linux-arm64.tar.gz` | 227,148,991 | `e11cc75a13ffc947e0df55ee78fa4f2cbb9b9a5c794073fdc036c6882d399e97` |
+| `SuperBox-1.5.1.apk` | 302,914,270 | `9a098e2f8bd7dd42b16b052ec3d854cdd26e76baec5a71f17ce52dea686b95c2` |
+| `SuperBox-TV-1.5.1.apk` | 302,942,942 | `d41b7b2c75d88f926c81b8e6162d685c088b7a0d5b4397b42141ff8cac63b9a5` |
 
 ## [1.5.0] - 2026-12-01
 
