@@ -1,9 +1,9 @@
 <div align="center">
-  <img src="assets/hero-banner.svg" alt="SuperBox 1.4.4" width="640">
+  <img src="assets/hero-banner.svg" alt="SuperBox 1.4.5" width="640">
   <h1>CHANGELOG</h1>
   <p><b>One box. Every screen.</b></p>
   <p>
-    <img alt="Version 1.4.4" src="https://img.shields.io/badge/release-v1.4.4-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Version 1.4.5" src="https://img.shields.io/badge/release-v1.4.5-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Windows and Linux" src="https://img.shields.io/badge/desktop-Windows%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Android and Android TV" src="https://img.shields.io/badge/mobile-Android%20%7C%20TV-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Offline ONNX AI" src="https://img.shields.io/badge/AI-offline%20ONNX-FFC105?style=flat-square&labelColor=0B0B0F">
@@ -14,6 +14,29 @@
 All notable changes to SuperBox are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
+
+## [1.4.5] - 2026-12-01
+
+### Fixed
+
+- **Every-category playback reliability & automatic multi-source failover**: Consolidated Electron `webRequest` header injection and CORS unlocking into a single central dispatcher, added session-scoped `hid` token header forwarding across Desktop `/hls` / `/raw` and Android `LocalServer` proxies (`Origin`, `Referer`, `Cookie`, `User-Agent`), hardened `hls.js` TS/fMP4 error recovery, and wired automatic mirror cascade when streams stall or fail.
+- **Unified Play & Download stream extraction**: Exported `resolvePlayableStreams` in `desktop/srv2.js`, normalized `· SxxExx` title suffixes across episode resolvers, parallelized Android `LocalServer` embed extraction, filtered out tiny protection placeholders, and reused probe headers so Download resolves the same healthy sources as Play.
+- **Zero sniffer popups & accurate download metrics**: Removed automatic `#sniffPill` popups and `Detected stream` duplicates while collapsing multi-variant streams cleanly per title/episode; propagated request headers, `finalUrl` playlist redirects, `#EXT-X-BYTERANGE`, and `#EXT-X-MAP` byte ranges with sub-second live byte/speed/ETA tracking and HTTP `403`/`410` re-resolution across Desktop and Android `DownloadManager`.
+- **Desktop navbar overflow & UI contrast**: Replaced horizontal mask clipping on `#nav` with an adaptive `More ▾` dropdown menu (`1024px–1920px`), kept fullscreen `.pbar` overlaid inside `100vh`, and tightened dark/light WCAG AA contrast (`>= 4.5:1`) with `Escape`/backdrop modal dismissal.
+
+### Changed
+
+- Updated Desktop (`package.json`, `package-lock.json`), Android Phone (`com.superbox.mobile`), Android TV (`com.superbox.tv`), and remote/WSL Linux build helpers to `1.4.5` (`versionCode=10`).
+
+### Artifacts (SHA-256)
+
+| File | Size | SHA-256 |
+|---|---:|---|
+| `SuperBox-Setup-1.4.5.exe` | 248,728,566 | `46848ebcded916c6cb320828868c6088ce3ef69d0734e0ee8097bdc5c0143dd0` |
+| `SuperBox-1.4.5-x86_64.AppImage` | 449,068,023 | `19eff228115fb8184e29fc90e58f0193064e3239f47496466f96b7185fc4c95a` |
+| `SuperBox-1.4.5-amd64.deb` | 366,598,080 | `6e292914e075d7621f2ec26bd56eae00f6e7ad93b0669a605f4ea8f860dc83a6` |
+| `SuperBox-1.4.5.apk` | 302,795,486 | `b93e58fb4cb53a98ffb2aaaa0d2ec68f692cc835fc1589c6e177d7b50dd05a98` |
+| `SuperBox-TV-1.4.5.apk` | 302,807,774 | `ad2a61de9c6007b95e372e4956b3b34f31364056ca8935f7d5a5aa7c79cb1891` |
 
 ## [1.4.4] - 2026-11-30
 
@@ -455,6 +478,8 @@ working HLS/DASH/MP4 playback and a hardened Android build.
 - Detail, catalogue sheet and native playback tested on the reference emulator.
 - APK signature and SHA-256 recorded in the release notes.
 
+[1.4.5]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.5
+[1.4.4]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.4
 [1.4.2]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.2
 [1.4.1]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.1
 [1.4.0]: https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.0

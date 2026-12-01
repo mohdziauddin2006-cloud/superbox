@@ -1,10 +1,10 @@
 <div align="center">
-  <img src="assets/hero-banner.svg" alt="SuperBox 1.4.4 — one library, every screen" width="100%">
+  <img src="assets/hero-banner.svg" alt="SuperBox 1.4.5 — one library, every screen" width="100%">
   <br>
   <h1>SUPERBOX</h1>
   <p><b>A private library for films, series, anime, live TV and comics. On-device AI search, a verified VPN, resilient offline downloads and a cinema player built for every screen.</b></p>
   <p>
-    <img alt="Version 1.4.4" src="https://img.shields.io/badge/release-v1.4.4-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Version 1.4.5" src="https://img.shields.io/badge/release-v1.4.5-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Windows and Linux" src="https://img.shields.io/badge/desktop-Windows%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Android and Android TV" src="https://img.shields.io/badge/mobile-Android%20%7C%20TV-FFC105?style=flat-square&labelColor=0B0B0F&logo=android&logoColor=0B0B0F">
     <img alt="Offline ONNX AI" src="https://img.shields.io/badge/AI-offline%20ONNX-FFC105?style=flat-square&labelColor=0B0B0F">
@@ -13,18 +13,18 @@
     <img alt="MIT license" src="https://img.shields.io/badge/license-MIT-FFC105?style=flat-square&labelColor=0B0B0F">
   </p>
   <p>
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.4/SuperBox-Setup-1.4.4.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download_for_Windows-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=windows&logoColor=0B0B0F"></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.5/SuperBox-Setup-1.4.5.exe"><img alt="Download for Windows" src="https://img.shields.io/badge/Download_for_Windows-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=windows&logoColor=0B0B0F"></a>
     &nbsp;
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.4/SuperBox-1.4.4.apk"><img alt="Download the universal APK" src="https://img.shields.io/badge/Download_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=android&logoColor=0B0B0F"></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.5/SuperBox-1.4.5.apk"><img alt="Download the universal APK" src="https://img.shields.io/badge/Download_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=android&logoColor=0B0B0F"></a>
     &nbsp;
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.4/SuperBox-TV-1.4.4.apk"><img alt="Download the Android TV APK" src="https://img.shields.io/badge/Download_TV_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=androidtv&logoColor=0B0B0F"></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v1.4.5/SuperBox-TV-1.4.5.apk"><img alt="Download the Android TV APK" src="https://img.shields.io/badge/Download_TV_APK-FFC105?style=for-the-badge&labelColor=0B0B0F&logo=androidtv&logoColor=0B0B0F"></a>
   </p>
   <p><sub>Windows 10/11 · Linux x86_64 · Android 6.0+ · Android TV · five signed builds · zero ads</sub></p>
   <p><sub>MOVIES &nbsp;·&nbsp; SERIES &nbsp;·&nbsp; ANIME &nbsp;·&nbsp; LIVE TV &nbsp;·&nbsp; READING &nbsp;·&nbsp; OFFLINE AI &nbsp;·&nbsp; VERIFIED VPN &nbsp;·&nbsp; DOWNLOADS</sub></p>
 </div>
 
 <p align="center">
-  <a href="#whats-new-in-144">What's new</a> &nbsp;·&nbsp;
+  <a href="#whats-new-in-145">What's new</a> &nbsp;·&nbsp;
   <a href="#five-builds-one-library">Downloads</a> &nbsp;·&nbsp;
   <a href="#the-shield">VPN</a> &nbsp;·&nbsp;
   <a href="#offline-search">AI search</a> &nbsp;·&nbsp;
@@ -36,6 +36,22 @@
 </p>
 
 ---
+
+## What's new in 1.4.5
+
+**Every-category playback reliability, unified download resolution, live transfer metrics without sniffer noise, and responsive desktop navigation.**
+
+### Playback failover & unified stream resolution
+
+- **Unified Electron header dispatcher & proxy token headers (`hid`).** Consolidated `webRequest` header injection and CORS unlocking into a single Electron dispatcher and added session-scoped `hid` token forwarding on `/hls`, `/raw`, Desktop, and Android `LocalServer` proxies so `Origin`, `Referer`, `Cookie`, and `User-Agent` travel reliably across playlists and fMP4/TS segments.
+- **Automatic multi-source failover.** When a primary stream returns HTTP `403`/`404`/`410`/`429`/`5xx`, fails `hls.js` manifest loading, or stalls cleanly within the startup window, playback cascades automatically to healthy mirrors without leaving dead screens.
+- **Unified Play & Download extraction.** Desktop and Android resolvers normalize episode suffixes (`· SxxExx`), reuse fast cached head probes, parallelize Android embed extraction, and guard against small placeholder/protection payloads so clicking Download resolves the same playable streams cleanly.
+
+### Clean Downloads, live progress & responsive UI
+
+- **Zero sniffer popups & collapsed entries.** Removed intrusive `#sniffPill` popups and noisy `Detected stream` duplicates on Desktop and Android while collapsing multi-bitrate variants per title and episode.
+- **Header-preserving transfers & live speed ticks.** Propagated request headers, redirected `finalUrl` playlist bases, and `#EXT-X-BYTERANGE` / `#EXT-X-MAP` `BYTERANGE` slices with sub-second live byte/speed/ETA tracking across HLS and parallel MP4 downloads on Desktop and Android `DownloadManager`.
+- **Unclipped navbar & fullscreen HUD polish.** Replaced horizontal mask clipping on desktop `#nav` with an adaptive `More ▾` spillover menu across `1024px–1920px`, kept fullscreen `.pbar` overlaid cleanly inside `100vh`, and raised dark/light contrast across UI surfaces.
 
 ## What's new in 1.4.4
 
@@ -133,13 +149,13 @@ Java code, no crash handler and no UI ever ran.
 
 | Build | Platform | Architecture | Size | SHA-256 |
 |---|---|---:|---:|---|
-| `SuperBox-Setup-1.4.4.exe` | Windows 10/11 | x64 | 237.2 MB | `84d2553b7b22940d88873ced9af7b005e72c94370fec059e8bb4d1af8aab8664` |
-| `SuperBox-1.4.4-x86_64.AppImage` | Linux | x86_64 | 428.2 MB | `c1cc65e80d03107278eefc7715a3c9bb24e03d1349179bde03470fb21a9ee2ad` |
-| `SuperBox-1.4.4-amd64.deb` | Debian / Ubuntu | amd64 | 349.5 MB | `e78707a791e4284ae49ef780c2c23729f7cac0fc3c2b1e88fad3f740b97803fa` |
-| `SuperBox-1.4.4.apk` | Android 6.0+ | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.8 MB | `3b1f644d891137b2a941532f7a44276c108b929e5b4e11c7e36ac89ae622fb62` |
-| `SuperBox-TV-1.4.4.apk` | Android TV | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.8 MB | `cc81ce97dc4e8ace5ff5c672a739029c746cf2f1ac6b88373f6b10d35c0d6dfd` |
+| `SuperBox-Setup-1.4.5.exe` | Windows 10/11 | x64 | 237.2 MB | `46848ebcded916c6cb320828868c6088ce3ef69d0734e0ee8097bdc5c0143dd0` |
+| `SuperBox-1.4.5-x86_64.AppImage` | Linux | x86_64 | 428.3 MB | `19eff228115fb8184e29fc90e58f0193064e3239f47496466f96b7185fc4c95a` |
+| `SuperBox-1.4.5-amd64.deb` | Debian / Ubuntu | amd64 | 349.6 MB | `6e292914e075d7621f2ec26bd56eae00f6e7ad93b0669a605f4ea8f860dc83a6` |
+| `SuperBox-1.4.5.apk` | Android 6.0+ | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.8 MB | `b93e58fb4cb53a98ffb2aaaa0d2ec68f692cc835fc1589c6e177d7b50dd05a98` |
+| `SuperBox-TV-1.4.5.apk` | Android TV | `arm64-v8a` · `armeabi-v7a` · `x86` · `x86_64` | 288.8 MB | `ad2a61de9c6007b95e372e4956b3b34f31364056ca8935f7d5a5aa7c79cb1891` |
 
-All five files are attached to the **[v1.4.4 release](https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.4)**
+All five files are attached to the **[v1.4.5 release](https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.5)**
 with `SHA256SUMS.txt`. The Windows build is an NSIS setup wizard, not a portable
 archive. The Linux AppImage is self-contained; the deb installs under
 `/opt/SuperBox`. The APKs are universal, signed with the SuperBox release key,
@@ -147,12 +163,12 @@ and contain all four ABIs, the ONNX model, the tokenizer and the native decoders
 
 ## Download
 
-- **Windows:** run `SuperBox-Setup-1.4.4.exe`. It installs per user by default
+- **Windows:** run `SuperBox-Setup-1.4.5.exe`. It installs per user by default
   and can create desktop and Start-menu shortcuts.
-- **Linux:** `chmod +x SuperBox-1.4.4-x86_64.AppImage && ./SuperBox-1.4.4-x86_64.AppImage`,
-  or `sudo apt install ./SuperBox-1.4.4-amd64.deb`.
-- **Android phone:** open `SuperBox-1.4.4.apk`. Android 6.0 or newer, arm or x86.
-- **Android TV:** sideload `SuperBox-TV-1.4.4.apk`, or install it with
+- **Linux:** `chmod +x SuperBox-1.4.5-x86_64.AppImage && ./SuperBox-1.4.5-x86_64.AppImage`,
+  or `sudo apt install ./SuperBox-1.4.5-amd64.deb`.
+- **Android phone:** open `SuperBox-1.4.5.apk`. Android 6.0 or newer, arm or x86.
+- **Android TV:** sideload `SuperBox-TV-1.4.5.apk`, or install it with
   `adb install`. The Leanback launcher entry appears on the home screen.
 
 The desktop updater checks the release asset for the running platform, verifies
@@ -331,18 +347,18 @@ file you downloaded before installing it.
 Windows PowerShell:
 
 ```powershell
-Get-FileHash .\SuperBox-Setup-1.4.4.exe -Algorithm SHA256
-Get-FileHash .\SuperBox-1.4.4.apk -Algorithm SHA256
-Get-FileHash .\SuperBox-TV-1.4.4.apk -Algorithm SHA256
+Get-FileHash .\SuperBox-Setup-1.4.5.exe -Algorithm SHA256
+Get-FileHash .\SuperBox-1.4.5.apk -Algorithm SHA256
+Get-FileHash .\SuperBox-TV-1.4.5.apk -Algorithm SHA256
 ```
 
 Linux, macOS or Termux:
 
 ```bash
-sha256sum SuperBox-1.4.4-x86_64.AppImage
-sha256sum SuperBox-1.4.4-amd64.deb
-sha256sum SuperBox-1.4.4.apk
-sha256sum SuperBox-TV-1.4.4.apk
+sha256sum SuperBox-1.4.5-x86_64.AppImage
+sha256sum SuperBox-1.4.5-amd64.deb
+sha256sum SuperBox-1.4.5.apk
+sha256sum SuperBox-TV-1.4.5.apk
 ```
 
 Or check the whole set at once:
@@ -464,7 +480,7 @@ components remain under their own licenses.
   <p>
     <a href="https://github.com/mohdziauddin2006-cloud/superbox/stargazers"><b>Star SuperBox</b></a>
     &nbsp;·&nbsp;
-    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.4"><b>Download v1.4.4</b></a>
+    <a href="https://github.com/mohdziauddin2006-cloud/superbox/releases/tag/v1.4.5"><b>Download v1.4.5</b></a>
     &nbsp;·&nbsp;
     <a href="CHANGELOG.md"><b>Changelog</b></a>
   </p>
