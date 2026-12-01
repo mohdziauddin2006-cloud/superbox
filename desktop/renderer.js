@@ -6950,8 +6950,8 @@
     var modal = $('#updateModal');
     if (!modal) return;
     var latest = String((release && release.tag_name) || '').replace(/^v/, '');
-    var cur = $('#updateCurrentVersion'); if (cur) cur.textContent = '1.4.4';
-    var lat = $('#updateLatestVersion'); if (lat) lat.textContent = latest || '1.4.4';
+    var cur = $('#updateCurrentVersion'); if (cur) cur.textContent = '1.5.0';
+    var lat = $('#updateLatestVersion'); if (lat) lat.textContent = latest || '1.5.0';
     var cg = $('#updateChangelog'); if (cg) cg.textContent = (release && release.body) || '';
     modal.classList.remove('hidden');
     var badge = $('#updateBadge'); if (badge) badge.classList.remove('hidden');
@@ -7008,14 +7008,14 @@
   }
 
   window.SB_UPDATER = {
-    currentVersion: '1.4.4',
+    currentVersion: '1.5.0',
     lastSums: {},
     pickAsset: pickUpdateAsset,
     async check (manual) {
       try {
         var res = await fetchLatest();
         var latest = String((res.release && res.release.tag_name) || '').replace(/^v/, '');
-        var isNewer = cmp(latest, '1.4.4') > 0;
+        var isNewer = cmp(latest, '1.5.0') > 0;
         this.last = { release: res.release, sums: res.sums, latest: latest, isNewer: isNewer };
         this.lastSums = parseSums(res.sums);
         if (isNewer) show(res.release, res.sums);

@@ -3691,7 +3691,7 @@
     removeHistoryItem: removeHistoryItem,
     clearHistory: clearHistory,
     buildSpreadPairs: buildSpreadPairs,
-    version: '1.4.4'
+    version: '1.5.0'
   };
   if (VERIFY) {
     publicApi.probe = {
