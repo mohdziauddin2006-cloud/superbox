@@ -204,7 +204,7 @@
   }
 
   function chunkRanges(total, size) {
-    size = size || 50;
+    size = size || 100;
     var out = [];
     if (!total || total <= 0) return out;
     for (var s = 1; s <= total; s += size) {
