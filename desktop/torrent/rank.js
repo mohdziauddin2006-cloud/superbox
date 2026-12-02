@@ -58,6 +58,97 @@ function queryTokens(q) {
     .filter((t) => t.length >= 2);
 }
 
+function normAlphaNumTokens(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+const SEQUEL_NUM_RE = /^(?:[2-9]|1[0-9]|ii|iii|iv|v|vi|vii|viii|ix|x)$/;
+const PART_WORD_RE = /^(?:part|pt|chapter|vol|volume)$/;
+
+function queryHasTrailingSequel(cleanQuery) {
+  const toks = normAlphaNumTokens(cleanQuery);
+  if (!toks.length) return false;
+  const last = toks[toks.length - 1];
+  if (SEQUEL_NUM_RE.test(last)) return true;
+  if (toks.length >= 2 && PART_WORD_RE.test(toks[toks.length - 2]) && /^(?:[1-9]|1[0-9]|i|ii|iii|iv|v|vi|vii|viii|ix|x)$/.test(last)) {
+    return true;
+  }
+  return false;
+}
+
+function isSequelMismatch(query, itemTitle) {
+  if (!query || !itemTitle) return false;
+  const cleanQ = String(query).replace(/\b(?:19|20)\d{2}\b/g, ' ').trim();
+  if (!cleanQ || queryHasTrailingSequel(cleanQ)) return false;
+
+  const qToks = normAlphaNumTokens(cleanQ);
+  const tToks = normAlphaNumTokens(itemTitle);
+  if (!qToks.length || tToks.length <= qToks.length) return false;
+
+  for (let i = 0; i <= tToks.length - qToks.length; i++) {
+    let match = true;
+    for (let j = 0; j < qToks.length; j++) {
+      if (tToks[i + j] !== qToks[j]) { match = false; break; }
+    }
+    if (!match) continue;
+    const next = tToks[i + qToks.length];
+    const next2 = tToks[i + qToks.length + 1];
+    if (!next) continue;
+    if (SEQUEL_NUM_RE.test(next)) {
+      // Ignore audio channel notations like "5 1", "7 1", "2 0"
+      if ((next === '5' || next === '7') && next2 === '1') continue;
+      if (next === '2' && next2 === '0') continue;
+      return true;
+    }
+    if (PART_WORD_RE.test(next) && next2 && SEQUEL_NUM_RE.test(next2)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractTitleYears(item) {
+  const years = [];
+  if (item && item.year && /^\d{4}$/.test(String(item.year))) {
+    years.push(Number(item.year));
+  }
+  const str = String((item && item.title) || '');
+  const re = /(?:^|[^0-9])((?:19|20)\d{2})(?=[^0-9]|$)/g;
+  let m;
+  while ((m = re.exec(str)) !== null) {
+    const y = Number(m[1]);
+    if (y >= 1900 && y <= 2099 && !years.includes(y)) years.push(y);
+  }
+  return years;
+}
+
+function evaluateMatchFlags(item, opts) {
+  const o = opts || {};
+  const isMovie = o.type === 'movie';
+  const sequelMismatch = isMovie && o.query ? isSequelMismatch(o.query, item.title) : false;
+  let yearMismatch = false;
+  let yearDelta = null;
+  const targetYear = Number(o.year);
+  if (isMovie && isFinite(targetYear) && targetYear >= 1900 && targetYear <= 2099) {
+    const years = extractTitleYears(item);
+    if (years.length) {
+      let best = Infinity;
+      for (const y of years) {
+        const d = Math.abs(y - targetYear);
+        if (d < best) best = d;
+      }
+      yearDelta = best;
+      if (best > 1) yearMismatch = true;
+    }
+  }
+  return { sequelMismatch, yearMismatch, yearDelta };
+}
+
 function scoreResult(item, opts) {
   const o = opts || {};
   const titleLow = String(item.title || '').toLowerCase();
@@ -86,7 +177,8 @@ function scoreResult(item, opts) {
 
   // Title/year relevance checks
   if (o.query) {
-    const toks = queryTokens(o.query);
+    const cleanQ = String(o.query).replace(/\b(?:19|20)\d{2}\b/g, ' ').trim() || o.query;
+    const toks = queryTokens(cleanQ);
     if (toks.length) {
       let hits = 0;
       for (const t of toks) {
@@ -97,6 +189,12 @@ function scoreResult(item, opts) {
       else score += Math.round(ratio * 60);
     }
   }
+
+  const flags = evaluateMatchFlags(item, o);
+  if (flags.sequelMismatch) score -= 900;
+  if (flags.yearMismatch) score -= 550;
+  else if (flags.yearDelta === 0) score += 140;
+  else if (flags.yearDelta === 1) score += 50;
 
   // Episode matching boost/penalty for TV/anime queries
   if (o.season != null && o.episode != null) {
@@ -123,12 +221,30 @@ function rankResults(items, opts) {
   const sortMode = o.sort || 'seeders';
   const limit = Math.max(1, Math.min(100, Number(o.limit) || 30));
 
-  const scored = deduped.map((it) => ({
-    item: it,
-    score: scoreResult(it, o)
-  }));
+  const scored = deduped.map((it) => {
+    const flags = evaluateMatchFlags(it, o);
+    return {
+      item: it,
+      score: scoreResult(it, o),
+      sequelMismatch: flags.sequelMismatch,
+      yearMismatch: flags.yearMismatch
+    };
+  });
+
+  const hasExactClean = scored.some((x) => !x.sequelMismatch && !x.yearMismatch);
+  const hasNonSequel = scored.some((x) => !x.sequelMismatch);
 
   scored.sort((a, b) => {
+    if (hasExactClean) {
+      const aClean = !a.sequelMismatch && !a.yearMismatch ? 0 : 1;
+      const bClean = !b.sequelMismatch && !b.yearMismatch ? 0 : 1;
+      if (aClean !== bClean) return aClean - bClean;
+    } else if (hasNonSequel) {
+      const aSeq = a.sequelMismatch ? 1 : 0;
+      const bSeq = b.sequelMismatch ? 1 : 0;
+      if (aSeq !== bSeq) return aSeq - bSeq;
+    }
+
     if (sortMode === 'quality') {
       const qDiff = qualityOrder(b.item.quality) - qualityOrder(a.item.quality);
       if (qDiff !== 0) return qDiff;
@@ -150,5 +266,6 @@ function rankResults(items, opts) {
 module.exports = {
   dedupeResults,
   scoreResult,
-  rankResults
+  rankResults,
+  isSequelMismatch
 };

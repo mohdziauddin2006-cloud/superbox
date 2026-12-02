@@ -70,6 +70,21 @@ async function main() {
   assert.equal(dupMatches[0].seeders, 520, 'Dedupe keeps highest-seeder record');
   assert.equal(ranked[0].infohash, dupHashLower, '1080p 520 seeds ranks #1');
 
+  console.log('[3b/7] Checking movie sequel & release-year pollution filter...');
+  const ironManList = [
+    norm.normalizeResult({ title: 'Iron Man 2 2010 1080p BluRay x264', infohash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', seeders: 5000, quality: '1080p', source: 'YTS' }),
+    norm.normalizeResult({ title: 'Iron Man 3 2013 2160p UHD BluRay', infohash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', seeders: 4200, quality: '2160p', source: 'Torrentio' }),
+    norm.normalizeResult({ title: 'Iron Man Part 2 2010 1080p WEB-DL', infohash: 'cccccccccccccccccccccccccccccccccccccccc', seeders: 3100, quality: '1080p', source: 'ApiBay' }),
+    norm.normalizeResult({ title: 'Iron Man II 2010 1080p x265', infohash: 'dddddddddddddddddddddddddddddddddddddddd', seeders: 2200, quality: '1080p', source: 'Knaben' }),
+    norm.normalizeResult({ title: 'Iron Man 2008 1080p BluRay x264', infohash: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', seeders: 45, quality: '1080p', source: 'YTS' })
+  ];
+  const rankedIronWithYear = rank.rankResults(ironManList, { type: 'movie', query: 'Iron Man', year: 2008, limit: 10 });
+  assert.equal(rankedIronWithYear[0].infohash, 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 'Exact Iron Man (2008) must rank #1 ahead of Iron Man 2/3');
+  const rankedIronNoYear = rank.rankResults(ironManList, { type: 'movie', query: 'Iron Man', limit: 10 });
+  assert.equal(rankedIronNoYear[0].infohash, 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', 'Exact Iron Man without year must still outrank Iron Man 2/3 sequels');
+  const rankedIron2 = rank.rankResults(ironManList, { type: 'movie', query: 'Iron Man 2', year: 2010, limit: 10 });
+  assert.equal(rankedIron2[0].infohash, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'Querying Iron Man 2 explicitly must rank Iron Man 2 #1');
+
   console.log('[4/7] Checking adapterFetch timeout & 429 backoff + fault isolation...');
   let calls = 0;
   const res429 = await adaptersMod.adapterFetch('https://example.invalid/test', {

@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-glass-mode="optical">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>SuperBox — Movies, Series, Anime, Torrents &amp; More</title>
   <link rel="stylesheet" href="styles.css" />
 </head>
-<body data-sec="home" data-theme="dark">
+<body data-sec="home">
 
 <div id="appBg" aria-hidden="true"></div>
 
@@ -49,7 +49,7 @@
 
 <!-- CLASSIC GLASSY SHELL: SLIM LEFT ICON RAIL + MINIMAL AIRY TOP BAR -->
 <div id="shell" class="shell-rail">
-  <aside id="sideRail" class="side-rail" data-liquid-glass aria-label="Primary navigation">
+  <aside id="sideRail" class="side-rail" data-glass aria-label="Primary navigation">
     <button id="brandBtn" class="brand-rail" type="button" aria-label="SuperBox Home" title="SuperBox Home">
       <span class="logo-mark" aria-hidden="true"><i>S</i></span>
       <span class="rail-brand-lbl">SuperBox</span>
@@ -106,7 +106,7 @@
         </button>
       </div>
 
-      <form id="globalSearchForm" class="global-search-pill" data-liquid-glass autocomplete="off">
+      <form id="globalSearchForm" class="global-search-pill" data-glass autocomplete="off">
         <svg class="global-search-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.4-3.4"></path></svg>
         <input id="globalSearchInput" type="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Search movies, anime, torrents, or paste magnet / link" aria-label="Search movies, anime, torrents, or paste magnet or link" />
         <button id="globalSearchClear" class="ss-clear hidden" type="button" aria-label="Clear search">&#215;</button>
@@ -119,9 +119,9 @@
           <span class="vpn-chip-text"><b id="vpnChipLabel">Connecting…</b><i id="vpnChipSub">Background tunnel</i></span>
           <span class="vpn-chip-ping" id="vpnChipPing">Syncing</span>
         </button>
-        <button id="themeToggleBtn" class="icon-pill theme-toggle" type="button" aria-label="Switch light or dark theme" aria-pressed="false" title="Switch to Light Mode">
-          <svg class="ico-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-          <svg class="ico-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 14.8A8.5 8.5 0 1 1 9.2 3.8a7 7 0 0 0 11 11Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <button id="liveBgBtn" class="icon-pill live-bg-pill" type="button" aria-label="Cycle live WebGL2 backdrop" title="Cycle Live Backdrop (Aurora / Stripes / Obsidian)">
+          <span class="live-bg-dot" aria-hidden="true"></span>
+          <span id="liveBgLabel">Live Aurora</span>
         </button>
         <button id="updateBadge" class="icon-pill update-badge hidden" type="button" aria-label="Update available" title="Update available">Update</button>
         <button id="dlBtn" class="icon-pill dl-btn" type="button" aria-label="Downloads and detected streams" title="Downloads &amp; Detected Streams">
@@ -145,7 +145,7 @@
      torrent buffer HUD, Switch Source drawer, and below-video episode + AI shelf. -->
 <div id="playerView" class="player hidden" role="dialog" aria-modal="true" aria-label="Video player">
   <div id="pBackdrop" class="pbackdrop" aria-hidden="true"></div>
-  <div class="pbar" data-liquid-glass>
+  <div class="pbar">
     <button id="pClose" class="ghost" type="button">&#8592; Back</button>
     <div id="pTitle" class="ptitle"></div>
     <span id="pEpLbl" class="peplbl hidden" aria-hidden="true">Episodes</span>
@@ -163,7 +163,7 @@
         <video id="pVideo" class="hidden" autoplay playsinline></video>
         <iframe id="pFrame" class="hidden" allow="autoplay *; fullscreen *; picture-in-picture *; encrypted-media *; clipboard-write *" allowfullscreen></iframe>
         <div id="pMsg" class="pmsg hidden"></div>
-        <div id="pTorrentHud" class="p-torrent-hud hidden" data-liquid-glass role="status" aria-live="polite">
+        <div id="pTorrentHud" class="p-torrent-hud hidden" role="status" aria-live="polite">
           <div class="pth-top">
             <span class="pth-dot" aria-hidden="true"></span>
             <b id="pTorrentState">Connecting to peers…</b>
@@ -226,7 +226,7 @@
   </div>
 
   <!-- Slide-Over Source Switcher Sheet inside Player -->
-  <aside id="pSourceSheet" class="p-source-sheet hidden" data-liquid-glass role="dialog" aria-label="Switch stream source">
+  <aside id="pSourceSheet" class="p-source-sheet hidden" role="dialog" aria-label="Switch stream source">
     <div class="pss-head">
       <div>
         <span class="box-kicker">STREAM SOURCES</span>
@@ -266,7 +266,7 @@
 
 <!-- STEP 1: MORE CONTENT PASSWORD MODAL (volatile per-visit lock) -->
 <div id="vaultPassModal" class="modal vault-pass-modal hidden" role="dialog" aria-modal="true" aria-labelledby="vaultPassTitle">
-  <div class="box modal-card vault-pass-box" data-liquid-glass>
+  <div class="box modal-card vault-pass-box">
     <div class="modal-xbar"><button id="vaultPassCloseX" class="modal-x" type="button" aria-label="Close access prompt" title="Close (Esc)">&#215;</button></div>
     <span class="box-kicker">PROTECTED ACCESS</span>
     <h3 id="vaultPassTitle">More Content</h3>
@@ -290,7 +290,7 @@
 
 <!-- STEP 2: 18+ AGE VERIFICATION MODAL -->
 <div id="ageGateModal" class="modal age-modal hidden" role="dialog" aria-modal="true" aria-labelledby="ageGateTitle">
-  <div class="box modal-card age-box" data-liquid-glass>
+  <div class="box modal-card age-box">
     <div class="modal-xbar"><button id="ageGateCloseX" class="modal-x" type="button" aria-label="Close age confirmation" title="Close (Esc)">&#215;</button></div>
     <div class="age-badge">18+</div>
     <span class="box-kicker">AGE VERIFICATION</span>
@@ -309,7 +309,7 @@
 
 <!-- INTERACTIVE VPN CONTROL DRAWER -->
 <div id="vpnBackdrop" class="vpn-backdrop hidden" aria-hidden="true"></div>
-<aside id="vpnPanel" class="vpn-panel hidden" data-liquid-glass role="dialog" aria-modal="true" aria-labelledby="vpnPanelTitle">
+<aside id="vpnPanel" class="vpn-panel hidden" role="dialog" aria-modal="true" aria-labelledby="vpnPanelTitle">
   <div class="vpn-panel-card">
     <div class="vpn-panel-head">
       <div>
@@ -387,7 +387,7 @@
   <div class="src-overlay-bar">
     <b>Source Directory</b>
     <span>Every movie, anime and reading provider from source.txt</span>
-    <button id="sourcesOverlayClose" type="button">Close</button>
+    <button id="sourcesOverlayClose" class="ghost" type="button">Close</button>
   </div>
   <div id="sourcesOverlayHost" class="src-overlay-host"></div>
 </div>
@@ -399,6 +399,7 @@
 <script src="reading.js"></script>
 <script src="dl-pickers.js"></script>
 <script src="liquid-glass.js"></script>
+<script src="glass-lab.js"></script>
 <script src="player-playit.js"></script>
 <script src="renderer.js"></script>
 </body>

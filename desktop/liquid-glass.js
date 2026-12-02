@@ -1,499 +1,788 @@
-/* liquid-glass.js - Real Optical Liquid Glass Engine for SuperBox Desktop
+/* liquid-glass.js - DivveFlow-style WebGL2 Live Liquid Glass Engine for SuperBox
    ---------------------------------------------------------------------------
-   Generates procedural Rounded-Rectangle Signed Distance Field (SDF) bevel
-   displacement maps + Fresnel rim specular maps on offscreen <canvas>, and
-   injects per-surface SVG filters (<filter color-interpolation-filters="sRGB">)
-   performing optical edge bending + 3-channel RGB chromatic aberration at
-   60/120 FPS on Chromium's GPU compositor. */
+   Renders a single full-viewport fixed WebGL2 canvas behind transparent shell
+   surfaces, sampling up to MAX=12 visible, non-nested [data-glass] element
+   rectangles each frame and applying rounded-rectangle SDF convex rim lens
+   refraction, 3-channel RGB chromatic dispersion, pointer-tracked dual-edge
+   Fresnel specular highlights, highlight taming, and soft drop shadows. */
 (function () {
   'use strict';
-  if (window.SBLiquidGlass) return;
+  if (window.LiquidGlass && window.SBLiquidGlass) return;
 
-  var SVG_NS = 'http://www.w3.org/2000/svg';
-  var XLINK_NS = 'http://www.w3.org/1999/xlink';
-
-  var KEYS = {
-    mode: 'sb.ui.glass.mode',
-    refraction: 'sb.ui.glass.refraction',
-    prism: 'sb.ui.glass.prism'
+  var MAX_RECTS = 12;
+  var STORAGE_PREFIX = 'sb.ui.liveGlass.';
+  var DEFAULTS = {
+    background: 'aurora',
+    selector: '[data-glass]',
+    bend: 1.4,
+    rim: 38,
+    rainbow: 0.22,
+    zoom: 1.06,
+    shine: 0.9,
+    shadow: 0.4,
+    maxDpr: 1.5
   };
 
   function clamp(v, a, b) {
-    return Math.max(a, Math.min(b, v));
+    var n = Number(v);
+    if (!isFinite(n)) return a;
+    return Math.max(a, Math.min(b, n));
   }
 
-  function readSettings() {
-    var mode = 'optical';
-    var refraction = 65;
-    var prism = 55;
+  function isPresetBg(bg) {
+    return bg === 'aurora' || bg === 'stripes' || bg === 'obsidian';
+  }
+
+  function readPersisted() {
+    var out = {};
     try {
-      var m = localStorage.getItem(KEYS.mode);
-      if (m === 'frosted' || m === 'optical') mode = m;
-      var r = localStorage.getItem(KEYS.refraction);
-      if (r !== null && r !== '') refraction = clamp(Number(r), 0, 100);
-      var p = localStorage.getItem(KEYS.prism);
-      if (p !== null && p !== '') prism = clamp(Number(p), 0, 100);
+      var bg = localStorage.getItem(STORAGE_PREFIX + 'background');
+      if (isPresetBg(bg)) out.background = bg;
+      var bend = localStorage.getItem(STORAGE_PREFIX + 'bend');
+      if (bend !== null && bend !== '') out.bend = clamp(bend, 0, 4);
+      var rim = localStorage.getItem(STORAGE_PREFIX + 'rim');
+      if (rim !== null && rim !== '') out.rim = clamp(rim, 6, 90);
+      var rainbow = localStorage.getItem(STORAGE_PREFIX + 'rainbow');
+      if (rainbow !== null && rainbow !== '') out.rainbow = clamp(rainbow, 0, 0.6);
+      var zoom = localStorage.getItem(STORAGE_PREFIX + 'zoom');
+      if (zoom !== null && zoom !== '') out.zoom = clamp(zoom, 1, 1.3);
+      var shine = localStorage.getItem(STORAGE_PREFIX + 'shine');
+      if (shine !== null && shine !== '') out.shine = clamp(shine, 0, 1.5);
     } catch (e) {}
-    return { mode: mode, refraction: refraction, prism: prism };
+    return out;
   }
 
-  function saveSettings(s) {
+  function writePersisted(cfg) {
     try {
-      localStorage.setItem(KEYS.mode, s.mode);
-      localStorage.setItem(KEYS.refraction, String(s.refraction));
-      localStorage.setItem(KEYS.prism, String(s.prism));
-    } catch (e) {}
-  }
-
-  var settings = readSettings();
-  var svgRoot = null;
-  var seq = 0;
-  var tracked = new Map(); // Element -> { id, w, h, r, timer, specUrl, dispUrl }
-  var resizeObs = null;
-  var mutObs = null;
-  var sheenRaf = 0;
-  var pendingSheen = null;
-
-  function ensureSvgRoot() {
-    if (svgRoot && svgRoot.isConnected) return svgRoot;
-    var existing = document.getElementById('sbLiquidGlassSvg');
-    if (existing) {
-      svgRoot = existing;
-      return svgRoot;
-    }
-    var svg = document.createElementNS(SVG_NS, 'svg');
-    svg.id = 'sbLiquidGlassSvg';
-    svg.setAttribute('aria-hidden', 'true');
-    svg.style.cssText = 'position:fixed;width:0;height:0;overflow:hidden;pointer-events:none;opacity:0;z-index:-1;';
-    var defs = document.createElementNS(SVG_NS, 'defs');
-    svg.appendChild(defs);
-    (document.body || document.documentElement).appendChild(svg);
-    svgRoot = svg;
-    return svgRoot;
-  }
-
-  function computeScales(el) {
-    var overrideRef = el.getAttribute('data-lg-refraction');
-    var refPct = overrideRef != null ? clamp(Number(overrideRef), 0, 100) : settings.refraction;
-    var overridePrism = el.getAttribute('data-lg-prism');
-    var prismPct = overridePrism != null ? clamp(Number(overridePrism), 0, 100) : settings.prism;
-
-    if (refPct <= 0) return { base: 0, r: 0, g: 0, b: 0 };
-    var base = 12 + (refPct / 100) * 22; // 12..34 px displacement
-    var spread = 0.18 * (prismPct / 55);  // 0.18 at default 55%
-    return {
-      base: base,
-      r: Number((base * (1 + spread)).toFixed(2)),
-      g: Number(base.toFixed(2)),
-      b: Number((base * Math.max(0.4, 1 - spread)).toFixed(2))
-    };
-  }
-
-  /**
-   * Generates both the SDF Rounded-Rectangle Displacement Map PNG and a
-   * matching Fresnel Rim Specular PNG for exact (width, height, borderRadius).
-   */
-  function generateMaps(width, height, radius, bevelPx) {
-    var maxDim = 420;
-    var scale = Math.min(1, maxDim / Math.max(width, height, 1));
-    var w = Math.max(24, Math.round(width * scale));
-    var h = Math.max(24, Math.round(height * scale));
-    var r = clamp(radius * scale, 0, Math.min(w, h) * 0.49);
-    var bevel = clamp((bevelPx || 20) * scale, 4, Math.min(w, h) * 0.45);
-
-    var dispCanvas = document.createElement('canvas');
-    dispCanvas.width = w;
-    dispCanvas.height = h;
-    var dCtx = dispCanvas.getContext('2d');
-    var dImg = dCtx.createImageData(w, h);
-    var dd = dImg.data;
-
-    var specCanvas = document.createElement('canvas');
-    specCanvas.width = w;
-    specCanvas.height = h;
-    var sCtx = specCanvas.getContext('2d');
-    var sImg = sCtx.createImageData(w, h);
-    var sd = sImg.data;
-
-    var cx = w * 0.5;
-    var cy = h * 0.5;
-    var hx = Math.max(0, cx - r);
-    var hy = Math.max(0, cy - r);
-
-    for (var y = 0; y < h; y++) {
-      var py = (y + 0.5) - cy;
-      var sgnY = py < 0 ? -1 : 1;
-      var qy = Math.abs(py) - hy;
-
-      for (var x = 0; x < w; x++) {
-        var idx = (y * w + x) * 4;
-        var px = (x + 0.5) - cx;
-        var sgnX = px < 0 ? -1 : 1;
-        var qx = Math.abs(px) - hx;
-
-        var ax = Math.max(qx, 0);
-        var ay = Math.max(qy, 0);
-        var outDist = Math.hypot(ax, ay);
-        var inDist = Math.min(Math.max(qx, qy), 0);
-        var sdf = outDist + inDist - r; // negative inside rounded rect
-        var distIn = -sdf;
-
-        if (distIn <= 0 || distIn >= bevel) {
-          // Neutral interior zone: R=128, G=128 -> zero pixel displacement
-          dd[idx] = 128;
-          dd[idx + 1] = 128;
-          dd[idx + 2] = 0;
-          dd[idx + 3] = 255;
-
-          sd[idx] = 255;
-          sd[idx + 1] = 255;
-          sd[idx + 2] = 255;
-          sd[idx + 3] = 0;
-          continue;
-        }
-
-        // Outward surface normal of rounded rectangle
-        var nx = 0;
-        var ny = 0;
-        if (qx > 0 && qy > 0) {
-          var inv = 1 / (outDist || 1);
-          nx = ax * inv * sgnX;
-          ny = ay * inv * sgnY;
-        } else if (qx > qy) {
-          nx = sgnX;
-          ny = 0;
-        } else {
-          nx = 0;
-          ny = sgnY;
-        }
-
-        // Smooth convex lens slope: strongest at outer edge (t=0), zero at inner bevel (t=1)
-        var t = distIn / bevel;
-        var slope = 0.5 * (1 + Math.cos(t * Math.PI));
-        // Snell-inspired edge accentuation
-        var lensMag = Math.pow(slope, 0.85);
-
-        // Inward optical normal (-nx, -ny) bends image inward around rim
-        var vx = -nx * lensMag;
-        var vy = -ny * lensMag;
-
-        dd[idx] = clamp(Math.round(128 + vx * 127), 0, 255);
-        dd[idx + 1] = clamp(Math.round(128 + vy * 127), 0, 255);
-        dd[idx + 2] = 0;
-        dd[idx + 3] = 255;
-
-        // Fresnel rim specular map: crisp top-left cool glint + subtle bottom-right warm gold bounce
-        var rimFactor = Math.pow(1 - t, 2.2);
-        var tlDot = clamp((-nx - ny) * 0.5, 0, 1);
-        var brDot = clamp((nx + ny) * 0.5, 0, 1);
-        var alpha = clamp(Math.round(rimFactor * (0.14 + tlDot * 0.42 + brDot * 0.2) * 255), 0, 190);
-        if (brDot > tlDot) {
-          sd[idx] = 248;
-          sd[idx + 1] = 216;
-          sd[idx + 2] = 128;
-        } else {
-          sd[idx] = 255;
-          sd[idx + 1] = 255;
-          sd[idx + 2] = 255;
-        }
-        sd[idx + 3] = alpha;
+      if (isPresetBg(cfg.baseBackground)) {
+        localStorage.setItem(STORAGE_PREFIX + 'background', cfg.baseBackground);
       }
-    }
-
-    dCtx.putImageData(dImg, 0, 0);
-    sCtx.putImageData(sImg, 0, 0);
-
-    return {
-      dispUrl: dispCanvas.toDataURL('image/png'),
-      specUrl: specCanvas.toDataURL('image/png')
-    };
+      localStorage.setItem(STORAGE_PREFIX + 'bend', String(cfg.bend));
+      localStorage.setItem(STORAGE_PREFIX + 'rim', String(cfg.rim));
+      localStorage.setItem(STORAGE_PREFIX + 'rainbow', String(cfg.rainbow));
+      localStorage.setItem(STORAGE_PREFIX + 'zoom', String(cfg.zoom));
+      localStorage.setItem(STORAGE_PREFIX + 'shine', String(cfg.shine));
+    } catch (e) {}
   }
 
-  function createOrUpdateFilter(id, dispUrl, scales) {
-    var svg = ensureSvgRoot();
-    var defs = svg.querySelector('defs');
-    var filterId = 'sb-lg-' + id;
-    var filter = document.getElementById(filterId);
+  var persisted = readPersisted();
+  var cfg = {
+    background: persisted.background || DEFAULTS.background,
+    baseBackground: persisted.background || DEFAULTS.background,
+    selector: DEFAULTS.selector,
+    bend: persisted.bend != null ? persisted.bend : DEFAULTS.bend,
+    rim: persisted.rim != null ? persisted.rim : DEFAULTS.rim,
+    rainbow: persisted.rainbow != null ? persisted.rainbow : DEFAULTS.rainbow,
+    zoom: persisted.zoom != null ? persisted.zoom : DEFAULTS.zoom,
+    shine: persisted.shine != null ? persisted.shine : DEFAULTS.shine,
+    shadow: DEFAULTS.shadow,
+    maxDpr: DEFAULTS.maxDpr
+  };
 
-    if (!filter) {
-      filter = document.createElementNS(SVG_NS, 'filter');
-      filter.id = filterId;
-      filter.setAttribute('color-interpolation-filters', 'sRGB');
-      filter.setAttribute('x', '0%');
-      filter.setAttribute('y', '0%');
-      filter.setAttribute('width', '100%');
-      filter.setAttribute('height', '100%');
-      filter.setAttribute('primitiveUnits', 'objectBoundingBox');
+  var VERT_SRC = [
+    '#version 300 es',
+    'precision highp float;',
+    'const vec2 POS[3] = vec2[3](vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));',
+    'void main() {',
+    '  gl_Position = vec4(POS[gl_VertexID], 0.0, 1.0);',
+    '}'
+  ].join('\n');
 
-      var feImg = document.createElementNS(SVG_NS, 'feImage');
-      feImg.setAttribute('x', '0');
-      feImg.setAttribute('y', '0');
-      feImg.setAttribute('width', '100%');
-      feImg.setAttribute('height', '100%');
-      feImg.setAttribute('preserveAspectRatio', 'none');
-      feImg.setAttribute('result', 'dispMap');
+  var FRAG_SRC = [
+    '#version 300 es',
+    'precision highp float;',
+    'out vec4 fragColor;',
+    'uniform vec2 uRes;',
+    'uniform float uDpr;',
+    'uniform float uTime;',
+    'uniform int uMode;',
+    'uniform float uGlow;',
+    'uniform float uBend;',
+    'uniform float uRim;',
+    'uniform float uDisp;',
+    'uniform float uZoom;',
+    'uniform float uShine;',
+    'uniform float uShadow;',
+    'uniform vec3 uMouse;',
+    'uniform int uCount;',
+    'uniform vec4 uRects[12];',
+    'uniform float uRadii[12];',
+    'uniform sampler2D uTex;',
+    'uniform float uTexAspect;',
+    'uniform float uTexReady;',
+    '',
+    'float sdBox(vec2 p, vec2 b, float r) {',
+    '  vec2 q = abs(p) - b + r;',
+    '  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;',
+    '}',
+    '',
+    'vec3 auroraBg(vec2 uv, float t, float glow) {',
+    '  vec3 base = vec3(0.028, 0.032, 0.05);',
+    '  vec2 p1 = vec2(0.22 + 0.14 * sin(t * 0.37), 0.18 + 0.12 * cos(t * 0.29));',
+    '  vec2 p2 = vec2(0.82 + 0.12 * cos(t * 0.31), 0.22 + 0.14 * sin(t * 0.41));',
+    '  vec2 p3 = vec2(0.52 + 0.18 * sin(t * 0.23 + 1.4), 0.84 + 0.10 * cos(t * 0.33));',
+    '  vec2 p4 = vec2(0.16 + 0.10 * cos(t * 0.43), 0.72 + 0.14 * sin(t * 0.27));',
+    '  float d1 = exp(-dot(uv - p1, uv - p1) * 4.6);',
+    '  float d2 = exp(-dot(uv - p2, uv - p2) * 5.2);',
+    '  float d3 = exp(-dot(uv - p3, uv - p3) * 4.4);',
+    '  float d4 = exp(-dot(uv - p4, uv - p4) * 5.8);',
+    '  vec3 c1 = vec3(0.96, 0.75, 0.10) * 0.24;',
+    '  vec3 c2 = vec3(0.18, 0.90, 0.54) * 0.19;',
+    '  vec3 c3 = vec3(0.39, 0.48, 0.98) * 0.24;',
+    '  vec3 c4 = vec3(0.88, 0.32, 0.56) * 0.16;',
+    '  return base + (d1 * c1 + d2 * c2 + d3 * c3 + d4 * c4) * glow;',
+    '}',
+    '',
+    'vec3 stripesBg(vec2 uv, float t) {',
+    '  vec3 base = vec3(0.028, 0.032, 0.05);',
+    '  float wave = uv.x * 1.15 + uv.y * 0.85;',
+    '  float b1 = 0.5 + 0.5 * sin(wave * 24.0 - t * 1.15);',
+    '  float b2 = 0.5 + 0.5 * sin((uv.x * 0.7 - uv.y * 1.1) * 18.0 + t * 0.85);',
+    '  float ridge = pow(b1, 3.2);',
+    '  vec3 pal = mix(vec3(0.38, 0.45, 0.95), vec3(0.18, 0.88, 0.55), b2);',
+    '  pal = mix(pal, vec3(0.96, 0.77, 0.12), smoothstep(0.65, 1.0, b1 * 0.7 + b2 * 0.3));',
+    '  return base + pal * (0.07 + 0.34 * ridge);',
+    '}',
+    '',
+    'vec3 imageBg(vec2 uv, vec2 vp) {',
+    '  if (uTexReady < 0.5) return auroraBg(uv, uTime, 0.85);',
+    '  float va = vp.x / max(vp.y, 1.0);',
+    '  vec2 tuv = uv;',
+    '  if (va > uTexAspect) {',
+    '    float sy = uTexAspect / va;',
+    '    tuv.y = (uv.y - 0.5) * sy + 0.5;',
+    '  } else {',
+    '    float sx = va / max(uTexAspect, 0.001);',
+    '    tuv.x = (uv.x - 0.5) * sx + 0.5;',
+    '  }',
+    '  vec3 tex = texture(uTex, clamp(tuv, 0.001, 0.999)).rgb;',
+    '  return tex * 0.78;',
+    '}',
+    '',
+    'vec3 bgCol(vec2 posCss, vec2 vp) {',
+    '  vec2 uv = posCss / max(vp, vec2(1.0));',
+    '  if (uMode == 1) return stripesBg(uv, uTime);',
+    '  if (uMode == 2) return imageBg(uv, vp);',
+    '  return auroraBg(uv, uTime, uGlow);',
+    '}',
+    '',
+    'vec3 look(vec2 atCss, vec2 offCss, vec2 vp) {',
+    '  float r = bgCol(atCss + offCss * (1.0 - uDisp), vp).r;',
+    '  float g = bgCol(atCss + offCss, vp).g;',
+    '  float b = bgCol(atCss + offCss * (1.0 + uDisp), vp).b;',
+    '  return vec3(r, g, b);',
+    '}',
+    '',
+    'void main() {',
+    '  vec2 vp = uRes / max(uDpr, 0.5);',
+    '  vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y) / max(uDpr, 0.5);',
+    '  vec3 base = bgCol(p, vp);',
+    '  vec3 outCol = base;',
+    '  vec2 mCss = uMouse.z > 0.5 ? uMouse.xy : vec2(vp.x * 0.28, vp.y * 0.20);',
+    '',
+    '  for (int i = 0; i < 12; i++) {',
+    '    if (i >= uCount) break;',
+    '    vec4 rect = uRects[i];',
+    '    vec2 h = rect.zw * 0.5;',
+    '    if (h.x < 1.0 || h.y < 1.0) continue;',
+    '    vec2 c = rect.xy + h;',
+    '    vec2 lp = p - c;',
+    '    float r = min(uRadii[i], min(h.x, h.y));',
+    '    float d = sdBox(lp, h, r);',
+    '',
+    '    if (d > 0.0 && d < 42.0 && uShadow > 0.0) {',
+    '      float sh = exp(-d / 16.0) * 0.42 * uShadow;',
+    '      outCol *= (1.0 - sh);',
+    '    }',
+    '',
+    '    if (d < 1.2) {',
+    '      float dist = max(0.0, -d);',
+    '      float rim = max(6.0, min(uRim, min(h.x, h.y)));',
+    '      float t = clamp(dist / rim, 0.0, 1.0);',
+    '      float m = 1.0 - sqrt(max(0.0, 1.0 - (1.0 - t) * (1.0 - t)));',
+    '      float sr = min(max(r, rim * 1.2), min(h.x, h.y));',
+    '      float eps = 1.5;',
+    '      vec2 n = normalize(vec2(',
+    '        sdBox(lp + vec2(eps, 0.0), h, sr) - sdBox(lp - vec2(eps, 0.0), h, sr),',
+    '        sdBox(lp + vec2(0.0, eps), h, sr) - sdBox(lp - vec2(0.0, eps), h, sr)',
+    '      ) + vec2(1e-5));',
+    '      vec2 off = -n * m * rim * uBend;',
+    '      vec2 at = c + lp / max(uZoom, 1.0);',
+    '      vec3 col = look(at, off, vp);',
+    '      col -= max(col - 0.54, 0.0) * 0.74;',
+    '      col = mix(col, vec3(0.032, 0.038, 0.062), 0.34);',
+    '      vec2 L = normalize(mCss - p + vec2(1e-4));',
+    '      float fres = pow(1.0 - t, 2.2);',
+    '      float spec1 = pow(max(dot(n, L), 0.0), 5.0);',
+    '      float spec2 = pow(max(dot(-n, L), 0.0), 5.0) * 0.4;',
+    '      float edge = smoothstep(2.4, 0.0, dist);',
+    '      col += (spec1 + spec2) * fres * uShine * vec3(0.95, 0.97, 1.0);',
+    '      col += edge * 0.1 * (0.45 + 0.55 * uShine);',
+    '      float aa = smoothstep(1.2, -1.0, d);',
+    '      outCol = mix(outCol, col, aa);',
+    '    }',
+    '  }',
+    '',
+    '  fragColor = vec4(outCol, 1.0);',
+    '}'
+  ].join('\n');
 
-      var feBlur = document.createElementNS(SVG_NS, 'feGaussianBlur');
-      feBlur.setAttribute('in', 'SourceGraphic');
-      feBlur.setAttribute('stdDeviation', '0.0022');
-      feBlur.setAttribute('result', 'soft');
+  var state = {
+    initialized: false,
+    supported: false,
+    canvas: null,
+    gl: null,
+    program: null,
+    vao: null,
+    uniforms: null,
+    tex: null,
+    texReady: false,
+    texAspect: 16 / 9,
+    texUrl: '',
+    rafId: 0,
+    startTs: performance.now(),
+    dirty: true,
+    rectsDirty: true,
+    mouseX: 0,
+    mouseY: 0,
+    mouseActive: 0,
+    trackedEls: new Set(),
+    panelData: new Float32Array(MAX_RECTS * 4),
+    radiiData: new Float32Array(MAX_RECTS),
+    panelCount: 0,
+    mutObs: null,
+    resizeTimer: 0,
+    reducedMotion: false
+  };
 
-      var dispR = document.createElementNS(SVG_NS, 'feDisplacementMap');
-      dispR.setAttribute('in', 'soft');
-      dispR.setAttribute('in2', 'dispMap');
-      dispR.setAttribute('xChannelSelector', 'R');
-      dispR.setAttribute('yChannelSelector', 'G');
-      dispR.setAttribute('result', 'dispR');
-
-      var dispG = document.createElementNS(SVG_NS, 'feDisplacementMap');
-      dispG.setAttribute('in', 'soft');
-      dispG.setAttribute('in2', 'dispMap');
-      dispG.setAttribute('xChannelSelector', 'R');
-      dispG.setAttribute('yChannelSelector', 'G');
-      dispG.setAttribute('result', 'dispG');
-
-      var dispB = document.createElementNS(SVG_NS, 'feDisplacementMap');
-      dispB.setAttribute('in', 'soft');
-      dispB.setAttribute('in2', 'dispMap');
-      dispB.setAttribute('xChannelSelector', 'R');
-      dispB.setAttribute('yChannelSelector', 'G');
-      dispB.setAttribute('result', 'dispB');
-
-      var matR = document.createElementNS(SVG_NS, 'feColorMatrix');
-      matR.setAttribute('in', 'dispR');
-      matR.setAttribute('type', 'matrix');
-      matR.setAttribute('values', '1 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0');
-      matR.setAttribute('result', 'chanR');
-
-      var matG = document.createElementNS(SVG_NS, 'feColorMatrix');
-      matG.setAttribute('in', 'dispG');
-      matG.setAttribute('type', 'matrix');
-      matG.setAttribute('values', '0 0 0 0 0  0 1 0 0 0  0 0 0 0 0  0 0 0 1 0');
-      matG.setAttribute('result', 'chanG');
-
-      var matB = document.createElementNS(SVG_NS, 'feColorMatrix');
-      matB.setAttribute('in', 'dispB');
-      matB.setAttribute('type', 'matrix');
-      matB.setAttribute('values', '0 0 0 0 0  0 0 0 0 0  0 0 1 0 0  0 0 0 1 0');
-      matB.setAttribute('result', 'chanB');
-
-      var compRG = document.createElementNS(SVG_NS, 'feComposite');
-      compRG.setAttribute('in', 'chanR');
-      compRG.setAttribute('in2', 'chanG');
-      compRG.setAttribute('operator', 'arithmetic');
-      compRG.setAttribute('k1', '0');
-      compRG.setAttribute('k2', '1');
-      compRG.setAttribute('k3', '1');
-      compRG.setAttribute('k4', '0');
-      compRG.setAttribute('result', 'chanRG');
-
-      var compRGB = document.createElementNS(SVG_NS, 'feComposite');
-      compRGB.setAttribute('in', 'chanRG');
-      compRGB.setAttribute('in2', 'chanB');
-      compRGB.setAttribute('operator', 'arithmetic');
-      compRGB.setAttribute('k1', '0');
-      compRGB.setAttribute('k2', '1');
-      compRGB.setAttribute('k3', '1');
-      compRGB.setAttribute('k4', '0');
-      compRGB.setAttribute('result', 'prism');
-
-      filter.appendChild(feImg);
-      filter.appendChild(feBlur);
-      filter.appendChild(dispR);
-      filter.appendChild(dispG);
-      filter.appendChild(dispB);
-      filter.appendChild(matR);
-      filter.appendChild(matG);
-      filter.appendChild(matB);
-      filter.appendChild(compRG);
-      filter.appendChild(compRGB);
-      defs.appendChild(filter);
+  function compileShader(gl, type, src) {
+    var sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+      var log = gl.getShaderInfoLog(sh) || 'shader compile error';
+      gl.deleteShader(sh);
+      throw new Error(log);
     }
-
-    var imgNode = filter.querySelector('feImage');
-    var blurNode = filter.querySelector('feGaussianBlur');
-    var dNodes = filter.querySelectorAll('feDisplacementMap');
-
-    if (imgNode && dispUrl) {
-      imgNode.setAttribute('href', dispUrl);
-      try { imgNode.setAttributeNS(XLINK_NS, 'xlink:href', dispUrl); } catch (e) {}
-    }
-
-    // Use userSpaceOnUse pixels for crisp pixel-exact blur & displacement scale
-    filter.setAttribute('primitiveUnits', 'userSpaceOnUse');
-    if (blurNode) blurNode.setAttribute('stdDeviation', '1.4');
-    if (dNodes.length === 3) {
-      dNodes[0].setAttribute('scale', String(scales.r));
-      dNodes[1].setAttribute('scale', String(scales.g));
-      dNodes[2].setAttribute('scale', String(scales.b));
-    }
-    return filterId;
+    return sh;
   }
 
-  function applySurface(el, forceMaps) {
-    if (!el || !el.isConnected) return;
-    var rec = tracked.get(el);
-    if (!rec) {
-      seq++;
-      rec = { id: el.id ? el.id.replace(/[^a-zA-Z0-9_-]/g, '') + '-' + seq : String(seq), w: 0, h: 0, r: 0, timer: 0, dispUrl: '', specUrl: '' };
-      tracked.set(el, rec);
-      if (resizeObs) resizeObs.observe(el);
+  function createProgram(gl) {
+    var vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+    var fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
+    var prog = gl.createProgram();
+    gl.attachShader(prog, vs);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    gl.deleteShader(vs);
+    gl.deleteShader(fs);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      var log = gl.getProgramInfoLog(prog) || 'program link error';
+      gl.deleteProgram(prog);
+      throw new Error(log);
     }
-
-    if (settings.mode !== 'optical') {
-      el.style.removeProperty('--lg-filter');
-      el.style.removeProperty('--lg-spec');
-      el.setAttribute('data-lg-active', 'frosted');
-      return;
-    }
-
-    var rect = el.getBoundingClientRect();
-    var w = Math.round(rect.width);
-    var h = Math.round(rect.height);
-    if (w < 12 || h < 12) return;
-
-    var cs = window.getComputedStyle(el);
-    var rad = parseFloat(cs.borderTopLeftRadius) || 18;
-    var bevel = clamp(Math.min(w, h) * 0.2, 14, 24);
-
-    if (forceMaps || !rec.dispUrl || Math.abs(rec.w - w) > 2 || Math.abs(rec.h - h) > 2 || Math.abs(rec.r - rad) > 1) {
-      var maps = generateMaps(w, h, rad, bevel);
-      rec.w = w;
-      rec.h = h;
-      rec.r = rad;
-      rec.dispUrl = maps.dispUrl;
-      rec.specUrl = maps.specUrl;
-    }
-
-    var scales = computeScales(el);
-    var filterId = createOrUpdateFilter(rec.id, rec.dispUrl, scales);
-    el.style.setProperty('--lg-filter', 'url(#' + filterId + ') saturate(165%) brightness(1.04)');
-    if (rec.specUrl) {
-      el.style.setProperty('--lg-spec', 'url("' + rec.specUrl + '")');
-    }
-    el.setAttribute('data-lg-active', 'optical');
+    return prog;
   }
 
-  function cleanupDisconnected() {
-    tracked.forEach(function (rec, el) {
-      if (!el.isConnected) {
-        if (rec.timer) clearTimeout(rec.timer);
-        if (resizeObs) try { resizeObs.unobserve(el); } catch (e) {}
-        var f = document.getElementById('sb-lg-' + rec.id);
-        if (f && f.parentNode) f.parentNode.removeChild(f);
-        tracked.delete(el);
+  function resolveRadiusPx(el, w, h) {
+    try {
+      var raw = window.getComputedStyle(el).borderTopLeftRadius || '18px';
+      var val = parseFloat(raw);
+      if (!isFinite(val)) return 18;
+      if (String(raw).indexOf('%') >= 0) {
+        return Math.min(w, h) * (val / 100);
+      }
+      return Math.min(val, Math.min(w, h) * 0.5);
+    } catch (e) {
+      return 18;
+    }
+  }
+
+  function hasGlassAncestor(el, sel) {
+    var p = el.parentElement;
+    while (p && p !== document.documentElement) {
+      if (p.matches && p.matches(sel)) return true;
+      p = p.parentElement;
+    }
+    return false;
+  }
+
+  function isElementVisible(el, r) {
+    if (!r || r.width < 8 || r.height < 8) return false;
+    if (r.right <= 0 || r.bottom <= 0 || r.left >= window.innerWidth || r.top >= window.innerHeight) return false;
+    try {
+      var cs = window.getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.01) return false;
+    } catch (e) {}
+    return true;
+  }
+
+  function clearInlineGlassStyle(el) {
+    if (!el || !el.style) return;
+    el.style.removeProperty('background');
+    el.style.removeProperty('backdrop-filter');
+    el.style.removeProperty('-webkit-backdrop-filter');
+  }
+
+  function collectGlassRects() {
+    var sel = cfg.selector || '[data-glass]';
+    var nodes = [];
+    try {
+      nodes = Array.prototype.slice.call(document.querySelectorAll(sel));
+    } catch (e) { nodes = []; }
+
+    var activeSet = new Set();
+    var count = 0;
+
+    for (var i = 0; i < nodes.length; i++) {
+      var el = nodes[i];
+      if (!el || !el.isConnected) continue;
+      if (hasGlassAncestor(el, sel)) {
+        // Enforce non-nesting rule even if an element accidentally got tagged
+        el.removeAttribute('data-glass');
+        clearInlineGlassStyle(el);
+        continue;
+      }
+      var r = el.getBoundingClientRect();
+      if (!isElementVisible(el, r)) continue;
+      if (count >= MAX_RECTS) break;
+
+      activeSet.add(el);
+      state.trackedEls.add(el);
+
+      if (state.supported) {
+        el.style.background = 'transparent';
+        el.style.backdropFilter = 'none';
+        el.style.webkitBackdropFilter = 'none';
+      }
+
+      var baseIdx = count * 4;
+      state.panelData[baseIdx] = r.left;
+      state.panelData[baseIdx + 1] = r.top;
+      state.panelData[baseIdx + 2] = r.width;
+      state.panelData[baseIdx + 3] = r.height;
+      state.radiiData[count] = resolveRadiusPx(el, r.width, r.height);
+      count++;
+    }
+
+    state.trackedEls.forEach(function (prevEl) {
+      if (!prevEl.isConnected || !activeSet.has(prevEl)) {
+        clearInlineGlassStyle(prevEl);
+        state.trackedEls.delete(prevEl);
       }
     });
+
+    state.panelCount = count;
+    state.rectsDirty = false;
   }
 
-  function refreshAll(forceMaps) {
-    if (document.documentElement) {
-      document.documentElement.setAttribute('data-glass-mode', settings.mode);
+  function loadImageTexture(url) {
+    if (!url || !state.gl || !state.supported) return;
+    if (state.texUrl === url && state.texReady) return;
+    state.texUrl = url;
+    state.texReady = false;
+
+    var img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = function () {
+      if (!state.gl || state.texUrl !== url) return;
+      var gl = state.gl;
+      try {
+        if (!state.tex) state.tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, state.tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        state.texAspect = (img.naturalWidth && img.naturalHeight) ? (img.naturalWidth / img.naturalHeight) : (16 / 9);
+        state.texReady = true;
+        state.dirty = true;
+      } catch (e) {
+        state.texReady = false;
+      }
+    };
+    img.onerror = function () {
+      if (state.texUrl === url) {
+        state.texReady = false;
+        state.dirty = true;
+      }
+    };
+    img.src = url;
+  }
+
+  function getModeNumber() {
+    if (cfg.background === 'stripes') return 1;
+    if (isPresetBg(cfg.background)) return 0;
+    return 2;
+  }
+
+  function resizeCanvas() {
+    if (!state.canvas || !state.gl) return;
+    var dpr = Math.min(window.devicePixelRatio || 1, cfg.maxDpr || 1.5);
+    var w = Math.max(1, Math.round(window.innerWidth * dpr));
+    var h = Math.max(1, Math.round(window.innerHeight * dpr));
+    if (state.canvas.width !== w || state.canvas.height !== h) {
+      state.canvas.width = w;
+      state.canvas.height = h;
+      state.gl.viewport(0, 0, w, h);
+      state.dirty = true;
+      state.rectsDirty = true;
     }
-    cleanupDisconnected();
-    var els = document.querySelectorAll('[data-liquid-glass]');
-    for (var i = 0; i < els.length; i++) {
-      applySurface(els[i], !!forceMaps);
+  }
+
+  function renderFrame(now) {
+    state.rafId = 0;
+    if (!state.initialized || !state.supported || !state.gl) return;
+    if (document.hidden) return;
+
+    var mode = getModeNumber();
+    var isAnimated = (mode === 0 || mode === 1) && !state.reducedMotion;
+
+    collectGlassRects();
+
+    if (isAnimated || state.dirty) {
+      var gl = state.gl;
+      var u = state.uniforms;
+      var dpr = Math.min(window.devicePixelRatio || 1, cfg.maxDpr || 1.5);
+      var elapsed = state.reducedMotion ? 0.0 : ((now - state.startTs) * 0.001);
+
+      gl.useProgram(state.program);
+      gl.bindVertexArray(state.vao);
+
+      gl.uniform2f(u.uRes, state.canvas.width, state.canvas.height);
+      gl.uniform1f(u.uDpr, dpr);
+      gl.uniform1f(u.uTime, elapsed);
+      gl.uniform1i(u.uMode, mode);
+      gl.uniform1f(u.uGlow, cfg.background === 'obsidian' ? 0.34 : 1.0);
+      gl.uniform1f(u.uBend, cfg.bend);
+      gl.uniform1f(u.uRim, cfg.rim);
+      gl.uniform1f(u.uDisp, cfg.rainbow);
+      gl.uniform1f(u.uZoom, cfg.zoom);
+      gl.uniform1f(u.uShine, cfg.shine);
+      gl.uniform1f(u.uShadow, cfg.shadow);
+      gl.uniform3f(u.uMouse, state.mouseX, state.mouseY, state.mouseActive);
+      gl.uniform1i(u.uCount, state.panelCount);
+      gl.uniform4fv(u.uRects, state.panelData);
+      gl.uniform1fv(u.uRadii, state.radiiData);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, state.tex);
+      gl.uniform1i(u.uTex, 0);
+      gl.uniform1f(u.uTexAspect, state.texAspect);
+      gl.uniform1f(u.uTexReady, state.texReady ? 1.0 : 0.0);
+
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      state.dirty = false;
+    }
+
+    if (isAnimated) {
+      state.rafId = requestAnimationFrame(renderFrame);
+    }
+  }
+
+  function scheduleRender() {
+    state.dirty = true;
+    if (!state.initialized || !state.supported || document.hidden) return;
+    if (!state.rafId) {
+      state.rafId = requestAnimationFrame(renderFrame);
+    }
+  }
+
+  function onPointerMove(e) {
+    state.mouseX = e.clientX;
+    state.mouseY = e.clientY;
+    state.mouseActive = 1;
+    state.dirty = true;
+    scheduleRender();
+  }
+
+  function onScrollOrResize() {
+    state.rectsDirty = true;
+    resizeCanvas();
+    scheduleRender();
+  }
+
+  function onVisibilityChange() {
+    if (document.hidden) {
+      if (state.rafId) {
+        cancelAnimationFrame(state.rafId);
+        state.rafId = 0;
+      }
+    } else {
+      state.rectsDirty = true;
+      scheduleRender();
+    }
+  }
+
+  function applyTransparentRoot() {
+    try {
+      document.documentElement.style.background = 'transparent';
+      if (document.body) document.body.style.background = 'transparent';
+    } catch (e) {}
+  }
+
+  function setupWebGL(canvas) {
+    var gl = canvas.getContext('webgl2', {
+      alpha: true,
+      antialias: false,
+      depth: false,
+      stencil: false,
+      powerPreference: 'high-performance',
+      premultipliedAlpha: false
+    });
+    if (!gl) return false;
+
+    try {
+      var prog = createProgram(gl);
+      var vao = gl.createVertexArray();
+      gl.bindVertexArray(vao);
+
+      var u = {
+        uRes: gl.getUniformLocation(prog, 'uRes'),
+        uDpr: gl.getUniformLocation(prog, 'uDpr'),
+        uTime: gl.getUniformLocation(prog, 'uTime'),
+        uMode: gl.getUniformLocation(prog, 'uMode'),
+        uGlow: gl.getUniformLocation(prog, 'uGlow'),
+        uBend: gl.getUniformLocation(prog, 'uBend'),
+        uRim: gl.getUniformLocation(prog, 'uRim'),
+        uDisp: gl.getUniformLocation(prog, 'uDisp'),
+        uZoom: gl.getUniformLocation(prog, 'uZoom'),
+        uShine: gl.getUniformLocation(prog, 'uShine'),
+        uShadow: gl.getUniformLocation(prog, 'uShadow'),
+        uMouse: gl.getUniformLocation(prog, 'uMouse'),
+        uCount: gl.getUniformLocation(prog, 'uCount'),
+        uRects: gl.getUniformLocation(prog, 'uRects[0]'),
+        uRadii: gl.getUniformLocation(prog, 'uRadii[0]'),
+        uTex: gl.getUniformLocation(prog, 'uTex'),
+        uTexAspect: gl.getUniformLocation(prog, 'uTexAspect'),
+        uTexReady: gl.getUniformLocation(prog, 'uTexReady')
+      };
+
+      // Placeholder 1x1 dark texture so sampler2D is always complete
+      var tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([12, 14, 22, 255]));
+
+      state.gl = gl;
+      state.program = prog;
+      state.vao = vao;
+      state.uniforms = u;
+      state.tex = tex;
+      return true;
+    } catch (e) {
+      return false;
     }
   }
 
   function wireObservers() {
-    if (!resizeObs && typeof ResizeObserver !== 'undefined') {
-      resizeObs = new ResizeObserver(function (entries) {
-        for (var i = 0; i < entries.length; i++) {
-          (function (target) {
-            var rec = tracked.get(target);
-            if (!rec) return;
-            if (rec.timer) clearTimeout(rec.timer);
-            rec.timer = setTimeout(function () {
-              rec.timer = 0;
-              applySurface(target, true);
-            }, 80);
-          })(entries[i].target);
-        }
-      });
-    }
+    window.addEventListener('resize', onScrollOrResize, { passive: true });
+    window.addEventListener('scroll', onScrollOrResize, true);
+    document.addEventListener('pointermove', onPointerMove, { passive: true });
+    document.addEventListener('visibilitychange', onVisibilityChange);
 
-    if (!mutObs && typeof MutationObserver !== 'undefined') {
-      var mutTimer = 0;
-      mutObs = new MutationObserver(function () {
-        if (mutTimer) return;
-        mutTimer = setTimeout(function () {
-          mutTimer = 0;
-          refreshAll(false);
-        }, 40);
+    if (typeof MutationObserver !== 'undefined' && !state.mutObs) {
+      var mutT = 0;
+      state.mutObs = new MutationObserver(function () {
+        if (mutT) return;
+        mutT = setTimeout(function () {
+          mutT = 0;
+          state.rectsDirty = true;
+          scheduleRender();
+        }, 32);
       });
-      mutObs.observe(document.body || document.documentElement, {
+      state.mutObs.observe(document.body || document.documentElement, {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['data-liquid-glass', 'class']
+        attributeFilter: ['class', 'style', 'data-glass']
       });
     }
-
-    // Cursor-tracked specular sheen strictly on hovered [data-liquid-glass] surface
-    document.addEventListener('pointermove', function (e) {
-      if (settings.mode !== 'optical') return;
-      var target = e.target && e.target.closest ? e.target.closest('[data-liquid-glass]') : null;
-      if (!target) return;
-      pendingSheen = { el: target, x: e.clientX, y: e.clientY };
-      if (!sheenRaf) {
-        sheenRaf = requestAnimationFrame(function () {
-          sheenRaf = 0;
-          if (!pendingSheen || !pendingSheen.el.isConnected) return;
-          var r = pendingSheen.el.getBoundingClientRect();
-          if (r.width > 0 && r.height > 0) {
-            var px = clamp(((pendingSheen.x - r.left) / r.width) * 100, 0, 100).toFixed(1) + '%';
-            var py = clamp(((pendingSheen.y - r.top) / r.height) * 100, 0, 100).toFixed(1) + '%';
-            pendingSheen.el.style.setProperty('--lg-mx', px);
-            pendingSheen.el.style.setProperty('--lg-my', py);
-          }
-          pendingSheen = null;
-        });
-      }
-    }, { passive: true });
   }
 
-  function init() {
-    ensureSvgRoot();
+  function init(options) {
+    if (options && typeof options === 'object') {
+      set(options, { silentPersist: true });
+    }
+    if (state.initialized) {
+      refresh();
+      return api;
+    }
+
+    try {
+      var mq = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+      state.reducedMotion = !!(mq && mq.matches);
+    } catch (e) {}
+
+    applyTransparentRoot();
+
+    var existing = document.querySelector('canvas.liquid-glass-canvas');
+    var canvas = existing || document.createElement('canvas');
+    canvas.className = 'liquid-glass-canvas';
+    canvas.setAttribute('aria-hidden', 'true');
+    canvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:-1;pointer-events:none;display:block;';
+    if (!canvas.parentNode) {
+      document.body.insertBefore(canvas, document.body.firstChild);
+    }
+    state.canvas = canvas;
+    state.supported = setupWebGL(canvas);
+
+    if (state.supported) {
+      document.documentElement.setAttribute('data-glass-engine', 'webgl2');
+      document.documentElement.removeAttribute('data-glass-fallback');
+      resizeCanvas();
+      if (!isPresetBg(cfg.background)) loadImageTexture(cfg.background);
+    } else {
+      document.documentElement.setAttribute('data-glass-engine', 'css');
+      document.documentElement.setAttribute('data-glass-fallback', 'css');
+    }
+
+    state.initialized = true;
     wireObservers();
-    refreshAll(true);
+    collectGlassRects();
+    scheduleRender();
+    return api;
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init, { once: true });
-  } else {
-    init();
+  function set(opts, internal) {
+    if (!opts || typeof opts !== 'object') return getConfig();
+    if (opts.background != null && String(opts.background).trim() !== '') {
+      var bg = String(opts.background).trim();
+      cfg.background = bg;
+      if (isPresetBg(bg) && !(internal && internal.transient)) {
+        cfg.baseBackground = bg;
+      }
+      if (!isPresetBg(bg) && state.supported) {
+        loadImageTexture(bg);
+      }
+    }
+    if (opts.selector) cfg.selector = String(opts.selector);
+    if (opts.bend != null) cfg.bend = clamp(opts.bend, 0, 4);
+    if (opts.rim != null) cfg.rim = clamp(opts.rim, 6, 90);
+    if (opts.rainbow != null) cfg.rainbow = clamp(opts.rainbow, 0, 0.6);
+    if (opts.zoom != null) cfg.zoom = clamp(opts.zoom, 1, 1.3);
+    if (opts.shine != null) cfg.shine = clamp(opts.shine, 0, 1.5);
+    if (opts.shadow != null) cfg.shadow = clamp(opts.shadow, 0, 1);
+    if (opts.maxDpr != null) cfg.maxDpr = clamp(opts.maxDpr, 1, 3);
+
+    if (!(internal && internal.silentPersist)) {
+      writePersisted(cfg);
+    }
+
+    try {
+      document.documentElement.setAttribute('data-live-bg', isPresetBg(cfg.background) ? cfg.background : 'image');
+    } catch (e) {}
+
+    state.rectsDirty = true;
+    resizeCanvas();
+    scheduleRender();
+    try {
+      window.dispatchEvent(new CustomEvent('sb:glasschange', { detail: getConfig() }));
+    } catch (e) {}
+    return getConfig();
   }
 
-  function getCfgCopy() {
+  function create(target, options) {
+    if (options) set(options);
+    if (!state.initialized) init();
+    if (target && target.setAttribute && !hasGlassAncestor(target, cfg.selector)) {
+      target.setAttribute('data-glass', '');
+    }
+    refresh();
     return {
-      mode: settings.mode,
-      refraction: settings.refraction,
-      prism: settings.prism,
-      chromatic: settings.prism
+      set: set,
+      refresh: refresh,
+      destroy: function () {
+        if (target && target.removeAttribute) target.removeAttribute('data-glass');
+        clearInlineGlassStyle(target);
+        refresh();
+      }
     };
   }
 
-  function updateCfg(patch) {
-    if (!patch || typeof patch !== 'object') return getCfgCopy();
-    if (patch.mode === 'optical' || patch.mode === 'liquid') settings.mode = 'optical';
-    else if (patch.mode === 'frosted') settings.mode = 'frosted';
-    if (patch.refraction != null) settings.refraction = clamp(Number(patch.refraction), 0, 100);
-    var pr = patch.prism != null ? patch.prism : patch.chromatic;
-    if (pr != null) settings.prism = clamp(Number(pr), 0, 100);
-    saveSettings(settings);
-    refreshAll(false);
-    return getCfgCopy();
+  function refresh() {
+    if (!state.initialized) return init();
+    applyTransparentRoot();
+    state.rectsDirty = true;
+    collectGlassRects();
+    scheduleRender();
   }
 
-  window.SBLiquidGlass = {
-    getSettings: getCfgCopy,
-    setSettings: updateCfg,
-    getConfig: getCfgCopy,
-    setConfig: updateCfg,
-    refresh: function (forceMaps) { refreshAll(!!forceMaps); },
-    register: function (el) { if (el) applySurface(el, true); },
-    generateMaps: generateMaps
+  function destroy() {
+    if (state.rafId) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = 0;
+    }
+    window.removeEventListener('resize', onScrollOrResize);
+    window.removeEventListener('scroll', onScrollOrResize, true);
+    document.removeEventListener('pointermove', onPointerMove);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    if (state.mutObs) {
+      try { state.mutObs.disconnect(); } catch (e) {}
+      state.mutObs = null;
+    }
+    state.trackedEls.forEach(function (el) { clearInlineGlassStyle(el); });
+    state.trackedEls.clear();
+    if (state.canvas && state.canvas.parentNode) {
+      state.canvas.parentNode.removeChild(state.canvas);
+    }
+    state.canvas = null;
+    state.gl = null;
+    state.program = null;
+    state.initialized = false;
+    state.supported = false;
+  }
+
+  function getConfig() {
+    return {
+      background: cfg.background,
+      baseBackground: cfg.baseBackground,
+      selector: cfg.selector,
+      bend: cfg.bend,
+      rim: cfg.rim,
+      rainbow: cfg.rainbow,
+      zoom: cfg.zoom,
+      shine: cfg.shine,
+      shadow: cfg.shadow,
+      maxDpr: cfg.maxDpr,
+      supported: state.supported,
+      panelCount: state.panelCount
+    };
+  }
+
+  function reset() {
+    cfg.baseBackground = DEFAULTS.background;
+    return set(Object.assign({}, DEFAULTS));
+  }
+
+  var api = {
+    get supported() { return state.supported; },
+    create: create,
+    init: init,
+    set: set,
+    setConfig: set,
+    setSettings: set,
+    getConfig: getConfig,
+    getSettings: getConfig,
+    reset: reset,
+    refresh: refresh,
+    destroy: destroy,
+    setTransientBackground: function (bgUrl) {
+      if (bgUrl) return set({ background: bgUrl }, { transient: true, silentPersist: true });
+      return set({ background: cfg.baseBackground }, { silentPersist: true });
+    },
+    restoreBaseBackground: function () {
+      return set({ background: cfg.baseBackground }, { silentPersist: true });
+    }
   };
+
+  window.LiquidGlass = api;
+  window.SBLiquidGlass = api;
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () { init(); }, { once: true });
+  } else {
+    init();
+  }
 })();

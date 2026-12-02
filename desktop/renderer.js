@@ -44,11 +44,7 @@
     } catch (e) {}
   }
   purgeLegacyHistory();
-  try {
-    var initTheme = localStorage.getItem('sb.theme') === 'light' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', initTheme);
-    if (document.body) document.body.setAttribute('data-theme', initTheme);
-  } catch (e) {}
+  try { localStorage.removeItem('sb.theme'); } catch (e) {}
   var store = {};
   try {
     store.key = localStorage.getItem('wab.key') || '';
@@ -1591,12 +1587,13 @@
     var bd = $('#vpnBackdrop');
     if (!panel) return;
     clearTimeout(vpnCloseTimer);
+    if (bd && bd.parentElement !== document.body) document.body.appendChild(bd);
+    if (panel.parentElement !== document.body) document.body.appendChild(panel);
     panel.classList.remove('hidden');
     if (bd) bd.classList.remove('hidden');
-    requestAnimationFrame(function () {
-      panel.classList.add('open');
-      if (bd) bd.classList.add('open');
-    });
+    void panel.offsetWidth;
+    panel.classList.add('open');
+    if (bd) bd.classList.add('open');
     try {
       var chip = $('#vpnChip');
       if (chip) chip.setAttribute('aria-expanded', 'true');
@@ -1735,7 +1732,7 @@
       var panel = $('#vpnPanel');
       if (!panel || !panel.classList.contains('open')) return;
       if (panel.contains(e.target)) return;
-      if (e.target.closest && e.target.closest('#vpnChip,#setVpnManage')) return;
+      if (e.target.closest && e.target.closest('#vpnChip,#setVpnManage,[data-open-vpn]')) return;
       closeVpnPanel();
     });
     setInterval(function () {
@@ -1892,6 +1889,7 @@
     var usp = new URLSearchParams();
     if (params.q) usp.set('q', params.q);
     if (params.type) usp.set('type', params.type);
+    if (params.year) usp.set('year', String(params.year));
     if (params.imdbId) usp.set('imdbId', params.imdbId);
     if (params.tmdbId) usp.set('tmdbId', String(params.tmdbId));
     if (params.season != null) usp.set('season', String(params.season));
@@ -2029,6 +2027,15 @@
     paintDiscoverGrid();
   }
 
+  function isDirectTorrentInput(raw) {
+    var v = String(raw || '').trim();
+    if (!v) return false;
+    if (/^magnet:/i.test(v)) return true;
+    if (/\.torrent(?:[?#]|$)/i.test(v)) return true;
+    if (/^[a-f0-9]{40}$/i.test(v)) return true;
+    return false;
+  }
+
   function renderTorrentsPage(c) {
     c = c || content();
     if (!c) return;
@@ -2040,6 +2047,7 @@
     copy.appendChild(el('h2', null, 'Torrents'));
     copy.appendChild(el('p', null, '10-source concurrent search, MKV live fMP4 remuxing, or direct magnet streaming.'));
     head.appendChild(copy);
+    page.appendChild(head);
 
     var tState = {
       q: state.torrentQuery || 'Big Buck Bunny',
@@ -2048,38 +2056,21 @@
       source: 'all'
     };
 
-    var sForm = document.createElement('form');
-    sForm.className = 'sform';
-    sForm.style.flex = '1 1 340px';
-    sForm.style.maxWidth = '520px';
-    var sInp = document.createElement('input');
-    sInp.type = 'search';
-    sInp.className = 'sinput';
-    sInp.placeholder = 'Search torrents (movies, shows, anime, public domain)…';
-    sInp.value = state.torrentQuery || '';
-    var sBtn = el('button', 'primary', 'Search');
-    sBtn.type = 'submit';
-    sForm.appendChild(sInp);
-    sForm.appendChild(sBtn);
-    head.appendChild(sForm);
-    page.appendChild(head);
-
-    var magBar = el('form', 'torrent-magnet-bar');
-    var magInp = document.createElement('input');
-    magInp.type = 'text';
-    magInp.placeholder = 'Paste magnet:?xt=urn:btih:... or .torrent URL to stream instantly…';
-    var magGo = el('button', 'primary', '\u25B6 Stream Magnet / .torrent');
-    magGo.type = 'submit';
-    magBar.appendChild(magInp);
-    magBar.appendChild(magGo);
-    magBar.onsubmit = function (ev) {
-      ev.preventDefault();
-      var v = magInp.value.trim();
-      if (!v) return;
-      if (/^magnet:/i.test(v)) playTorrentItem({ magnet: v, title: 'Magnet Stream' });
-      else playTorrentItem({ torrentUrl: v, title: 'Torrent Stream' });
-    };
-    page.appendChild(magBar);
+    var heroBar = el('form', 'torrent-hero-bar');
+    heroBar.setAttribute('data-glass', '');
+    var heroInp = document.createElement('input');
+    heroInp.type = 'text';
+    heroInp.id = 'torrentHeroInput';
+    heroInp.autocomplete = 'off';
+    heroInp.spellcheck = false;
+    heroInp.placeholder = 'Search torrents by name (e.g. Naruto, Iron Man) or paste magnet: / .torrent URL...';
+    heroInp.value = state.torrentQuery || '';
+    var heroBtn = el('button', 'primary', isDirectTorrentInput(heroInp.value) ? 'Stream Magnet' : 'Search Torrents');
+    heroBtn.type = 'submit';
+    heroBtn.id = 'torrentHeroBtn';
+    heroBar.appendChild(heroInp);
+    heroBar.appendChild(heroBtn);
+    page.appendChild(heroBar);
 
     if (state.activeTorrent && state.activeTorrent.infohash) {
       var actBar = el('div', 'torrent-magnet-bar');
@@ -2112,7 +2103,7 @@
       b.onclick = function () {
         tState.type = pair[0];
         state.torrentType = pair[0];
-        if (pair[0] === 'public' && !sInp.value.trim()) tState.q = 'Big Buck Bunny';
+        if (pair[0] === 'public' && !heroInp.value.trim()) tState.q = 'Big Buck Bunny';
         cats.querySelectorAll('.discover-pill').forEach(function (x) { x.classList.toggle('active', x === b); });
         runTorrentQuery();
       };
@@ -2148,9 +2139,17 @@
     page.appendChild(listHost);
     c.appendChild(page);
 
-    async function runTorrentQuery() {
-      var q = sInp.value.trim() || tState.q || 'Big Buck Bunny';
-      state.torrentQuery = sInp.value.trim();
+    function syncHeroBtn() {
+      heroBtn.textContent = isDirectTorrentInput(heroInp.value) ? 'Stream Magnet' : 'Search Torrents';
+    }
+
+    var searchSeq = 0;
+    async function runTorrentQuery(overrideQ) {
+      var typed = (overrideQ != null ? String(overrideQ) : heroInp.value).trim();
+      if (isDirectTorrentInput(typed)) return;
+      var q = typed || tState.q || 'Big Buck Bunny';
+      state.torrentQuery = typed;
+      var seqNow = ++searchSeq;
       listHost.innerHTML = '<div class="empty">Searching 10 torrent sources…</div>';
       try {
         var cfgSum = await fetchTorrentConfigSummary();
@@ -2162,7 +2161,7 @@
           sort: tState.sort,
           source: tState.source === 'all' ? '' : (tState.type === 'public' ? 'Archive.org' : tState.source)
         });
-        if (!listHost.isConnected) return;
+        if (seqNow !== searchSeq || !listHost.isConnected) return;
         listHost.innerHTML = '';
         if (res && res.sourcesTotal > 0) {
           statusPill.classList.remove('hidden');
@@ -2181,11 +2180,42 @@
           listHost.appendChild(buildTorrentCard(tr, { debridConfigured: debridOn, title: tr.title }));
         });
       } catch (e) {
-        if (listHost.isConnected) listHost.innerHTML = '<div class="empty">Torrent search unavailable right now.</div>';
+        if (seqNow === searchSeq && listHost.isConnected) {
+          listHost.innerHTML = '<div class="empty">Torrent search unavailable right now.</div>';
+        }
       }
     }
 
-    sForm.onsubmit = function (ev) { ev.preventDefault(); runTorrentQuery(); };
+    var debTimer = 0;
+    heroInp.oninput = function () {
+      syncHeroBtn();
+      clearTimeout(debTimer);
+      var v = heroInp.value.trim();
+      if (!v || isDirectTorrentInput(v) || v.length < 2) return;
+      debTimer = setTimeout(function () {
+        if (heroInp.isConnected && heroInp.value.trim() === v) runTorrentQuery(v);
+      }, 400);
+    };
+
+    heroBar.onsubmit = function (ev) {
+      ev.preventDefault();
+      clearTimeout(debTimer);
+      var v = heroInp.value.trim();
+      if (!v) { runTorrentQuery(); return; }
+      if (isDirectTorrentInput(v)) {
+        if (/^[a-f0-9]{40}$/i.test(v)) {
+          playTorrentItem({ magnet: 'magnet:?xt=urn:btih:' + v.toLowerCase(), infohash: v.toLowerCase(), title: 'Magnet Stream' });
+        } else if (/^magnet:/i.test(v)) {
+          playTorrentItem({ magnet: v, title: 'Magnet Stream' });
+        } else {
+          playTorrentItem({ torrentUrl: v, title: 'Torrent Stream' });
+        }
+        return;
+      }
+      runTorrentQuery(v);
+    };
+
+    if (window.SBLiquidGlass && window.SBLiquidGlass.refresh) window.SBLiquidGlass.refresh();
     runTorrentQuery();
   }
 
@@ -2193,6 +2223,9 @@
     closeSourceFrame();
     if (window.READER) { try { window.READER.close(); } catch (e) {} }
     if (window.SBAI && typeof window.SBAI.cancelActive === 'function') window.SBAI.cancelActive();
+    if (window.SBLiquidGlass && window.SBLiquidGlass.restoreBaseBackground) {
+      window.SBLiquidGlass.restoreBaseBackground();
+    }
     /* The SOURCES tab is strictly removed and hidden from all menus & views. */
     if (sec === 'sources') sec = 'home';
     /* Isolate More Content (18+ Video, 18+ Reading, Private Search, Private Downloads) behind volatile Two-Step Unlock */
@@ -2748,7 +2781,16 @@
       release: d.release_date || d.first_air_date || it.release || ''
     };
     pushNavHistory({ kind: 'detail', item: it, key: 'detail:' + mt + ':' + it.tmdb });
-    if (detailArt) setAmbientArtwork(detailArt);
+    if (detailArt) {
+      setAmbientArtwork(detailArt);
+      if (window.SBLiquidGlass && window.SBLiquidGlass.setTransientBackground && SC && SC.base) {
+        SC.base().then(function (B) {
+          if (state.current && String(state.current.tmdb) === String(it.tmdb)) {
+            window.SBLiquidGlass.setTransientBackground(B + '/img?url=' + encodeURIComponent(detailArt));
+          }
+        }).catch(function () {});
+      }
+    }
 
     c.innerHTML = '';
     var wrap = el('div', 'detail-split-wrap view-enter');
@@ -2819,7 +2861,7 @@
     /* Action Buttons */
     var btns = el('div', 'detail-actions');
     var glassPane = el('div', 'detail-glass-pane');
-    glassPane.setAttribute('data-liquid-glass', '');
+    glassPane.setAttribute('data-glass', '');
 
     var openStreamsView = function (seNum, epNum, backLabel, onBackFn) {
       if (state.current && state.current.ref && mt === 'tv') {
@@ -5606,12 +5648,22 @@
        hand a stream to an external browser: their providers mount inside
        the app window (#pFrame) instead. */
     var html = '<h2>Playback unavailable</h2><p>' + (opts.message ? esc(String(opts.message)) : 'No working source responded for &ldquo;' + esc(title || 'this title') + '&rdquo; right now.') + '</p><div class="row2">' +
-      '<button class="primary" id="pmRetry">Try again</button>' +
-      (opts.page && state.section === 'adult' ? '<button id="pmOpen">Open source page</button>' : '') +
-      '<button id="pmBack">Back</button></div>';
+      '<button class="primary" id="pmRetry" type="button">Try again</button>' +
+      '<button class="ghost" id="pmSwitchSource" type="button">Switch Source</button>' +
+      (opts.page && state.section === 'adult' ? '<button class="ghost" id="pmOpen" type="button">Open source page</button>' : '') +
+      '<button class="ghost" id="pmBack" type="button">Close</button></div>';
     stageMsg(html);
     var r = $('#pmRetry');
     if (r) r.onclick = function () { if (opts.retry) opts.retry(); else playCurrent(); };
+    var sw = $('#pmSwitchSource');
+    if (sw) sw.onclick = function () {
+      if (state.lastStreamList || (state.current && state.current.tmdb)) {
+        openSourceSheet();
+      } else {
+        closePlayer();
+        renderSection('torrents');
+      }
+    };
     var o = $('#pmOpen');
     if (o) o.onclick = function () { try { window.bridge && window.bridge.openExternal(opts.page); } catch (e) {} };
     var b = $('#pmBack');
@@ -6644,38 +6696,46 @@
     return sectionSearch(q, sec);
   }
 
-  /* ---------------- theme & continue reading preferences ---------------- */
-  var THEME_KEY = 'sb.theme';
+  /* ---------------- live background & continue reading preferences ---------------- */
   var CONT_HIDE_KEY = 'sb.read.hideContinue';
-  function getTheme() {
-    try {
-      var v = localStorage.getItem(THEME_KEY);
-      if (v === 'light' || v === 'dark') return v;
-    } catch (e) {}
-    return 'dark';
+  var LIVE_BG_MODES = [
+    { id: 'aurora', label: 'Live Aurora' },
+    { id: 'stripes', label: 'Live Stripes' },
+    { id: 'obsidian', label: 'Obsidian Glow' }
+  ];
+  function getLiveBgMode() {
+    var lg = window.LiquidGlass || window.SBLiquidGlass;
+    var cfg = lg && lg.getConfig ? lg.getConfig() : null;
+    var bg = (cfg && (cfg.baseBackground || cfg.background)) || 'aurora';
+    if (bg !== 'aurora' && bg !== 'stripes' && bg !== 'obsidian') bg = 'aurora';
+    return bg;
   }
-  function applyTheme(theme) {
-    var next = theme === 'light' ? 'light' : 'dark';
-    try { localStorage.setItem(THEME_KEY, next); } catch (e) {}
-    document.documentElement.setAttribute('data-theme', next);
-    if (document.body) document.body.setAttribute('data-theme', next);
-    var lbl = $('#setThemeLabel');
-    if (lbl) lbl.textContent = next === 'light' ? 'Light Frosted' : 'Dark Obsidian';
-    var setBtnTxt = $('#setThemeToggleText');
-    if (setBtnTxt) setBtnTxt.textContent = next === 'light' ? 'Dark Mode' : 'Light Mode';
-    var btn = $('#themeToggleBtn');
+  function syncLiveBgButton() {
+    var btn = $('#liveBgBtn');
+    var lbl = $('#liveBgLabel');
+    var cur = getLiveBgMode();
+    var meta = LIVE_BG_MODES.filter(function (m) { return m.id === cur; })[0] || LIVE_BG_MODES[0];
+    if (lbl) lbl.textContent = meta.label;
     if (btn) {
-      btn.setAttribute('data-theme-mode', next);
-      btn.setAttribute('title', next === 'light' ? 'Switch to Dark Mode' : 'Switch to Light Mode');
-      btn.setAttribute('aria-pressed', String(next === 'light'));
+      btn.setAttribute('data-live-bg-mode', meta.id);
+      btn.setAttribute('title', 'Live Backdrop: ' + meta.label + ' (click to cycle)');
     }
-    try { window.dispatchEvent(new CustomEvent('sb:theme', { detail: { theme: next } })); } catch (e) {}
+    return meta.id;
+  }
+  function setLiveBackground(mode) {
+    var next = (mode === 'stripes' || mode === 'obsidian') ? mode : 'aurora';
+    var lg = window.LiquidGlass || window.SBLiquidGlass;
+    if (lg && lg.set) lg.set({ background: next });
+    syncLiveBgButton();
     return next;
   }
-  function toggleTheme() {
-    var next = applyTheme(getTheme() === 'light' ? 'dark' : 'light');
-    toast(next === 'light' ? 'Switched to Light Mode' : 'Switched to Dark Mode');
-    return next;
+  function cycleLiveBackground() {
+    var cur = getLiveBgMode();
+    var idx = LIVE_BG_MODES.findIndex(function (m) { return m.id === cur; });
+    var next = LIVE_BG_MODES[(idx + 1) % LIVE_BG_MODES.length];
+    setLiveBackground(next.id);
+    toast('Live Backdrop: ' + next.label);
+    return next.id;
   }
   function isContinueHidden() {
     try { return localStorage.getItem(CONT_HIDE_KEY) === '1'; } catch (e) { return false; }
@@ -6751,6 +6811,7 @@
 
     var page = el('div', 'settings-page view-enter');
     var nav = el('div', 'settings-nav');
+    nav.setAttribute('data-glass', '');
     var tabs = [
       ['interface', 'Interface & Glass'],
       ['player', 'Player & Subtitles'],
@@ -6769,20 +6830,17 @@
     });
     page.appendChild(nav);
 
+    var rightCol = el('div', 'settings-right');
     var panel = el('div', 'settings-panel');
-    page.appendChild(panel);
+    panel.setAttribute('data-glass', '');
+    rightCol.appendChild(panel);
+    var labHost = el('div', 'settings-lab-host');
+    rightCol.appendChild(labHost);
+    page.appendChild(rightCol);
     c.appendChild(page);
 
     if (tab === 'interface') {
-      panel.appendChild(el('h2', null, 'Interface & Optical Glass'));
-      var tBtn = el('button', 'ghost', getTheme() === 'light' ? 'Switch to Dark Obsidian' : 'Switch to Light Frosted');
-      tBtn.type = 'button';
-      tBtn.id = 'setThemeToggle';
-      tBtn.onclick = function () {
-        var next = toggleTheme();
-        tBtn.textContent = next === 'light' ? 'Switch to Dark Obsidian' : 'Switch to Light Frosted';
-      };
-      panel.appendChild(makeSetRow('Appearance Theme', 'Obsidian Dark + Warm Gold or WCAG-AA Frosted Light.', tBtn));
+      panel.appendChild(el('h2', null, 'Interface & Live Liquid Glass'));
 
       var zWrap = el('div', 'set-ctrl');
       var zCur = getZoomPct();
@@ -6798,81 +6856,6 @@
       zReset.onclick = function () { zRange.value = '100'; applyZoomPct(100); zLbl.textContent = '100%'; };
       zWrap.appendChild(zRange); zWrap.appendChild(zLbl); zWrap.appendChild(zReset);
       panel.appendChild(makeSetRow('Interface Zoom (75% \u2013 175%)', 'Scale UI density across Ultra-HD or compact displays.', zWrap));
-
-      /* Glass Optics Live Controls */
-      var lgCfg = (window.SBLiquidGlass && window.SBLiquidGlass.getConfig)
-        ? window.SBLiquidGlass.getConfig()
-        : { mode: 'optical', refraction: 65, chromatic: 55 };
-
-      var modeSel = document.createElement('select');
-      modeSel.className = 'picker';
-      modeSel.id = 'setGlassMode';
-      [['optical', 'Liquid Glass (Optical)'], ['frosted', 'Classic Frosted']].forEach(function (pair) {
-        var o = document.createElement('option'); o.value = pair[0]; o.textContent = pair[1]; modeSel.appendChild(o);
-      });
-      modeSel.value = lgCfg.mode === 'frosted' ? 'frosted' : 'optical';
-      modeSel.onchange = function () {
-        if (window.SBLiquidGlass && window.SBLiquidGlass.setConfig) {
-          window.SBLiquidGlass.setConfig({ mode: modeSel.value });
-        }
-      };
-      panel.appendChild(makeSetRow('Glass Mode', 'Real-time SDF optical lens refraction with chromatic dispersion, or standard blur.', modeSel));
-
-      var refWrap = el('div', 'set-ctrl');
-      var refRange = document.createElement('input');
-      refRange.type = 'range'; refRange.min = '0'; refRange.max = '100'; refRange.step = '1';
-      refRange.value = String(lgCfg.refraction);
-      var refVal = el('b', null, lgCfg.refraction + '%');
-      refRange.oninput = function () {
-        refVal.textContent = refRange.value + '%';
-        if (window.SBLiquidGlass && window.SBLiquidGlass.setConfig) {
-          window.SBLiquidGlass.setConfig({ refraction: Number(refRange.value) });
-        }
-      };
-      refWrap.appendChild(refRange); refWrap.appendChild(refVal);
-      panel.appendChild(makeSetRow('Refraction Strength', 'Controls edge bevel curvature & bending depth (displacement scale 12\u201334).', refWrap));
-
-      var chrWrap = el('div', 'set-ctrl');
-      var chrRange = document.createElement('input');
-      chrRange.type = 'range'; chrRange.min = '0'; chrRange.max = '100'; chrRange.step = '1';
-      chrRange.value = String(lgCfg.chromatic);
-      var chrVal = el('b', null, lgCfg.chromatic + '%');
-      chrRange.oninput = function () {
-        chrVal.textContent = chrRange.value + '%';
-        if (window.SBLiquidGlass && window.SBLiquidGlass.setConfig) {
-          window.SBLiquidGlass.setConfig({ chromatic: Number(chrRange.value) });
-        }
-      };
-      chrWrap.appendChild(chrRange); chrWrap.appendChild(chrVal);
-      panel.appendChild(makeSetRow('Chromatic Prism Rim', 'Controls RGB prism dispersion spread along curved glass edges.', chrWrap));
-
-      /* Live Draggable / Hoverable Liquid Glass Preview */
-      var stage = el('div', 'lg-preview-stage');
-      var bars = el('div', 'lg-preview-bars');
-      for (var bi = 0; bi < 7; bi++) bars.appendChild(document.createElement('i'));
-      stage.appendChild(bars);
-      var pCard = el('div', 'lg-preview-card');
-      pCard.setAttribute('data-liquid-glass', '');
-      pCard.innerHTML = '<b>Optical Liquid Glass Lens</b><span>Drag or hover over stripes to inspect SDF edge refraction &amp; RGB prism split</span>';
-      stage.appendChild(pCard);
-      var dragOff = { active: false, sx: 0, sy: 0, dx: 0, dy: 0 };
-      pCard.addEventListener('pointerdown', function (ev) {
-        dragOff.active = true;
-        dragOff.sx = ev.clientX - dragOff.dx;
-        dragOff.sy = ev.clientY - dragOff.dy;
-        try { pCard.setPointerCapture(ev.pointerId); } catch (e) {}
-        pCard.style.cursor = 'grabbing';
-      });
-      pCard.addEventListener('pointermove', function (ev) {
-        if (!dragOff.active) return;
-        dragOff.dx = Math.max(-140, Math.min(140, ev.clientX - dragOff.sx));
-        dragOff.dy = Math.max(-54, Math.min(54, ev.clientY - dragOff.sy));
-        pCard.style.transform = 'translate3d(' + dragOff.dx + 'px,' + dragOff.dy + 'px,0)';
-      });
-      var endDrag = function () { dragOff.active = false; pCard.style.cursor = 'grab'; };
-      pCard.addEventListener('pointerup', endDrag);
-      pCard.addEventListener('pointercancel', endDrag);
-      panel.appendChild(stage);
 
       var hcChk = document.createElement('input');
       hcChk.type = 'checkbox'; hcChk.id = 'setHideContinue'; hcChk.checked = isContinueHidden();
@@ -6903,6 +6886,9 @@
       metaCtrl.appendChild(tmdbInp); metaCtrl.appendChild(langSel); metaCtrl.appendChild(saveMeta);
       panel.appendChild(makeSetRow('Catalog Key & Language', 'Custom TMDB key and metadata language.', metaCtrl));
 
+      if (window.SBGlassLab && typeof window.SBGlassLab.mount === 'function') {
+        window.SBGlassLab.mount(labHost);
+      }
       if (window.SBLiquidGlass && window.SBLiquidGlass.refresh) window.SBLiquidGlass.refresh();
       return;
     }
@@ -7033,7 +7019,9 @@
       var statusTxt = el('span', 'st-pill', 'Checking status...');
       var drawerBtn = el('button', 'primary', 'Open Shield Drawer');
       drawerBtn.type = 'button';
-      drawerBtn.onclick = openVpnPanel;
+      drawerBtn.id = 'setVpnManage';
+      drawerBtn.setAttribute('data-open-vpn', '1');
+      drawerBtn.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); openVpnPanel(); };
       panel.appendChild(makeSetRow('Shield Status', 'Routes embedded sources and torrent metadata through Tor / VPN.', statusTxt));
       panel.appendChild(makeSetRow('Manage Tunnel & Egress', 'Switch country exit nodes, test speed, or toggle auto-shield.', drawerBtn));
       vpnApi('/vpn/status').then(function (st) {
@@ -7084,7 +7072,7 @@
     /* About tab */
     panel.appendChild(el('h2', null, 'About SuperBox'));
     panel.appendChild(makeSetRow('Version', 'SuperBox Desktop v2.0 Experiment (exp/v2-desktop)', el('span', 'st-pill q', 'v2-exp')));
-    panel.appendChild(makeSetRow('Optical Glass Engine', 'SVG SDF Rounded-Rect Lens + sRGB RGB Chromatic Aberration', el('span', 'st-pill instant', 'Active')));
+    panel.appendChild(makeSetRow('WebGL2 Live Liquid Glass', 'GPU Fragment Shader SDF Lens Refraction + RGB Chromatic Dispersion', el('span', 'st-pill instant', 'Active')));
     panel.appendChild(makeSetRow('Torrent & Remux Core', '10-source server-side search + webtorrent + ffmpeg-static live fMP4', el('span', 'st-pill', 'Ready')));
     var chkUpd = el('button', 'ghost', 'Open Sources Directory');
     chkUpd.type = 'button';
@@ -7107,8 +7095,10 @@
     if (o) o.classList.add('hidden');
   }
   function wireSettings() {
-    var themeBtn = $('#themeToggleBtn');
-    if (themeBtn) themeBtn.onclick = toggleTheme;
+    var liveBgBtn = $('#liveBgBtn');
+    if (liveBgBtn) liveBgBtn.onclick = cycleLiveBackground;
+    window.addEventListener('sb:glasschange', syncLiveBgButton);
+    syncLiveBgButton();
     var soClose = $('#sourcesOverlayClose');
     if (soClose) soClose.onclick = closeSourcesDirectory;
     var updateX = $('#updateCloseX');
@@ -7124,7 +7114,7 @@
 
   /* ---------------- boot & backend UI hooks ---------------- */
   function boot() {
-    applyTheme(getTheme());
+    syncLiveBgButton();
     applyZoomPct(getZoomPct());
 
     document.querySelectorAll('#sideRail button[data-sec]').forEach(function (b) {
@@ -7285,9 +7275,9 @@
         if (state.section === 'home') renderSection('home');
       },
       getSearchMode: function () { return state.searchMode; },
-      setTheme: applyTheme,
-      getTheme: getTheme,
-      toggleTheme: toggleTheme,
+      setLiveBackground: setLiveBackground,
+      cycleLiveBackground: cycleLiveBackground,
+      getLiveBackground: getLiveBgMode,
       openAgeGate: requireAge18,
       openVpnDrawer: openVpnPanel,
       closeVpnDrawer: closeVpnPanel,

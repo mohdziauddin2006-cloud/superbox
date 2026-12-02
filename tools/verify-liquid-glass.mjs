@@ -79,6 +79,11 @@ function contrastRatio(fg, bg) {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
+function parseRgb(str) {
+  const m = String(str || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
+}
+
 async function main() {
   const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-lg-test-'));
   const proc = spawn(ELECTRON_BIN, ['.'], {
@@ -94,161 +99,171 @@ async function main() {
 
     await cdp.evalJs(`(async () => {
       for (let i = 0; i < 40; i++) {
-        if (window.SBLiquidGlass && window.SuperBoxUI && document.querySelector('#content .card')) return true;
+        if (window.LiquidGlass && window.SBLiquidGlass && window.SuperBoxUI && document.querySelector('#content .card')) return true;
         await new Promise(r => setTimeout(r, 200));
       }
-      throw new Error('Liquid Glass UI did not finish initial render');
+      throw new Error('WebGL2 Liquid Glass UI did not finish initial render');
     })()`);
     await sleep(300);
 
-    console.log('[LG 1/5] Checking #sbLiquidGlassSvg sRGB filters & SDF displacement PNG maps...');
-    const svgCheck = await cdp.evalJs(`(() => {
-      window.SBLiquidGlass.refresh();
-      const svg = document.getElementById('sbLiquidGlassSvg');
-      if (!svg) return { ok: false, reason: 'missing svg' };
-      const filters = Array.from(svg.querySelectorAll('filter'));
-      const rail = document.getElementById('sideRail');
-      const search = document.getElementById('globalSearchForm');
-      const pbar = document.querySelector('.pbar');
-      const railFilter = rail ? getComputedStyle(rail).backdropFilter : '';
-      const searchFilter = search ? getComputedStyle(search).backdropFilter : '';
-      const cardBf = Array.from(document.querySelectorAll('#content .card')).slice(0, 6).map(el => getComputedStyle(el).backdropFilter);
-      const artBf = Array.from(document.querySelectorAll('#content .card .art')).slice(0, 6).map(el => getComputedStyle(el).backdropFilter);
+    console.log('[LG 1/5] Checking WebGL2 canvas, zero Light/Dark toggles, and zero SVG filters...');
+    const bootSnap = await cdp.evalJs(`(() => {
+      const cv = document.querySelector('canvas.liquid-glass-canvas');
+      const cs = cv ? getComputedStyle(cv) : null;
+      const htmlBg = getComputedStyle(document.documentElement).backgroundColor;
+      const bodyBg = getComputedStyle(document.body).backgroundColor;
+      const glassNodes = Array.from(document.querySelectorAll('[data-glass]'));
+      const nestedCount = glassNodes.filter(el => {
+        let p = el.parentElement;
+        while (p && p !== document.documentElement) {
+          if (p.hasAttribute('data-glass')) return true;
+          p = p.parentElement;
+        }
+        return false;
+      }).length;
       return {
-        ok: true,
-        filterCount: filters.length,
-        allSrgb: filters.every(f => f.getAttribute('color-interpolation-filters') === 'sRGB'),
-        allHavePng: filters.every(f => {
-          const img = f.querySelector('feImage');
-          const href = img ? (img.getAttribute('href') || '') : '';
-          return href.startsWith('data:image/png;base64,') && f.querySelectorAll('feDisplacementMap').length === 3;
-        }),
-        railHasLgAttr: rail?.hasAttribute('data-liquid-glass'),
-        searchHasLgAttr: search?.hasAttribute('data-liquid-glass'),
-        pbarHasLgAttr: pbar?.hasAttribute('data-liquid-glass'),
-        railFilter,
-        searchFilter,
-        cardBf,
-        artBf
+        hasCanvas: !!cv,
+        canvasZ: cs ? cs.zIndex : '',
+        canvasPos: cs ? cs.position : '',
+        canvasW: cv ? cv.width : 0,
+        canvasH: cv ? cv.height : 0,
+        supported: !!(window.SBLiquidGlass && window.SBLiquidGlass.supported),
+        hasOldSvg: !!document.getElementById('sbLiquidGlassSvg'),
+        hasThemeToggle: !!document.getElementById('themeToggleBtn'),
+        hasDataTheme: !!document.querySelector('[data-theme]'),
+        hasLiveBgBtn: !!document.getElementById('liveBgBtn'),
+        htmlBg,
+        bodyBg,
+        glassCount: glassNodes.length,
+        nestedCount
       };
     })()`);
+    assert.equal(bootSnap.hasCanvas, true, 'WebGL2 <canvas class="liquid-glass-canvas"> must exist');
+    assert.equal(bootSnap.canvasPos, 'fixed');
+    assert.equal(bootSnap.canvasZ, '-1');
+    assert.ok(bootSnap.canvasW > 0 && bootSnap.canvasH > 0, 'WebGL2 canvas must have non-zero buffer dimensions');
+    assert.equal(bootSnap.supported, true, 'window.SBLiquidGlass.supported must be true');
+    assert.equal(bootSnap.hasOldSvg, false, 'Old #sbLiquidGlassSvg must be removed completely');
+    assert.equal(bootSnap.hasThemeToggle, false, 'Old #themeToggleBtn must be removed');
+    assert.equal(bootSnap.hasDataTheme, false, 'Old [data-theme] attributes must be removed');
+    assert.equal(bootSnap.hasLiveBgBtn, true, '#liveBgBtn pill must exist');
+    assert.ok(bootSnap.glassCount >= 2 && bootSnap.glassCount <= 12, `[data-glass] count must be 2..12, got ${bootSnap.glassCount}`);
+    assert.equal(bootSnap.nestedCount, 0, 'Zero nested [data-glass] elements allowed');
 
-    console.log('  svgCheck:', JSON.stringify({ filterCount: svgCheck.filterCount, railFilter: svgCheck.railFilter, searchFilter: svgCheck.searchFilter, glassMode: await cdp.evalJs("document.documentElement.getAttribute('data-glass-mode')"), railRect: await cdp.evalJs("document.getElementById('sideRail')?.getBoundingClientRect()") }));
-    assert.equal(svgCheck.ok, true);
-    assert.ok(svgCheck.filterCount >= 2, `Expected >= 2 visible SVG filters on Home (#sideRail + #globalSearchForm), got ${svgCheck.filterCount}`);
-    assert.equal(svgCheck.allSrgb, true, 'All SVG filters must enforce color-interpolation-filters="sRGB"');
-    assert.equal(svgCheck.allHavePng, true, 'All SVG filters must have base64 SDF PNG & 3 RGB feDisplacementMap passes');
-    assert.ok(svgCheck.railHasLgAttr && svgCheck.searchHasLgAttr && svgCheck.pbarHasLgAttr);
-    assert.ok(svgCheck.railFilter.includes('#sb-lg-'), `Expected #sideRail optical filter, got: ${svgCheck.railFilter}`);
-    assert.ok(svgCheck.searchFilter.includes('#sb-lg-'), `Expected #globalSearchForm optical filter, got: ${svgCheck.searchFilter}`);
-    assert.ok(svgCheck.cardBf.every((x) => x === 'none'), 'Poster cards must NEVER carry backdrop-filter blur/refraction');
-    assert.ok(svgCheck.artBf.every((x) => x === 'none'), 'Poster artwork must NEVER carry backdrop-filter');
+    console.log('[LG 2/5] Checking #liveBgBtn backdrop cycling (aurora -> stripes -> obsidian -> aurora)...');
+    const bgCycle = await cdp.evalJs(`(() => {
+      const read = () => ({
+        bg: window.SBLiquidGlass.getConfig().background,
+        lbl: document.getElementById('liveBgLabel')?.textContent?.trim(),
+        attr: document.documentElement.getAttribute('data-live-bg')
+      });
+      const a0 = read();
+      document.getElementById('liveBgBtn').click();
+      const a1 = read();
+      document.getElementById('liveBgBtn').click();
+      const a2 = read();
+      document.getElementById('liveBgBtn').click();
+      const a3 = read();
+      return { a0, a1, a2, a3 };
+    })()`);
+    assert.equal(bgCycle.a0.bg, 'aurora');
+    assert.equal(bgCycle.a1.bg, 'stripes');
+    assert.equal(bgCycle.a2.bg, 'obsidian');
+    assert.equal(bgCycle.a3.bg, 'aurora');
 
-    console.log('[LG 2/5] Checking Liquid <-> Classic Frosted toggle & Settings Preview optics...');
+    console.log('[LG 3/5] Checking Settings Glass Lab playground & localStorage persistence...');
     await cdp.evalJs(`(() => { window.SuperBoxUI.openSettings(); return true; })()`);
     await sleep(300);
-
-    const opticalSnap = await cdp.evalJs(`(() => {
-      window.SBLiquidGlass.setConfig({ mode: 'optical', refraction: 95, chromatic: 90 });
-      window.SBLiquidGlass.refresh();
-      const preview = document.querySelector('.lg-preview-card');
-      const rail = document.getElementById('sideRail');
-      const dispMaps = Array.from(document.querySelectorAll('#sbLiquidGlassSvg filter')).map(f =>
-        Array.from(f.querySelectorAll('feDisplacementMap')).map(d => Number(d.getAttribute('scale')))
-      );
-      const gen = window.SBLiquidGlass.generateMaps(250, 110, 22, 18);
+    const labCheck = await cdp.evalJs(`(() => {
+      const lab = document.getElementById('liveGlassLab');
+      const cards = lab ? Array.from(lab.querySelectorAll('[data-glass]')) : [];
+      const allGlass = Array.from(document.querySelectorAll('[data-glass]'));
+      const nested = allGlass.filter(el => {
+        let p = el.parentElement;
+        while (p && p !== document.documentElement) {
+          if (p.hasAttribute('data-glass')) return true;
+          p = p.parentElement;
+        }
+        return false;
+      }).length;
+      const bendInp = lab ? lab.querySelector('input[data-glass-param="bend"]') : null;
+      if (bendInp) {
+        bendInp.value = '2.75';
+        bendInp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      const persistedBend = localStorage.getItem('sb.ui.liveGlass.bend');
+      const cfgBend = window.LiquidGlass.getConfig().bend;
+      const photoBtn = lab ? lab.querySelector('[data-glass-bg="photo"]') : null;
+      if (photoBtn) photoBtn.click();
+      const photoBg = window.LiquidGlass.getConfig().background;
+      const resetBtn = document.getElementById('glassLabReset');
+      if (resetBtn) resetBtn.click();
+      const resetCfg = window.LiquidGlass.getConfig();
       return {
-        previewExists: !!preview,
-        previewHasLg: preview ? preview.hasAttribute('data-liquid-glass') : false,
-        previewBf: preview ? getComputedStyle(preview).backdropFilter : '',
-        railBf: rail ? getComputedStyle(rail).backdropFilter : '',
-        glassModeAttr: document.documentElement.getAttribute('data-glass-mode'),
-        dispMaps,
-        dispUrlLen: gen && gen.dispUrl ? gen.dispUrl.length : 0,
-        specUrlLen: gen && gen.specUrl ? gen.specUrl.length : 0
+        hasLab: !!lab,
+        labCardCount: cards.length,
+        allGlassCount: allGlass.length,
+        nested,
+        persistedBend,
+        cfgBend,
+        photoModeActive: photoBg.startsWith('data:image/png'),
+        resetBend: resetCfg.bend,
+        resetBg: resetCfg.background
       };
     })()`);
-    assert.equal(opticalSnap.previewExists && opticalSnap.previewHasLg, true, 'Settings preview card must have [data-liquid-glass]');
-    assert.equal(opticalSnap.glassModeAttr, 'optical');
-    assert.ok(opticalSnap.railBf.includes('#sb-lg-') && opticalSnap.previewBf.includes('#sb-lg-'));
-    assert.ok(opticalSnap.dispMaps.some(m => m.length === 3 && m[0] > m[1] && m[1] > m[2]), 'RGB dispersion scales must diverge (R > G > B)');
-    assert.ok(opticalSnap.dispUrlLen > 200 && opticalSnap.specUrlLen > 200);
+    assert.equal(labCheck.hasLab, true, '#liveGlassLab must mount in Settings -> Interface & Glass');
+    assert.ok(labCheck.labCardCount >= 2, 'Glass Lab must provide draggable [data-glass] cards');
+    assert.ok(labCheck.allGlassCount <= 12, `Settings [data-glass] count must be <= 12, got ${labCheck.allGlassCount}`);
+    assert.equal(labCheck.nested, 0, 'Settings + Glass Lab must have ZERO nested [data-glass]');
+    assert.equal(labCheck.persistedBend, '2.75');
+    assert.equal(labCheck.cfgBend, 2.75);
+    assert.equal(labCheck.photoModeActive, true, 'Glass Lab Photo selector must load texture into WebGL2');
+    assert.equal(labCheck.resetBend, 1.4);
+    assert.equal(labCheck.resetBg, 'aurora');
 
-    const frostedFilter = await cdp.evalJs(`(() => {
-      window.SBLiquidGlass.setConfig({ mode: 'frosted' });
-      return {
-        mode: document.documentElement.getAttribute('data-glass-mode'),
-        railBf: getComputedStyle(document.getElementById('sideRail')).backdropFilter,
-        previewBf: getComputedStyle(document.querySelector('.lg-preview-card')).backdropFilter
-      };
-    })()`);
-    assert.equal(frostedFilter.mode, 'frosted');
-    assert.ok(!frostedFilter.railBf.includes('#sb-lg-') && frostedFilter.railBf.includes('blur('), `Frosted fallback expected blur(...), got ${frostedFilter.railBf}`);
-    assert.ok(!frostedFilter.previewBf.includes('#sb-lg-') && frostedFilter.previewBf.includes('blur('));
-
-    // Verify Slider Update changes SDF scale mathematically
-    const sliderZero = await cdp.evalJs(`(() => {
-      window.SBLiquidGlass.setConfig({ mode: 'optical', refraction: 0, chromatic: 0 });
-      window.SBLiquidGlass.refresh();
-      const firstFilter = document.querySelector('#sbLiquidGlassSvg filter');
-      return Array.from(firstFilter.querySelectorAll('feDisplacementMap')).map(d => Number(d.getAttribute('scale')));
-    })()`);
-    assert.ok(sliderZero[0] < opticalSnap.dispMaps[0][0], 'Lower refraction slider must decrease SVG displacement scale');
-
-    // Restore default optical mode
-    await cdp.evalJs(`(() => { window.SBLiquidGlass.setConfig({ mode: 'optical', refraction: 65, chromatic: 55 }); })()`);
-
-    console.log('[LG 3/5] Checking Detail Glass Pane & Modal Liquid Glass attributes...');
+    console.log('[LG 4/5] Checking Detail Glass Pane live movie backdrop & WCAG >= 4.5:1 contrast across views...');
     await cdp.evalJs(`(() => { window.SuperBoxUI.openDetail({ kind: 'tmdb', tmdb: 550, mt: 'movie', t: 'Fight Club' }); return true; })()`);
-    await sleep(1800);
-    const detailCheck = await cdp.evalJs(`(() => {
-      const p = document.querySelector('.detail-glass-pane');
+    await sleep(1400);
+    const detailSnap = await cdp.evalJs(`(() => {
+      const pane = document.querySelector('.detail-glass-pane');
+      const allGlass = Array.from(document.querySelectorAll('[data-glass]'));
       return {
-        exists: !!p,
-        attr: p ? p.hasAttribute('data-liquid-glass') : false,
-        bf: p ? getComputedStyle(p).backdropFilter : ''
+        hasPane: !!pane,
+        hasAttr: pane ? pane.hasAttribute('data-glass') : false,
+        inlineBg: pane ? pane.style.background : '',
+        paneCount: allGlass.length
       };
     })()`);
-    assert.ok(detailCheck.exists && detailCheck.attr, 'Detail pane must be tagged [data-liquid-glass]');
-    assert.ok(detailCheck.bf.includes('#sb-lg-') || detailCheck.bf.includes('blur('));
-    const detailFilters = await cdp.evalJs(`document.querySelectorAll('#sbLiquidGlassSvg filter').length`);
-    assert.ok(detailFilters >= 3, `Expected >= 3 active SVG filters when Detail glass pane is visible, got ${detailFilters}`);
+    assert.equal(detailSnap.hasPane && detailSnap.hasAttr, true, '.detail-glass-pane must carry [data-glass]');
+    assert.equal(detailSnap.inlineBg, 'transparent', 'WebGL2 engine must keep [data-glass] background transparent');
+    assert.ok(detailSnap.paneCount <= 12);
 
-    console.log('[LG 4/5] Checking WCAG >= 4.5:1 contrast in Dark Obsidian & Light Frosted modes...');
-    const parseRgba = (str) => {
-      const m = String(str || '').match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-      return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : [0, 0, 0];
-    };
-    for (const theme of ['dark', 'light']) {
-      await cdp.evalJs(`(() => { window.SuperBoxUI.setTheme(${JSON.stringify(theme)}); window.SuperBoxUI.renderSection('home'); return true; })()`);
+    const viewChecks = ['home', 'torrents', 'settings'];
+    for (const sec of viewChecks) {
+      await cdp.evalJs(`(() => { window.SuperBoxUI.renderSection(${JSON.stringify(sec)}); return true; })()`);
       await sleep(250);
       const colors = await cdp.evalJs(`(() => {
         const bodyStyle = getComputedStyle(document.body);
         const railBtn = document.querySelector('#sideRail .rail-btn.active') || document.querySelector('#sideRail .rail-btn');
         const btnStyle = railBtn ? getComputedStyle(railBtn) : bodyStyle;
-        const cardTitle = document.querySelector('.card .t');
-        const ctStyle = cardTitle ? getComputedStyle(cardTitle) : bodyStyle;
         const searchInp = document.getElementById('globalSearchInput');
         const siStyle = searchInp ? getComputedStyle(searchInp) : bodyStyle;
         return {
-          bodyBg: bodyStyle.backgroundColor,
           bodyFg: bodyStyle.color,
-          railColor: btnStyle.color,
-          cardTitleFg: ctStyle.color,
+          railFg: btnStyle.color,
           searchFg: siStyle.color
         };
       })()`);
-      const bgRef = theme === 'dark' ? [10, 11, 15] : [244, 246, 251];
-      const crBody = contrastRatio(parseRgba(colors.bodyFg), bgRef);
-      const crCard = contrastRatio(parseRgba(colors.cardTitleFg), bgRef);
-      const crSearch = contrastRatio(parseRgba(colors.searchFg), bgRef);
-      console.log(`  [${theme}] contrast body=${crBody.toFixed(2)}:1 card=${crCard.toFixed(2)}:1 search=${crSearch.toFixed(2)}:1`);
-      assert.ok(crBody >= 4.5 && crCard >= 4.5 && crSearch >= 4.5, `WCAG >= 4.5:1 failed in ${theme} mode`);
+      const bgRef = [14, 17, 26];
+      const crBody = contrastRatio(parseRgb(colors.bodyFg), bgRef);
+      const crSearch = contrastRatio(parseRgb(colors.searchFg), bgRef);
+      console.log(`  [${sec}] contrast body=${crBody.toFixed(2)}:1 search=${crSearch.toFixed(2)}:1`);
+      assert.ok(crBody >= 4.5 && crSearch >= 4.5, `WCAG >= 4.5:1 failed on ${sec}`);
     }
 
     console.log('[LG 5/5] Verifying zero runtime errors...');
     assert.equal(cdp.errors.length, 0, `Unexpected runtime errors: ${cdp.errors.join(' | ')}`);
-    console.log('ALL LIQUID GLASS OPTICAL VERIFICATIONS PASSED.');
+    console.log('ALL WEBGL2 LIQUID GLASS VERIFICATIONS PASSED.');
   } finally {
     if (cdp) cdp.close();
     try { proc.kill('SIGKILL'); } catch (e) {}

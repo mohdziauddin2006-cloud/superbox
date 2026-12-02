@@ -57,6 +57,7 @@ async function searchTorrents(params) {
   const p = params || {};
   const rawQ = String(p.q || '').trim();
   const type = String(p.type || 'all').toLowerCase();
+  const year = p.year != null && /^\d{4}$/.test(String(p.year).trim()) ? Number(String(p.year).trim()) : null;
   const season = p.season != null && p.season !== '' ? Number(p.season) : null;
   const episode = p.episode != null && p.episode !== '' ? Number(p.episode) : null;
   const sort = String(p.sort || 'seeders').toLowerCase();
@@ -73,7 +74,7 @@ async function searchTorrents(params) {
     if (resMeta.imdbId) imdbId = resMeta.imdbId;
   }
 
-  const cacheKeyParams = { q: rawQ, type, imdbId, season, episode };
+  const cacheKeyParams = { q: rawQ, type, year, imdbId, season, episode };
   if (!p.bypassCache) {
     const hit = cache.get(cacheKeyParams);
     if (hit) {
@@ -82,7 +83,7 @@ async function searchTorrents(params) {
         filtered = filtered.filter((r) => String(r.source || '').toLowerCase() === sourceFilter);
       }
       if (sort !== 'seeders') {
-        filtered = rankResults(filtered, { type, query: rawQ, season, episode, sort, limit: 30 });
+        filtered = rankResults(filtered, { type, query: rawQ, year, season, episode, sort, limit: 30 });
       }
       return {
         ok: true,
@@ -127,6 +128,7 @@ async function searchTorrents(params) {
   const ranked = rankResults(rawItems, {
     type,
     query: rawQ,
+    year,
     season,
     episode,
     sort: 'seeders',
@@ -152,7 +154,7 @@ async function searchTorrents(params) {
     outResults = outResults.filter((r) => String(r.source || '').toLowerCase() === sourceFilter);
   }
   if (sort !== 'seeders') {
-    outResults = rankResults(outResults, { type, query: rawQ, season, episode, sort, limit: 30 });
+    outResults = rankResults(outResults, { type, query: rawQ, year, season, episode, sort, limit: 30 });
   }
 
   return Object.assign({}, payload, { results: outResults });

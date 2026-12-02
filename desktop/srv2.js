@@ -3898,6 +3898,7 @@ async function handle(req, res){
         const out = await tSearch.searchTorrents({
           q: u.searchParams.get('q') || '',
           type: u.searchParams.get('type') || 'all',
+          year: u.searchParams.get('year') || '',
           imdbId: u.searchParams.get('imdbId') || '',
           tmdbId: u.searchParams.get('tmdbId') || '',
           season: u.searchParams.get('season'),
@@ -4494,6 +4495,7 @@ async function handle(req, res){
           'Content-Type': cached.mime,
           'Content-Length': cached.buf.length,
           'Cache-Control': 'public, max-age=604800',
+          'Access-Control-Allow-Origin': '*',
           'X-SB-Img': 'hit'
         });
         return res.end(cached.buf);
@@ -4543,6 +4545,7 @@ async function handle(req, res){
         'Content-Type': ct || 'image/jpeg',
         'Content-Length': buf.length,
         'Cache-Control': 'public, max-age=604800',
+        'Access-Control-Allow-Origin': '*',
         'X-SB-Img': 'miss'
       });
       return res.end(buf);

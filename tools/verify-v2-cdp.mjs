@@ -130,11 +130,81 @@ async function main() {
     if (!(det.split && det.directStream && det.torrentHead)) console.log('  Detail snapshot:', JSON.stringify(det));
     assert.ok(det.split && det.directStream && det.torrentHead, 'Detail view must render split pane with Direct & Ranked Torrent Streams');
 
-    console.log('[CDP] Checking Torrents view & Debrid key secrecy in full-page Settings...');
-    await cdp.evalJs(`(() => { window.SuperBoxUI.renderSection('torrents'); return true; })()`);
-    await sleep(400);
-    assert.ok(await cdp.evalJs(`Boolean(document.querySelector('.torrents-page .torrent-magnet-bar'))`));
+    console.log('[CDP] Checking VPN Shield Drawer (#vpnChip + Settings Open Shield Drawer + Esc)...');
+    await cdp.evalJs(`(() => { document.getElementById('vpnChip').click(); return true; })()`);
+    await sleep(360);
+    const vpnSnap1 = await cdp.evalJs(`(() => {
+      const p = document.getElementById('vpnPanel');
+      const cs = p ? getComputedStyle(p) : null;
+      const r = p ? p.getBoundingClientRect() : null;
+      return {
+        parentIsBody: p ? p.parentElement === document.body : false,
+        hasOpen: p ? p.classList.contains('open') : false,
+        hasHidden: p ? p.classList.contains('hidden') : true,
+        opacity: cs ? cs.opacity : '0',
+        visibility: cs ? cs.visibility : 'hidden',
+        zIndex: cs ? Number(cs.zIndex) : 0,
+        width: r ? r.width : 0,
+        left: r ? r.left : -1,
+        right: r ? r.right : 99999,
+        innerWidth: window.innerWidth,
+        servers: document.querySelectorAll('#vpnServerList .vpn-server').length
+      };
+    })()`);
+    assert.equal(vpnSnap1.parentIsBody, true, '#vpnPanel must be mounted directly on document.body');
+    assert.equal(vpnSnap1.hasOpen && !vpnSnap1.hasHidden, true, '#vpnPanel must open cleanly');
+    assert.equal(vpnSnap1.opacity, '1', '#vpnPanel opacity must be 1');
+    assert.equal(vpnSnap1.visibility, 'visible', '#vpnPanel visibility must be visible');
+    assert.ok(vpnSnap1.zIndex >= 9510, `#vpnPanel z-index must be >= 9510, got ${vpnSnap1.zIndex}`);
+    assert.ok(vpnSnap1.width >= 280 && vpnSnap1.left >= 0 && vpnSnap1.right <= vpnSnap1.innerWidth + 1, `VPN panel out of viewport: ${JSON.stringify(vpnSnap1)}`);
+    assert.ok(vpnSnap1.servers >= 5, 'VPN country list must populate');
+    await cdp.evalJs(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; })()`);
+    await sleep(380);
+    assert.equal(await cdp.evalJs(`!document.getElementById('vpnPanel').classList.contains('open')`), true, 'Escape must close #vpnPanel');
 
+    console.log('[CDP] Checking Torrents Unified Name Search & Magnet Switching...');
+    await cdp.evalJs(`(() => { window.SuperBoxUI.renderSection('torrents'); return true; })()`);
+    await sleep(350);
+    const torUi = await cdp.evalJs(`(() => ({
+      dupSearch: document.querySelectorAll('.torrents-page .page-header-bar .sform').length,
+      heroBar: !!document.querySelector('.torrents-page .torrent-hero-bar'),
+      btnText: document.getElementById('torrentHeroBtn')?.textContent?.trim() || ''
+    }))()`);
+    assert.equal(torUi.dupSearch, 0, 'Duplicate top-right search box must be removed from Torrents header');
+    assert.equal(torUi.heroBar, true, 'Unified .torrent-hero-bar must exist');
+    assert.equal(torUi.btnText, 'Search Torrents');
+
+    await cdp.evalJs(`(() => {
+      const inp = document.getElementById('torrentHeroInput');
+      inp.value = 'naruto';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      document.querySelector('.torrent-hero-bar').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
+      return true;
+    })()`);
+    let narutoOk = false;
+    for (let i = 0; i < 40; i++) {
+      const snap = await cdp.evalJs(`(() => ({
+        playerHidden: document.getElementById('playerView').classList.contains('hidden'),
+        cards: document.querySelectorAll('.torrents-page .torrent-list .stream-card').length,
+        text: (document.querySelector('.torrents-page .torrent-list')?.textContent || '').toLowerCase()
+      }))()`);
+      if (snap.playerHidden && snap.cards >= 1 && snap.text.includes('naruto')) {
+        narutoOk = true;
+        break;
+      }
+      await sleep(250);
+    }
+    assert.ok(narutoOk, 'Searching "naruto" in unified Torrents bar must render Naruto torrent results without opening player');
+
+    const magSwitch = await cdp.evalJs(`(() => {
+      const inp = document.getElementById('torrentHeroInput');
+      inp.value = 'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567';
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      return document.getElementById('torrentHeroBtn')?.textContent?.trim() || '';
+    })()`);
+    assert.equal(magSwitch, 'Stream Magnet', 'Pasting magnet URI must switch button label to Stream Magnet');
+
+    console.log('[CDP] Checking full-page Settings, Open Shield Drawer & Debrid secrecy...');
     await cdp.evalJs(`(() => { window.SuperBoxUI.openSettings(); return true; })()`);
     await sleep(250);
     const setCheck = await cdp.evalJs(`(() => ({
@@ -144,6 +214,32 @@ async function main() {
       torrentsTabWorks: (() => { document.querySelector('[data-set-tab="torrents"]').click(); return document.querySelectorAll('.settings-panel input[type="password"]').length >= 3; })()
     }))()`);
     assert.ok(setCheck.twoCol && setCheck.tabs === 7 && setCheck.playerTabWorks && setCheck.torrentsTabWorks);
+    await cdp.evalJs(`(() => {
+      document.querySelector('[data-set-tab="vpn"]').click();
+      const btn = Array.from(document.querySelectorAll('.settings-panel button')).find(b => b.textContent.includes('Open Shield Drawer'));
+      if (btn) btn.click();
+      return true;
+    })()`);
+    await sleep(360);
+    assert.equal(await cdp.evalJs(`document.getElementById('vpnPanel').classList.contains('open') && getComputedStyle(document.getElementById('vpnPanel')).opacity === '1'`), true, 'Settings Open Shield Drawer must open visible #vpnPanel');
+    await cdp.evalJs(`(() => { document.getElementById('vpnPanelClose').click(); return true; })()`);
+    await sleep(360);
+
+    console.log('[CDP] Checking Player Unavailable overlay button contrast (zero blank white buttons)...');
+    await cdp.evalJs(`(() => {
+      window.SuperBoxUI.openDemoPlayer('Test Unavailable', 0);
+      document.getElementById('pMsg').innerHTML = '<h2>Playback unavailable</h2><p>No working source responded.</p><div class="row2"><button class="primary" id="pmRetry" type="button">Try again</button><button class="ghost" id="pmSwitchSource" type="button">Switch Source</button><button class="ghost" id="pmBack" type="button">Close</button></div>';
+      document.getElementById('pMsg').classList.remove('hidden');
+      return true;
+    })()`);
+    await sleep(100);
+    const pmButtons = await cdp.evalJs(`(() => Array.from(document.querySelectorAll('#pMsg button')).map(b => {
+      const cs = getComputedStyle(b);
+      return { id: b.id, text: b.textContent.trim(), color: cs.color, bg: cs.backgroundColor };
+    }))()`);
+    assert.ok(pmButtons.length >= 3, 'Playback unavailable overlay must show Try again, Switch Source, Close');
+    assert.ok(pmButtons.every((b) => b.bg !== 'rgb(240, 240, 240)' && b.bg !== 'rgb(255, 255, 255)' && b.color !== b.bg), `Broken white button detected: ${JSON.stringify(pmButtons)}`);
+    await cdp.evalJs(`(() => { document.getElementById('pClose').click(); return true; })()`);
 
     console.log('[CDP] Checking More Content Two-Step Vault (superbox@123 + 18+ Yes/No auto-relock)...');
     await cdp.evalJs(`(() => {
