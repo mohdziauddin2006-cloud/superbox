@@ -150,13 +150,17 @@ async function main() {
     assert.ok(bootSnap.glassCount >= 2 && bootSnap.glassCount <= 12, `[data-glass] count must be 2..12, got ${bootSnap.glassCount}`);
     assert.equal(bootSnap.nestedCount, 0, 'Zero nested [data-glass] elements allowed');
 
-    console.log('[LG 2/5] Checking #liveBgBtn backdrop cycling (aurora -> stripes -> obsidian -> aurora)...');
+    console.log('[LG 2/5] Checking #liveBgBtn backdrop cycling (starfield -> aurora -> obsidian -> starfield)...');
     const bgCycle = await cdp.evalJs(`(() => {
-      const read = () => ({
-        bg: window.SBLiquidGlass.getConfig().background,
-        lbl: document.getElementById('liveBgLabel')?.textContent?.trim(),
-        attr: document.documentElement.getAttribute('data-live-bg')
-      });
+      const read = () => {
+        const cfg = window.SBLiquidGlass.getConfig();
+        return {
+          bg: cfg.background,
+          modeNumber: cfg.modeNumber,
+          lbl: document.getElementById('liveBgLabel')?.textContent?.trim(),
+          attr: document.documentElement.getAttribute('data-live-bg')
+        };
+      };
       const a0 = read();
       document.getElementById('liveBgBtn').click();
       const a1 = read();
@@ -166,10 +170,14 @@ async function main() {
       const a3 = read();
       return { a0, a1, a2, a3 };
     })()`);
-    assert.equal(bgCycle.a0.bg, 'aurora');
-    assert.equal(bgCycle.a1.bg, 'stripes');
+    assert.equal(bgCycle.a0.bg, 'starfield');
+    assert.equal(bgCycle.a0.modeNumber, 3);
+    assert.equal(bgCycle.a1.bg, 'aurora');
+    assert.equal(bgCycle.a1.modeNumber, 0);
     assert.equal(bgCycle.a2.bg, 'obsidian');
-    assert.equal(bgCycle.a3.bg, 'aurora');
+    assert.equal(bgCycle.a2.modeNumber, 0);
+    assert.equal(bgCycle.a3.bg, 'starfield');
+    assert.equal(bgCycle.a3.modeNumber, 3);
 
     console.log('[LG 3/5] Checking Settings Glass Lab playground & localStorage persistence...');
     await cdp.evalJs(`(() => { window.SuperBoxUI.openSettings(); return true; })()`);
@@ -208,7 +216,8 @@ async function main() {
         cfgBend,
         photoModeActive: photoBg.startsWith('data:image/png'),
         resetBend: resetCfg.bend,
-        resetBg: resetCfg.background
+        resetBg: resetCfg.background,
+        resetMode: resetCfg.modeNumber
       };
     })()`);
     assert.equal(labCheck.hasLab, true, '#liveGlassLab must mount in Settings -> Interface & Glass');
@@ -219,7 +228,22 @@ async function main() {
     assert.equal(labCheck.cfgBend, 2.75);
     assert.equal(labCheck.photoModeActive, true, 'Glass Lab Photo selector must load texture into WebGL2');
     assert.equal(labCheck.resetBend, 1.4);
-    assert.equal(labCheck.resetBg, 'aurora');
+    assert.equal(labCheck.resetBg, 'starfield');
+    assert.equal(labCheck.resetMode, 3);
+
+    console.log('[LG 3b/5] Checking WebGL2 RAF auto-pause while player overlay is open...');
+    const pauseSnap = await cdp.evalJs(`(async () => {
+      window.SuperBoxUI.openDemoPlayer('Pause Check', 0);
+      await new Promise(r => setTimeout(r, 120));
+      const whileOpen = window.SBLiquidGlass.getConfig();
+      document.getElementById('pClose').click();
+      await new Promise(r => setTimeout(r, 120));
+      const afterClose = window.SBLiquidGlass.getConfig();
+      return { whileOpen, afterClose };
+    })()`);
+    assert.equal(pauseSnap.whileOpen.paused, true, 'WebGL2 loop must pause when #playerView is open');
+    assert.equal(pauseSnap.whileOpen.rafActive, false, 'WebGL2 RAF must cancel when paused');
+    assert.equal(pauseSnap.afterClose.paused, false, 'WebGL2 loop must resume after #playerView closes');
 
     console.log('[LG 4/5] Checking Detail Glass Pane live movie backdrop & WCAG >= 4.5:1 contrast across views...');
     await cdp.evalJs(`(() => { window.SuperBoxUI.openDetail({ kind: 'tmdb', tmdb: 550, mt: 'movie', t: 'Fight Club' }); return true; })()`);

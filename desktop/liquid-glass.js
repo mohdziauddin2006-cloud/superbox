@@ -2,9 +2,17 @@
    ---------------------------------------------------------------------------
    Renders a single full-viewport fixed WebGL2 canvas behind transparent shell
    surfaces, sampling up to MAX=12 visible, non-nested [data-glass] element
-   rectangles each frame and applying rounded-rectangle SDF convex rim lens
-   refraction, 3-channel RGB chromatic dispersion, pointer-tracked dual-edge
-   Fresnel specular highlights, highlight taming, and soft drop shadows. */
+   rectangles and applying rounded-rectangle SDF convex rim lens refraction,
+   3-channel RGB chromatic dispersion, pointer-tracked dual-edge Fresnel
+   specular highlights, highlight taming, and soft drop shadows.
+
+   Performance & GPU optimizations:
+   - Zero getComputedStyle calls inside the animation frame loop (radii cached
+     on refresh/resize only).
+   - Cached bounding rects; re-measured only when rectsDirty is set (scroll,
+     resize, DOM mutation, pointer drag, or refresh()).
+   - Smart DPR cap (1.25 default) + auto-pause when document.hidden, window
+     blurred, or #playerView is open. */
 (function () {
   'use strict';
   if (window.LiquidGlass && window.SBLiquidGlass) return;
@@ -12,7 +20,7 @@
   var MAX_RECTS = 12;
   var STORAGE_PREFIX = 'sb.ui.liveGlass.';
   var DEFAULTS = {
-    background: 'aurora',
+    background: 'starfield',
     selector: '[data-glass]',
     bend: 1.4,
     rim: 38,
@@ -20,7 +28,7 @@
     zoom: 1.06,
     shine: 0.9,
     shadow: 0.4,
-    maxDpr: 1.5
+    maxDpr: 1.25
   };
 
   function clamp(v, a, b) {
@@ -30,7 +38,7 @@
   }
 
   function isPresetBg(bg) {
-    return bg === 'aurora' || bg === 'stripes' || bg === 'obsidian';
+    return bg === 'starfield' || bg === 'aurora' || bg === 'stripes' || bg === 'obsidian';
   }
 
   function readPersisted() {
@@ -116,6 +124,84 @@
     '  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;',
     '}',
     '',
+    'float hash21(vec2 p) {',
+    '  p = fract(p * vec2(123.34, 456.21));',
+    '  p += dot(p, p + 45.32);',
+    '  return fract(p.x * p.y);',
+    '}',
+    '',
+    'vec2 hash22(vec2 p) {',
+    '  vec3 a = fract(p.xyx * vec3(123.34, 234.34, 345.65));',
+    '  a += dot(a, a + 34.45);',
+    '  return fract(vec2(a.x * a.y, a.y * a.z));',
+    '}',
+    '',
+    'vec3 starLayer(vec2 pUv, float scale, float t, float driftSpeed, float brightness) {',
+    '  vec2 st = pUv * scale + vec2(t * driftSpeed, t * driftSpeed * 0.35);',
+    '  vec2 id = floor(st);',
+    '  vec2 gv = fract(st) - 0.5;',
+    '  float rnd = hash21(id);',
+    '  if (rnd < 0.72) return vec3(0.0);',
+    '  vec2 j = (hash22(id) - 0.5) * 0.72;',
+    '  float d = length(gv - j);',
+    '  float size = mix(0.025, 0.062, fract(rnd * 31.7));',
+    '  float core = smoothstep(size, size * 0.14, d);',
+    '  float halo = exp(-d * 18.0) * 0.22;',
+    '  float twinkle = 0.58 + 0.42 * sin(t * (1.2 + fract(rnd * 19.3) * 2.4) + rnd * 6.2831);',
+    '  vec3 tint = mix(vec3(0.76, 0.85, 1.0), vec3(1.0, 0.90, 0.64), fract(rnd * 73.1));',
+    '  return tint * (core + halo) * twinkle * brightness;',
+    '}',
+    '',
+    'vec3 starfieldBg(vec2 uv, vec2 vp, float t) {',
+    '  float aspect = vp.x / max(vp.y, 1.0);',
+    '  vec2 pUv = vec2(uv.x * aspect, uv.y);',
+    '  vec3 base = vec3(0.020, 0.024, 0.042);',
+    '  // Subtle drifting indigo + warm-gold cosmic nebula depth',
+    '  vec2 n1 = vec2(0.28 + 0.08 * sin(t * 0.07), 0.24 + 0.06 * cos(t * 0.05));',
+    '  vec2 n2 = vec2(0.76 + 0.07 * cos(t * 0.06), 0.72 + 0.08 * sin(t * 0.04));',
+    '  vec2 n3 = vec2(0.54 + 0.09 * sin(t * 0.05 + 2.1), 0.42 + 0.06 * cos(t * 0.08));',
+    '  float g1 = exp(-dot(uv - n1, uv - n1) * 4.2);',
+    '  float g2 = exp(-dot(uv - n2, uv - n2) * 4.6);',
+    '  float g3 = exp(-dot(uv - n3, uv - n3) * 5.8);',
+    '  vec3 col = base',
+    '    + g1 * vec3(0.14, 0.20, 0.52) * 0.24',
+    '    + g2 * vec3(0.86, 0.64, 0.14) * 0.12',
+    '    + g3 * vec3(0.10, 0.46, 0.44) * 0.12;',
+    '',
+    '  // 2 parallax layers of twinkling procedural stars',
+    '  col += starLayer(pUv, 15.0, t, 0.012, 0.55);',
+    '  col += starLayer(pUv + vec2(3.7, 1.9), 8.5, t, 0.024, 0.88);',
+    '',
+    '  // 3 staggered occasional diagonal shooting stars with warm-gold tails',
+    '  for (int m = 0; m < 3; m++) {',
+    '    float fm = float(m);',
+    '    float period = 6.2 + fm * 2.4;',
+    '    float mt = t + fm * 2.15;',
+    '    float phase = mod(mt, period);',
+    '    if (phase < 1.35) {',
+    '      float cyc = floor(mt / period);',
+    '      vec2 rnd = hash22(vec2(cyc + 1.0, fm * 17.3 + 3.1));',
+    '      vec2 startPos = vec2((0.28 + rnd.x * 0.76) * aspect, 0.04 + rnd.y * 0.44);',
+    '      vec2 dir = normalize(vec2(-0.86, 0.42 + 0.16 * rnd.y));',
+    '      float u = phase / 1.35;',
+    '      float env = sin(u * 3.14159265);',
+    '      vec2 head = startPos + dir * (u * 0.88 * aspect);',
+    '      float tailLen = (0.14 + 0.12 * rnd.x) * env;',
+    '      vec2 tail = head - dir * tailLen;',
+    '      vec2 pa = pUv - tail;',
+    '      vec2 ba = head - tail;',
+    '      float baLen2 = max(dot(ba, ba), 1e-6);',
+    '      float hProj = clamp(dot(pa, ba) / baLen2, 0.0, 1.0);',
+    '      float distSeg = length(pa - ba * hProj);',
+    '      float streak = smoothstep(0.0042, 0.0004, distSeg) * pow(hProj, 1.65) * env;',
+    '      float headGlow = exp(-length(pUv - head) * 140.0) * env;',
+    '      vec3 meteorCol = mix(vec3(0.96, 0.80, 0.40), vec3(1.0, 0.98, 0.92), hProj);',
+    '      col += meteorCol * streak * 0.95 + vec3(1.0, 0.95, 0.82) * headGlow * 0.85;',
+    '    }',
+    '  }',
+    '  return col;',
+    '}',
+    '',
     'vec3 auroraBg(vec2 uv, float t, float glow) {',
     '  vec3 base = vec3(0.028, 0.032, 0.05);',
     '  vec2 p1 = vec2(0.22 + 0.14 * sin(t * 0.37), 0.18 + 0.12 * cos(t * 0.29));',
@@ -145,7 +231,7 @@
     '}',
     '',
     'vec3 imageBg(vec2 uv, vec2 vp) {',
-    '  if (uTexReady < 0.5) return auroraBg(uv, uTime, 0.85);',
+    '  if (uTexReady < 0.5) return starfieldBg(uv, vp, uTime);',
     '  float va = vp.x / max(vp.y, 1.0);',
     '  vec2 tuv = uv;',
     '  if (va > uTexAspect) {',
@@ -156,11 +242,12 @@
     '    tuv.x = (uv.x - 0.5) * sx + 0.5;',
     '  }',
     '  vec3 tex = texture(uTex, clamp(tuv, 0.001, 0.999)).rgb;',
-    '  return tex * 0.78;',
+    '  return tex * 0.76;',
     '}',
     '',
     'vec3 bgCol(vec2 posCss, vec2 vp) {',
     '  vec2 uv = posCss / max(vp, vec2(1.0));',
+    '  if (uMode == 3) return starfieldBg(uv, vp, uTime);',
     '  if (uMode == 1) return stripesBg(uv, uTime);',
     '  if (uMode == 2) return imageBg(uv, vp);',
     '  return auroraBg(uv, uTime, uGlow);',
@@ -241,17 +328,22 @@
     texUrl: '',
     rafId: 0,
     startTs: performance.now(),
+    pausedAt: 0,
+    pausedOffset: 0,
     dirty: true,
     rectsDirty: true,
+    radiiDirty: true,
+    windowBlurred: false,
+    manualPaused: false,
     mouseX: 0,
     mouseY: 0,
     mouseActive: 0,
     trackedEls: new Set(),
+    cachedNodes: [], // Array<{ el, radRawPx, radPct, isStatic }>
     panelData: new Float32Array(MAX_RECTS * 4),
     radiiData: new Float32Array(MAX_RECTS),
     panelCount: 0,
     mutObs: null,
-    resizeTimer: 0,
     reducedMotion: false
   };
 
@@ -284,18 +376,21 @@
     return prog;
   }
 
-  function resolveRadiusPx(el, w, h) {
+  function readRadiusDescriptor(el) {
     try {
       var raw = window.getComputedStyle(el).borderTopLeftRadius || '18px';
       var val = parseFloat(raw);
-      if (!isFinite(val)) return 18;
-      if (String(raw).indexOf('%') >= 0) {
-        return Math.min(w, h) * (val / 100);
-      }
-      return Math.min(val, Math.min(w, h) * 0.5);
+      if (!isFinite(val)) return { pct: 0, px: 18 };
+      if (String(raw).indexOf('%') >= 0) return { pct: val / 100, px: 0 };
+      return { pct: 0, px: val };
     } catch (e) {
-      return 18;
+      return { pct: 0, px: 18 };
     }
+  }
+
+  function resolveRadiusFromCache(desc, w, h) {
+    if (desc.pct > 0) return Math.min(w, h) * desc.pct;
+    return Math.min(desc.px, Math.min(w, h) * 0.5);
   }
 
   function hasGlassAncestor(el, sel) {
@@ -307,16 +402,6 @@
     return false;
   }
 
-  function isElementVisible(el, r) {
-    if (!r || r.width < 8 || r.height < 8) return false;
-    if (r.right <= 0 || r.bottom <= 0 || r.left >= window.innerWidth || r.top >= window.innerHeight) return false;
-    try {
-      var cs = window.getComputedStyle(el);
-      if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.01) return false;
-    } catch (e) {}
-    return true;
-  }
-
   function clearInlineGlassStyle(el) {
     if (!el || !el.style) return;
     el.style.removeProperty('background');
@@ -324,45 +409,41 @@
     el.style.removeProperty('-webkit-backdrop-filter');
   }
 
-  function collectGlassRects() {
+  // Called ONLY on refresh() or resize — never inside renderFrame()!
+  function rebuildNodeCache() {
     var sel = cfg.selector || '[data-glass]';
     var nodes = [];
     try {
       nodes = Array.prototype.slice.call(document.querySelectorAll(sel));
     } catch (e) { nodes = []; }
 
+    var next = [];
     var activeSet = new Set();
-    var count = 0;
 
     for (var i = 0; i < nodes.length; i++) {
       var el = nodes[i];
       if (!el || !el.isConnected) continue;
       if (hasGlassAncestor(el, sel)) {
-        // Enforce non-nesting rule even if an element accidentally got tagged
         el.removeAttribute('data-glass');
         clearInlineGlassStyle(el);
         continue;
       }
-      var r = el.getBoundingClientRect();
-      if (!isElementVisible(el, r)) continue;
-      if (count >= MAX_RECTS) break;
-
+      var cs;
+      try { cs = window.getComputedStyle(el); } catch (e) { cs = null; }
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.01)) {
+        continue;
+      }
+      var radDesc = readRadiusDescriptor(el);
+      var isStatic = el.id === 'sideRail' || el.id === 'globalSearchForm';
       activeSet.add(el);
       state.trackedEls.add(el);
-
       if (state.supported) {
         el.style.background = 'transparent';
         el.style.backdropFilter = 'none';
         el.style.webkitBackdropFilter = 'none';
       }
-
-      var baseIdx = count * 4;
-      state.panelData[baseIdx] = r.left;
-      state.panelData[baseIdx + 1] = r.top;
-      state.panelData[baseIdx + 2] = r.width;
-      state.panelData[baseIdx + 3] = r.height;
-      state.radiiData[count] = resolveRadiusPx(el, r.width, r.height);
-      count++;
+      next.push({ el: el, rad: radDesc, isStatic: isStatic });
+      if (next.length >= MAX_RECTS) break;
     }
 
     state.trackedEls.forEach(function (prevEl) {
@@ -372,6 +453,45 @@
       }
     });
 
+    state.cachedNodes = next;
+    state.radiiDirty = false;
+    state.rectsDirty = true;
+  }
+
+  // Measures rects using cached node list & cached borderRadius descriptors (ZERO getComputedStyle!)
+  function measureRects(forceAll) {
+    var count = 0;
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+
+    for (var i = 0; i < state.cachedNodes.length; i++) {
+      var entry = state.cachedNodes[i];
+      var el = entry.el;
+      if (!el || !el.isConnected) continue;
+      if (!forceAll && entry.isStatic && entry.rect) {
+        var sr = entry.rect;
+        var b0 = count * 4;
+        state.panelData[b0] = sr.left;
+        state.panelData[b0 + 1] = sr.top;
+        state.panelData[b0 + 2] = sr.width;
+        state.panelData[b0 + 3] = sr.height;
+        state.radiiData[count] = resolveRadiusFromCache(entry.rad, sr.width, sr.height);
+        count++;
+        continue;
+      }
+      var r = el.getBoundingClientRect();
+      if (!r || r.width < 8 || r.height < 8) continue;
+      if (r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) continue;
+      entry.rect = { left: r.left, top: r.top, width: r.width, height: r.height };
+      var baseIdx = count * 4;
+      state.panelData[baseIdx] = r.left;
+      state.panelData[baseIdx + 1] = r.top;
+      state.panelData[baseIdx + 2] = r.width;
+      state.panelData[baseIdx + 3] = r.height;
+      state.radiiData[count] = resolveRadiusFromCache(entry.rad, r.width, r.height);
+      count++;
+      if (count >= MAX_RECTS) break;
+    }
     state.panelCount = count;
     state.rectsDirty = false;
   }
@@ -399,6 +519,7 @@
         state.texAspect = (img.naturalWidth && img.naturalHeight) ? (img.naturalWidth / img.naturalHeight) : (16 / 9);
         state.texReady = true;
         state.dirty = true;
+        scheduleRender();
       } catch (e) {
         state.texReady = false;
       }
@@ -407,20 +528,31 @@
       if (state.texUrl === url) {
         state.texReady = false;
         state.dirty = true;
+        scheduleRender();
       }
     };
     img.src = url;
   }
 
   function getModeNumber() {
+    if (cfg.background === 'starfield') return 3;
     if (cfg.background === 'stripes') return 1;
     if (isPresetBg(cfg.background)) return 0;
     return 2;
   }
 
+  function isPlayerOpen() {
+    var pv = document.getElementById('playerView');
+    return !!(pv && !pv.classList.contains('hidden'));
+  }
+
+  function isRenderPaused() {
+    return !!(document.hidden || state.windowBlurred || state.manualPaused || isPlayerOpen());
+  }
+
   function resizeCanvas() {
     if (!state.canvas || !state.gl) return;
-    var dpr = Math.min(window.devicePixelRatio || 1, cfg.maxDpr || 1.5);
+    var dpr = Math.min(window.devicePixelRatio || 1, cfg.maxDpr || 1.25);
     var w = Math.max(1, Math.round(window.innerWidth * dpr));
     var h = Math.max(1, Math.round(window.innerHeight * dpr));
     if (state.canvas.width !== w || state.canvas.height !== h) {
@@ -429,24 +561,26 @@
       state.gl.viewport(0, 0, w, h);
       state.dirty = true;
       state.rectsDirty = true;
+      state.radiiDirty = true;
     }
   }
 
   function renderFrame(now) {
     state.rafId = 0;
     if (!state.initialized || !state.supported || !state.gl) return;
-    if (document.hidden) return;
+    if (isRenderPaused()) return;
+
+    if (state.radiiDirty) rebuildNodeCache();
+    if (state.rectsDirty) measureRects(false);
 
     var mode = getModeNumber();
-    var isAnimated = (mode === 0 || mode === 1) && !state.reducedMotion;
-
-    collectGlassRects();
+    var isAnimated = (mode === 0 || mode === 1 || mode === 3) && !state.reducedMotion;
 
     if (isAnimated || state.dirty) {
       var gl = state.gl;
       var u = state.uniforms;
-      var dpr = Math.min(window.devicePixelRatio || 1, cfg.maxDpr || 1.5);
-      var elapsed = state.reducedMotion ? 0.0 : ((now - state.startTs) * 0.001);
+      var dpr = Math.min(window.devicePixelRatio || 1, cfg.maxDpr || 1.25);
+      var elapsed = state.reducedMotion ? 0.0 : ((now - state.startTs - state.pausedOffset) * 0.001);
 
       gl.useProgram(state.program);
       gl.bindVertexArray(state.vao);
@@ -484,10 +618,27 @@
 
   function scheduleRender() {
     state.dirty = true;
-    if (!state.initialized || !state.supported || document.hidden) return;
+    if (!state.initialized || !state.supported || isRenderPaused()) return;
     if (!state.rafId) {
       state.rafId = requestAnimationFrame(renderFrame);
     }
+  }
+
+  function pauseLoop() {
+    if (state.rafId) {
+      cancelAnimationFrame(state.rafId);
+      state.rafId = 0;
+    }
+    if (!state.pausedAt) state.pausedAt = performance.now();
+  }
+
+  function resumeLoop() {
+    if (state.pausedAt) {
+      state.pausedOffset += Math.max(0, performance.now() - state.pausedAt);
+      state.pausedAt = 0;
+    }
+    state.rectsDirty = true;
+    scheduleRender();
   }
 
   function onPointerMove(e) {
@@ -498,22 +649,35 @@
     scheduleRender();
   }
 
-  function onScrollOrResize() {
+  function onScroll() {
+    state.rectsDirty = true;
+    scheduleRender();
+  }
+
+  function onResize() {
+    state.radiiDirty = true;
     state.rectsDirty = true;
     resizeCanvas();
+    if (state.supported) {
+      rebuildNodeCache();
+      measureRects(true);
+    }
     scheduleRender();
   }
 
   function onVisibilityChange() {
-    if (document.hidden) {
-      if (state.rafId) {
-        cancelAnimationFrame(state.rafId);
-        state.rafId = 0;
-      }
-    } else {
-      state.rectsDirty = true;
-      scheduleRender();
-    }
+    if (isRenderPaused()) pauseLoop();
+    else resumeLoop();
+  }
+
+  function onWindowBlur() {
+    state.windowBlurred = true;
+    pauseLoop();
+  }
+
+  function onWindowFocus() {
+    state.windowBlurred = false;
+    if (!isRenderPaused()) resumeLoop();
   }
 
   function applyTransparentRoot() {
@@ -560,7 +724,6 @@
         uTexReady: gl.getUniformLocation(prog, 'uTexReady')
       };
 
-      // Placeholder 1x1 dark texture so sampler2D is always complete
       var tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([12, 14, 22, 255]));
@@ -577,17 +740,27 @@
   }
 
   function wireObservers() {
-    window.addEventListener('resize', onScrollOrResize, { passive: true });
-    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onResize, { passive: true });
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('blur', onWindowBlur, { passive: true });
+    window.addEventListener('focus', onWindowFocus, { passive: true });
     document.addEventListener('pointermove', onPointerMove, { passive: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
 
     if (typeof MutationObserver !== 'undefined' && !state.mutObs) {
       var mutT = 0;
-      state.mutObs = new MutationObserver(function () {
+      state.mutObs = new MutationObserver(function (records) {
+        for (var i = 0; i < records.length; i++) {
+          var t = records[i].target;
+          if (t && t.id === 'playerView') {
+            if (isRenderPaused()) pauseLoop();
+            else resumeLoop();
+          }
+        }
         if (mutT) return;
         mutT = setTimeout(function () {
           mutT = 0;
+          state.radiiDirty = true;
           state.rectsDirty = true;
           scheduleRender();
         }, 32);
@@ -638,9 +811,14 @@
       document.documentElement.setAttribute('data-glass-fallback', 'css');
     }
 
+    try {
+      document.documentElement.setAttribute('data-live-bg', isPresetBg(cfg.background) ? cfg.background : 'image');
+    } catch (e) {}
+
     state.initialized = true;
     wireObservers();
-    collectGlassRects();
+    rebuildNodeCache();
+    measureRects(true);
     scheduleRender();
     return api;
   }
@@ -674,6 +852,7 @@
       document.documentElement.setAttribute('data-live-bg', isPresetBg(cfg.background) ? cfg.background : 'image');
     } catch (e) {}
 
+    state.radiiDirty = true;
     state.rectsDirty = true;
     resizeCanvas();
     scheduleRender();
@@ -704,18 +883,23 @@
   function refresh() {
     if (!state.initialized) return init();
     applyTransparentRoot();
-    state.rectsDirty = true;
-    collectGlassRects();
+    rebuildNodeCache();
+    measureRects(true);
     scheduleRender();
   }
 
+  function setPaused(paused) {
+    state.manualPaused = !!paused;
+    if (isRenderPaused()) pauseLoop();
+    else resumeLoop();
+  }
+
   function destroy() {
-    if (state.rafId) {
-      cancelAnimationFrame(state.rafId);
-      state.rafId = 0;
-    }
-    window.removeEventListener('resize', onScrollOrResize);
-    window.removeEventListener('scroll', onScrollOrResize, true);
+    pauseLoop();
+    window.removeEventListener('resize', onResize);
+    window.removeEventListener('scroll', onScroll, true);
+    window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('focus', onWindowFocus);
     document.removeEventListener('pointermove', onPointerMove);
     document.removeEventListener('visibilitychange', onVisibilityChange);
     if (state.mutObs) {
@@ -724,6 +908,7 @@
     }
     state.trackedEls.forEach(function (el) { clearInlineGlassStyle(el); });
     state.trackedEls.clear();
+    state.cachedNodes = [];
     if (state.canvas && state.canvas.parentNode) {
       state.canvas.parentNode.removeChild(state.canvas);
     }
@@ -738,6 +923,7 @@
     return {
       background: cfg.background,
       baseBackground: cfg.baseBackground,
+      modeNumber: getModeNumber(),
       selector: cfg.selector,
       bend: cfg.bend,
       rim: cfg.rim,
@@ -747,6 +933,8 @@
       shadow: cfg.shadow,
       maxDpr: cfg.maxDpr,
       supported: state.supported,
+      paused: isRenderPaused(),
+      rafActive: !!state.rafId,
       panelCount: state.panelCount
     };
   }
@@ -758,6 +946,7 @@
 
   var api = {
     get supported() { return state.supported; },
+    get paused() { return isRenderPaused(); },
     create: create,
     init: init,
     set: set,
@@ -765,6 +954,9 @@
     setSettings: set,
     getConfig: getConfig,
     getSettings: getConfig,
+    getModeNumber: getModeNumber,
+    setPaused: setPaused,
+    isPaused: isRenderPaused,
     reset: reset,
     refresh: refresh,
     destroy: destroy,

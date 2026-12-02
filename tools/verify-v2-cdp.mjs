@@ -135,7 +135,10 @@ async function main() {
     await sleep(360);
     const vpnSnap1 = await cdp.evalJs(`(() => {
       const p = document.getElementById('vpnPanel');
+      const card = p ? p.querySelector('.vpn-panel-card') : null;
+      const list = document.getElementById('vpnServerList');
       const cs = p ? getComputedStyle(p) : null;
+      const cardCs = card ? getComputedStyle(card) : null;
       const r = p ? p.getBoundingClientRect() : null;
       return {
         parentIsBody: p ? p.parentElement === document.body : false,
@@ -144,10 +147,14 @@ async function main() {
         opacity: cs ? cs.opacity : '0',
         visibility: cs ? cs.visibility : 'hidden',
         zIndex: cs ? Number(cs.zIndex) : 0,
+        borderRadius: cs ? parseFloat(cs.borderTopLeftRadius) : 0,
+        backdropFilter: cardCs ? (cardCs.backdropFilter || cardCs.webkitBackdropFilter || '') : '',
         width: r ? r.width : 0,
         left: r ? r.left : -1,
+        rightInset: r ? (window.innerWidth - r.right) : -1,
         right: r ? r.right : 99999,
         innerWidth: window.innerWidth,
+        listOverflowX: list ? (list.scrollWidth > list.clientWidth + 2) : true,
         servers: document.querySelectorAll('#vpnServerList .vpn-server').length
       };
     })()`);
@@ -156,6 +163,10 @@ async function main() {
     assert.equal(vpnSnap1.opacity, '1', '#vpnPanel opacity must be 1');
     assert.equal(vpnSnap1.visibility, 'visible', '#vpnPanel visibility must be visible');
     assert.ok(vpnSnap1.zIndex >= 9510, `#vpnPanel z-index must be >= 9510, got ${vpnSnap1.zIndex}`);
+    assert.ok(vpnSnap1.borderRadius >= 20, `#vpnPanel must have floating >=20px radius, got ${vpnSnap1.borderRadius}`);
+    assert.ok(vpnSnap1.backdropFilter.includes('blur'), '#vpnPanel card must apply frosted backdrop blur');
+    assert.ok(vpnSnap1.rightInset >= 10, `#vpnPanel must float inset from right edge, got ${vpnSnap1.rightInset}`);
+    assert.equal(vpnSnap1.listOverflowX, false, '#vpnServerList must not clip horizontally');
     assert.ok(vpnSnap1.width >= 280 && vpnSnap1.left >= 0 && vpnSnap1.right <= vpnSnap1.innerWidth + 1, `VPN panel out of viewport: ${JSON.stringify(vpnSnap1)}`);
     assert.ok(vpnSnap1.servers >= 5, 'VPN country list must populate');
     await cdp.evalJs(`(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return true; })()`);
@@ -182,7 +193,7 @@ async function main() {
       return true;
     })()`);
     let narutoOk = false;
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 80; i++) {
       const snap = await cdp.evalJs(`(() => ({
         playerHidden: document.getElementById('playerView').classList.contains('hidden'),
         cards: document.querySelectorAll('.torrents-page .torrent-list .stream-card').length,
@@ -209,11 +220,12 @@ async function main() {
     await sleep(250);
     const setCheck = await cdp.evalJs(`(() => ({
       twoCol: !!document.querySelector('.settings-page .settings-nav') && !!document.querySelector('.settings-page .settings-panel'),
+      navSticky: getComputedStyle(document.querySelector('.settings-page .settings-nav')).position === 'sticky',
       tabs: document.querySelectorAll('.settings-nav-btn').length,
       playerTabWorks: (() => { document.querySelector('[data-set-tab="player"]').click(); return !!document.querySelector('.sub-preview-frame'); })(),
       torrentsTabWorks: (() => { document.querySelector('[data-set-tab="torrents"]').click(); return document.querySelectorAll('.settings-panel input[type="password"]').length >= 3; })()
     }))()`);
-    assert.ok(setCheck.twoCol && setCheck.tabs === 7 && setCheck.playerTabWorks && setCheck.torrentsTabWorks);
+    assert.ok(setCheck.twoCol && setCheck.navSticky && setCheck.tabs === 7 && setCheck.playerTabWorks && setCheck.torrentsTabWorks);
     await cdp.evalJs(`(() => {
       document.querySelector('[data-set-tab="vpn"]').click();
       const btn = Array.from(document.querySelectorAll('.settings-panel button')).find(b => b.textContent.includes('Open Shield Drawer'));
@@ -291,6 +303,25 @@ async function main() {
     const hudIdleAfter = await cdp.evalJs(`document.getElementById('playerView').classList.contains('pi-hud-idle')`);
     assert.equal(hudIdleAfter, true, 'PLAYit HUD must auto-hide after 2.5s idle while playing');
     await cdp.evalJs(`(() => { const v = document.getElementById('pVideo'); if (v) v.srcObject = null; document.getElementById('pClose').click(); return true; })()`);
+
+    console.log('[CDP] Checking Downloads, Reading Room & Live TV glass views at 1440x900 & 1280x720...');
+    for (const [w, h] of [[1440, 900], [1280, 720]]) {
+      await cdp.call('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
+      await sleep(120);
+      for (const sec of ['downloads', 'reading', 'livetv']) {
+        await cdp.evalJs(`(() => { window.SuperBoxUI.renderSection(${JSON.stringify(sec)}); return true; })()`);
+        await sleep(220);
+        const snap = await cdp.evalJs(`(() => ({
+          sec: ${JSON.stringify(sec)},
+          overflowX: document.documentElement.scrollWidth > window.innerWidth + 4,
+          hasLiveToolbar: ${JSON.stringify(sec)} === 'livetv' ? !!document.querySelector('.live-toolbar .live-search-inp') : true,
+          hasDownloadsHead: ${JSON.stringify(sec)} === 'downloads' ? !!document.querySelector('#viewDownloads .dl-headbar') : true,
+          hasReadingWrap: ${JSON.stringify(sec)} === 'reading' ? !!document.querySelector('.rd-shell') : true
+        }))()`);
+        assert.equal(snap.overflowX, false, `Horizontal overflow on ${sec} at ${w}x${h}`);
+        assert.equal(snap.hasLiveToolbar && snap.hasDownloadsHead && snap.hasReadingWrap, true, `View ${sec} did not render expected containers`);
+      }
+    }
 
     assert.equal(cdp.consoleErrors.length, 0, `Unexpected console/page errors: ${cdp.consoleErrors.join(' | ')}`);
     console.log('ALL CDP UX & REGRESSION CHECKS PASSED.');

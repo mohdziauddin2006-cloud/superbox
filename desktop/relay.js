@@ -307,7 +307,9 @@ async function verifyCandidate(cand, cc) {
   var dispatcher = null;
   try {
     dispatcher = dispatcherFor(cand);
+    var t0 = Date.now();
     var t = await traceThrough(cand, 8000, dispatcher);
+    var rttMs = Math.max(1, Date.now() - t0);
     if (t.loc !== cc) return null;
     /* A proxy can pass the trace host and still intercept other domains with
        a certificate Chromium will reject. A second TLS host catches the most
@@ -329,7 +331,8 @@ async function verifyCandidate(cand, cc) {
       loc: t.loc,
       ip: t.ip,
       colo: t.colo,
-      city: COLO_CITY[t.colo] || ''
+      city: COLO_CITY[t.colo] || '',
+      rttMs: rttMs
     };
   } catch (e) {
     return null;
@@ -344,37 +347,56 @@ async function findExit(region, opts) {
   if (!cc) throw new Error('Unknown region: ' + region);
   loadCache();
 
+  var hits = [];
+
   /* A warm cache makes a repeat switch instant; it is re-probed so a dead
-     relay never survives a launch. */
+     relay never survives a launch. Slow (>450 ms) cached relays still trigger a
+     short race for a <350 ms peer while remaining available as fallback. */
   var cached = exitCache[cc];
   if (cached && cached.exit && cached.exit.protocol !== 'https' && Date.now() - (cached.at || 0) < CACHE_TTL) {
     var fresh = await verifyCandidate(cached.exit, cc);
     if (fresh) {
-      exitCache[cc] = { at: Date.now(), exit: fresh };
-      saveCache();
-      return fresh;
+      if ((fresh.rttMs || 9999) <= 450) {
+        exitCache[cc] = { at: Date.now(), exit: fresh };
+        saveCache();
+        return fresh;
+      }
+      hits.push(fresh);
+    } else {
+      delete exitCache[cc];
     }
-    delete exitCache[cc];
   }
 
   if (opts.onProgress) opts.onProgress(0, 1, 'Fetching ' + cc + ' relay list');
   var list = await fetchCandidates(cc);
-  if (!list.length) throw new Error('No ' + cc + ' relay candidates published');
+  if (!list.length) {
+    if (hits.length) return hits[0];
+    throw new Error('No ' + cc + ' relay candidates published');
+  }
   if (opts.onProgress) opts.onProgress(0, list.length, 'Testing ' + list.length + ' ' + cc + ' relays');
 
   var deadline = Date.now() + (opts.timeout || 45000);
+  var raceStopAt = hits.length ? Math.min(deadline, Date.now() + 1800) : deadline;
   var idx = 0;
-  var found = null;
+  var fastHit = false;
   var checked = 0;
 
   async function worker() {
-    while (!found && Date.now() < deadline) {
+    while (!fastHit && Date.now() < raceStopAt) {
       var i = idx++;
       if (i >= list.length) return;
       var hit = await verifyCandidate(list[i], cc);
       checked++;
       if (opts.onProgress) opts.onProgress(checked, list.length, 'Testing ' + cc + ' relays');
-      if (hit) { found = hit; return; }
+      if (hit) {
+        hits.push(hit);
+        if ((hit.rttMs || 9999) < 350) {
+          fastHit = true;
+          return;
+        }
+        // Once any healthy relay responds, cap extra scanning to 750 ms for faster peers
+        raceStopAt = Math.min(raceStopAt, Date.now() + 750);
+      }
     }
   }
 
@@ -382,10 +404,12 @@ async function findExit(region, opts) {
   for (var w = 0; w < 10; w++) workers.push(worker());
   await Promise.all(workers);
 
-  if (!found) throw new Error('No live ' + cc + ' exit answered in time');
-  exitCache[cc] = { at: Date.now(), exit: found };
+  if (!hits.length) throw new Error('No live ' + cc + ' exit answered in time');
+  hits.sort(function (a, b) { return (a.rttMs || 9999) - (b.rttMs || 9999); });
+  var best = hits[0];
+  exitCache[cc] = { at: Date.now(), exit: best };
   saveCache();
-  return found;
+  return best;
 }
 
 async function probeExit(exit) {

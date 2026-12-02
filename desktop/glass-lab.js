@@ -133,12 +133,14 @@
     var bgRow = el('div', 'glass-lab-modes');
     var photoUrl = buildSamplePhotoUrl();
     var modeDefs = [
+      ['starfield', 'Starfield'],
       ['aurora', 'Glow'],
       ['stripes', 'Stripes'],
       ['photo', 'Photo']
     ];
 
     function activeKeyForBg(bg) {
+      if (bg === 'starfield') return 'starfield';
       if (bg === 'stripes') return 'stripes';
       if (bg === 'aurora' || bg === 'obsidian') return 'aurora';
       return 'photo';
@@ -218,7 +220,7 @@
           }
         });
         modeButtons.forEach(function (b) {
-          b.classList.toggle('active', b.getAttribute('data-glass-bg') === 'aurora');
+          b.classList.toggle('active', b.getAttribute('data-glass-bg') === (next.background || 'starfield'));
         });
       }
     };

@@ -1178,12 +1178,37 @@
     }
     return out;
   }
+  var LIVE_CACHE_TTL = 15 * 60 * 1000;
+  var LIVE_REVALIDATE_MS = 2 * 60 * 1000;
+  var liveCache = {};
+  var liveInFlight = {};
+  function fetchLiveFresh(u) {
+    if (liveInFlight[u]) return liveInFlight[u];
+    liveInFlight[u] = fetchText(u, 20000).then(function (txt) {
+      var list = parseM3U(txt).filter(function (c) { return /^https?:/i.test(c.url); });
+      if (list.length) liveCache[u] = { at: Date.now(), channels: list };
+      return list;
+    }).catch(function () {
+      return (liveCache[u] && liveCache[u].channels) || [];
+    }).finally(function () {
+      delete liveInFlight[u];
+    });
+    return liveInFlight[u];
+  }
   async function liveList(group) {
     var u = group.u === '__FTV__' ? ZAI.LIVE.ftv : ZAI.LIVE.cdn + group.u;
-    try {
-      var txt = await fetchText(u, 20000);
-      return parseM3U(txt).filter(function (c) { return /^https?:/i.test(c.url); });
-    } catch (e) { return []; }
+    var cached = liveCache[u];
+    if (cached && Array.isArray(cached.channels) && cached.channels.length) {
+      var age = Date.now() - cached.at;
+      if (age < LIVE_CACHE_TTL) {
+        if (age > LIVE_REVALIDATE_MS) fetchLiveFresh(u);
+        return cached.channels;
+      }
+      // Stale cache: return immediately and refresh in background
+      fetchLiveFresh(u);
+      return cached.channels;
+    }
+    return fetchLiveFresh(u);
   }
 
   /* ---------------- AI Video (Huangguo Drama feed) ---------------- */

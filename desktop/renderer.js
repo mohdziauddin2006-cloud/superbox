@@ -2596,15 +2596,24 @@
     var stage = el('div', 'view-enter');
     stage.appendChild(pageHeaderBar('livetv'));
     var wrap = el('div', 'row');
-    var bar = el('div');
-    bar.style.cssText = 'display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:14px';
+    var bar = el('div', 'live-toolbar');
     var sel = document.createElement('select');
     sel.className = 'picker';
     sel.setAttribute('aria-label', 'Live TV region');
     (Z.LIVE.groups || []).forEach(function (g, i) {
       var o = document.createElement('option'); o.value = String(i); o.textContent = g.t; sel.appendChild(o);
     });
+    var searchInp = document.createElement('input');
+    searchInp.type = 'search';
+    searchInp.className = 'live-search-inp';
+    searchInp.placeholder = 'Filter live channels by name...';
+    searchInp.value = state.liveFilter || '';
+    searchInp.oninput = function () {
+      state.liveFilter = searchInp.value;
+      paintLiveGrid();
+    };
     bar.appendChild(sel);
+    bar.appendChild(searchInp);
     wrap.appendChild(bar);
     var grid = el('div', 'livegrid');
     grid.id = 'liveGrid';
@@ -2612,9 +2621,17 @@
     stage.appendChild(wrap);
     c.appendChild(stage);
 
+    function showChannelSkeletons() {
+      grid.innerHTML = '';
+      for (var k = 0; k < 12; k++) {
+        grid.appendChild(el('div', 'ch-skel'));
+      }
+    }
+
     function loadGroup(i) {
-      grid.innerHTML = '<div class="empty">Loading channels...</div>';
+      showChannelSkeletons();
       SC.liveList(Z.LIVE.groups[i]).then(function (chs) {
+        if (!grid.isConnected) return;
         liveChs = chs || [];
         paintLiveGrid();
       });
@@ -3815,6 +3832,7 @@
     playEpoch++;
     state.mb = null;
     player().classList.remove('hidden');
+    if (window.SBLiquidGlass && window.SBLiquidGlass.setPaused) window.SBLiquidGlass.setPaused(true);
     var sc = $('#playerScroll');
     if (sc) sc.scrollTop = 0;
     $('#pTitle').textContent = title || '';
@@ -5254,6 +5272,7 @@
     $('#pVideo').classList.add('hidden');
     clearMsg();
     player().classList.add('hidden');
+    if (window.SBLiquidGlass && window.SBLiquidGlass.setPaused) window.SBLiquidGlass.setPaused(false);
     state.current = null;
     state.mb = null;
     clearSeries();
@@ -6699,15 +6718,15 @@
   /* ---------------- live background & continue reading preferences ---------------- */
   var CONT_HIDE_KEY = 'sb.read.hideContinue';
   var LIVE_BG_MODES = [
+    { id: 'starfield', label: 'Live Starfield' },
     { id: 'aurora', label: 'Live Aurora' },
-    { id: 'stripes', label: 'Live Stripes' },
     { id: 'obsidian', label: 'Obsidian Glow' }
   ];
   function getLiveBgMode() {
     var lg = window.LiquidGlass || window.SBLiquidGlass;
     var cfg = lg && lg.getConfig ? lg.getConfig() : null;
-    var bg = (cfg && (cfg.baseBackground || cfg.background)) || 'aurora';
-    if (bg !== 'aurora' && bg !== 'stripes' && bg !== 'obsidian') bg = 'aurora';
+    var bg = (cfg && (cfg.baseBackground || cfg.background)) || 'starfield';
+    if (bg !== 'starfield' && bg !== 'aurora' && bg !== 'obsidian') bg = 'starfield';
     return bg;
   }
   function syncLiveBgButton() {
@@ -6723,7 +6742,7 @@
     return meta.id;
   }
   function setLiveBackground(mode) {
-    var next = (mode === 'stripes' || mode === 'obsidian') ? mode : 'aurora';
+    var next = (mode === 'aurora' || mode === 'obsidian') ? mode : 'starfield';
     var lg = window.LiquidGlass || window.SBLiquidGlass;
     if (lg && lg.set) lg.set({ background: next });
     syncLiveBgButton();

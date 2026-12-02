@@ -272,7 +272,7 @@ class VpnManager {
         self.ip = exit.ip || exit.host;
         self.endpoint = exit.host + ':' + exit.port;
         self.transport = exit.protocol;
-        self.ping = 0;
+        self.ping = exit.rttMs || 0;
         self.error = '';
         self.state = 'on';
         self.progress = 100;
