@@ -285,6 +285,7 @@ class VpnManager {
         self.startWatchdog();
         self.notify();
         self.log('relay live ' + exit.url + ' egress=' + exit.loc + ' ' + (exit.city || ''));
+        setTimeout(function () { self.pingNow().catch(function () {}); }, 600);
         return self.status();
       } catch (e) {
         self.log('relay failed for ' + wanted + ': ' + (e && e.message));
@@ -517,7 +518,23 @@ class VpnManager {
           : await proxyFetch(TRACE_URL, { dispatcher: relayMode ? self._relayAgent : self.agent(), signal: ctl.signal });
         if (!r.ok) throw new Error('trace HTTP ' + r.status);
         var text = await r.text();
-        self.ping = Math.max(1, Date.now() - t0);
+        var probeMs = Math.max(1, Date.now() - t0);
+        if (probeMs > 450 && !self._warmPingDone) {
+          /* First probe includes cold TCP/TLS tunnel setup. Do one fast warm trace
+             on the pooled connection so chip & drawer display the true tunnel RTT. */
+          try {
+            var tw0 = Date.now();
+            var rw = direct
+              ? await BASE_FETCH(TRACE_URL, { signal: ctl.signal, cache: 'no-store' })
+              : await proxyFetch(TRACE_URL, { dispatcher: relayMode ? self._relayAgent : self.agent(), signal: ctl.signal });
+            if (rw && rw.ok) {
+              await rw.text();
+              probeMs = Math.max(1, Date.now() - tw0);
+              self._warmPingDone = true;
+            }
+          } catch (eWarm) {}
+        }
+        self.ping = probeMs;
         var map = {};
         text.split(/\r?\n/).forEach(function (line) {
           var i = line.indexOf('=');

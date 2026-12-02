@@ -57,8 +57,7 @@
     "npmRebuild": false,
     "asarUnpack": [
       "node_modules/onnxruntime-node/**",
-      "**/node_modules/ffmpeg-static/**",
-      "assets/**"
+      "**/node_modules/ffmpeg-static/**"
     ],
     "compression": "normal",
     "win": {

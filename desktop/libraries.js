@@ -1663,7 +1663,7 @@
         if (j && typeof j.onDemand === 'boolean') serverOnDemand = j.onDemand;
       }).catch(function () {});
     }
-    setTimeout(syncServerMode, 300);
+    setTimeout(syncServerMode, 1800);
     function cancelActive() {
       activeGen++;
       if (activeCtl) { try { activeCtl.abort(); } catch (e) {} activeCtl = null; }

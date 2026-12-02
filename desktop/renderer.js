@@ -1596,8 +1596,15 @@
     paintVpnChip(st);
     paintVpnPanel(st);
   }
-  function refreshVpnPing() {
+  var vpnLastPingAt = 0;
+  function refreshVpnPing(force) {
     if (!vpnLastStatus || vpnLastStatus.off || vpnLastStatus.enabled === false || !vpnLastStatus.ok) return;
+    var panel = $('#vpnPanel');
+    var panelOpen = !!(panel && panel.classList.contains('open'));
+    var minGap = panelOpen ? 4000 : 15000;
+    var now = Date.now();
+    if (!force && now - vpnLastPingAt < minGap) return;
+    vpnLastPingAt = now;
     vpnApi('/vpn/ping').then(function (p) {
       if (p && p.ping > 0 && vpnLastStatus) {
         vpnLastStatus.ping = p.ping;
@@ -1605,6 +1612,17 @@
         paintVpnPanel(vpnLastStatus);
       }
     }).catch(function () {});
+  }
+  function syncVpnGlassFrames(durationMs) {
+    var lg = window.SBLiquidGlass || window.LiquidGlass;
+    if (!lg || typeof lg.refresh !== 'function') return;
+    lg.refresh();
+    var endAt = performance.now() + (durationMs || 380);
+    function step() {
+      if (lg && typeof lg.refresh === 'function') lg.refresh();
+      if (performance.now() < endAt) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
   }
   var vpnCloseTimer = 0;
   function openVpnPanel() {
@@ -1614,6 +1632,7 @@
     clearTimeout(vpnCloseTimer);
     if (bd && bd.parentElement !== document.body) document.body.appendChild(bd);
     if (panel.parentElement !== document.body) document.body.appendChild(panel);
+    panel.setAttribute('data-glass', '');
     panel.classList.remove('hidden');
     if (bd) bd.classList.remove('hidden');
     void panel.offsetWidth;
@@ -1624,7 +1643,15 @@
       if (chip) chip.setAttribute('aria-expanded', 'true');
     } catch (e) {}
     paintVpnPanel(vpnLastStatus);
-    refreshVpnPing();
+    syncVpnGlassFrames(380);
+    var onEnd = function (ev) {
+      if (ev && ev.target !== panel) return;
+      panel.removeEventListener('transitionend', onEnd);
+      var lg = window.SBLiquidGlass || window.LiquidGlass;
+      if (lg && typeof lg.refresh === 'function') lg.refresh();
+    };
+    panel.addEventListener('transitionend', onEnd);
+    refreshVpnPing(true);
   }
   function closeVpnPanel() {
     var panel = $('#vpnPanel');
@@ -1635,8 +1662,11 @@
     clearTimeout(vpnCloseTimer);
     vpnCloseTimer = setTimeout(function () {
       if (!panel.classList.contains('open')) {
+        panel.removeAttribute('data-glass');
         panel.classList.add('hidden');
         if (bd) bd.classList.add('hidden');
+        var lg = window.SBLiquidGlass || window.LiquidGlass;
+        if (lg && typeof lg.refresh === 'function') lg.refresh();
       }
     }, 340);
     try {
@@ -1761,8 +1791,7 @@
       closeVpnPanel();
     });
     setInterval(function () {
-      var panel = $('#vpnPanel');
-      if (panel && panel.classList.contains('open')) refreshVpnPing();
+      refreshVpnPing(false);
     }, 5000);
     watchVpn();
   }
@@ -1826,7 +1855,7 @@
     adult:     { k: 'Private Content', t: 'More Content', sub: 'Unlocked for this visit \u00B7 Auto-locks on exit', ph: 'Search 18+ Video...' }
   };
 
-  function pageHeaderBar(sec, phOverride) {
+  function pageHeaderBar(sec, phOverride, hideSearch) {
     var meta = PAGE_META[sec] || { k: '', t: sec, sub: '', ph: 'Search ' + sec + '...' };
     var bar = el('div', 'page-header-bar' + (sec === 'adult' ? ' adult-theme' : ''));
     bar.setAttribute('data-page-header', sec);
@@ -1835,7 +1864,7 @@
     copy.appendChild(el('h2', null, meta.t));
     if (meta.sub) copy.appendChild(el('p', null, meta.sub));
     bar.appendChild(copy);
-    bar.appendChild(searchStrip(sec, phOverride || meta.ph));
+    if (!hideSearch) bar.appendChild(searchStrip(sec, phOverride || meta.ph));
     return bar;
   }
 
@@ -2633,7 +2662,7 @@
   function renderLive() {
     var c = content();
     var stage = el('div', 'view-enter');
-    stage.appendChild(pageHeaderBar('livetv'));
+    stage.appendChild(pageHeaderBar('livetv', null, true));
     var wrap = el('div', 'row');
     var bar = el('div', 'live-toolbar');
 
@@ -2652,11 +2681,25 @@
     searchInp.placeholder = 'Search free public channels worldwide...';
     searchInp.value = liveQueryState.q || '';
 
-    var statsPill = el('span', 'partial-badge', 'Loading channels…');
+    var aiLiveBtn = el('button', 'discover-pill' + (window.SBAI && window.SBAI.isEnabled && window.SBAI.isEnabled() ? ' active' : ''), 'AI Smart');
+    aiLiveBtn.type = 'button';
+    aiLiveBtn.id = 'liveAiBtn';
+    aiLiveBtn.title = 'Toggle on-demand AI Live TV recommendations';
+    aiLiveBtn.onclick = function () {
+      if (window.SBAI && window.SBAI.setEnabled) {
+        var next = !(window.SBAI.isEnabled && window.SBAI.isEnabled());
+        window.SBAI.setEnabled(next);
+        aiLiveBtn.classList.toggle('active', next);
+        toast(next ? 'AI Smart insights enabled for Live TV' : 'AI Smart insights paused');
+      }
+    };
+
+    var statsPill = el('span', 'partial-badge', 'Loading channels\u2026');
     statsPill.id = 'liveStatsPill';
 
     bar.appendChild(sel);
     bar.appendChild(searchInp);
+    bar.appendChild(aiLiveBtn);
     bar.appendChild(statsPill);
     wrap.appendChild(bar);
 
@@ -2760,6 +2803,13 @@
     fetchLivePage(false);
   }
 
+  function chInitials(name) {
+    var words = String(name || 'TV').trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return 'TV';
+    if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
+    return (words[0][0] + words[1][0]).toUpperCase();
+  }
+
   function paintLiveGrid(onLoadMore) {
     var grid = $('#liveGrid');
     var moreWrap = $('#liveMoreWrap');
@@ -2775,16 +2825,25 @@
     list.forEach(function (ch) {
       var d = el('div', 'ch');
       var lo = el('div', 'logo');
+      var initials = chInitials(ch.name);
       if (ch.logo) {
         var im = document.createElement('img');
         im.loading = 'lazy';
         im.decoding = 'async';
         var lc = SC.imgChain(ch.logo), li = 0;
-        im.onerror = function () { li++; if (li < lc.length && lc[li]) { this.src = lc[li]; } else { this.remove(); } };
+        im.onerror = function () {
+          li++;
+          if (li < lc.length && lc[li]) {
+            this.src = lc[li];
+          } else {
+            this.remove();
+            lo.textContent = initials;
+          }
+        };
         im.src = lc[0] || '';
         lo.appendChild(im);
       } else {
-        lo.textContent = 'TV';
+        lo.textContent = initials;
       }
       d.appendChild(lo);
       var meta = el('div', 'ch-meta');
@@ -6899,10 +6958,11 @@
     return sectionSearch(q, sec);
   }
 
-  /* ---------------- auto-GPU live video / poster glass & reading prefs ---------------- */
+  /* ---------------- auto-GPU vivid shader glass & reading prefs ---------------- */
   var CONT_HIDE_KEY = 'sb.read.hideContinue';
   var GPU_OVERRIDE_KEY = 'sb.ui.gpuOverride';
-  var hwProfileState = { tier: 'igpu', gpuName: 'Detecting…', hasDedicatedGpu: false, totalMemGb: 0 };
+  var GPU_CACHED_TIER_KEY = 'sb.ui.hwTier';
+  var hwProfileState = { tier: 'dedicated', gpuName: 'Detecting\u2026', hasDedicatedGpu: false, totalMemGb: 0 };
 
   function getGpuOverride() {
     try {
@@ -6913,14 +6973,14 @@
   }
   function hwTierDescription(effectiveTier, profile) {
     var gpu = (profile && profile.gpuName) ? profile.gpuName : 'System GPU';
-    var ram = (profile && profile.totalMemGb) ? (' · ' + profile.totalMemGb + ' GB RAM') : '';
+    var ram = (profile && profile.totalMemGb) ? (' \u00B7 ' + profile.totalMemGb + ' GB RAM') : '';
     if (effectiveTier === 'dedicated') {
-      return 'Dedicated GPU (' + gpu + ram + ') — Live Milky Way Video Active';
+      return 'Dedicated GPU (' + gpu + ram + ') \u2014 Vivid Rich-Color WebGL2 Glass';
     }
     if (effectiveTier === 'low') {
-      return 'Low-Power Mode (' + gpu + ram + ') — CSS Frosted Obsidian Active';
+      return 'Low-Power Mode (' + gpu + ram + ') \u2014 CSS Silk-Mesh Active';
     }
-    return 'Integrated GPU (' + gpu + ram + ') — Static Milky Way Poster Active';
+    return 'Integrated GPU (' + gpu + ram + ') \u2014 Frame-Throttled WebGL2 Glass';
   }
   async function applyAutoGpuGlass(overrideMode) {
     var mode = overrideMode || getGpuOverride();
@@ -6932,24 +6992,19 @@
       }
     } catch (e) {}
     var effectiveTier = (mode === 'igpu' || mode === 'low') ? mode : (prof.tier || 'igpu');
-    var vUrl = 'assets/live-bg.mp4';
-    var pUrl = 'assets/live-bg-poster.jpg';
+    try { localStorage.setItem(GPU_CACHED_TIER_KEY, effectiveTier); } catch (e) {}
+    var reducedMotion = false;
     try {
-      var B = await SC.base();
-      if (B) {
-        vUrl = B + '/static/live-bg.mp4';
-        pUrl = B + '/static/live-bg-poster.jpg';
-      }
+      reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
     } catch (e) {}
     var lg = window.LiquidGlass || window.SBLiquidGlass;
     if (lg && typeof lg.applyHardwareTier === 'function') {
       var applied = lg.applyHardwareTier(effectiveTier, {
-        respectReducedMotion: mode === 'auto',
-        detectedTier: prof.tier || 'igpu',
+        reducedMotion: reducedMotion,
+        detectedTier: prof.tier || effectiveTier,
         gpuName: prof.gpuName || 'System GPU',
         totalMemGb: prof.totalMemGb || 0,
-        videoUrl: vUrl,
-        posterUrl: pUrl
+        background: 'vivid'
       });
       if (applied && applied.tier) effectiveTier = applied.tier;
     }
@@ -7074,18 +7129,18 @@
       var effTier = lgCfg.tier || hwProfileState.tier || 'igpu';
       var hwBadge = el('span', 'st-pill ' + (effTier === 'dedicated' ? 'instant' : (effTier === 'low' ? '' : 'q')), hwTierDescription(effTier, hwProfileState));
       hwBadge.id = 'hwProfileBadge';
-      panel.appendChild(makeSetRow('Detected Hardware', 'Automatically chooses Milky Way Live Video, Static Poster, or Low-Power CSS Glass.', hwBadge));
+      panel.appendChild(makeSetRow('Detected Hardware', 'Automatically adapts Vivid Rich-Color WebGL2 Liquid Glass for your GPU & RAM.', hwBadge));
 
       var gpuSel = document.createElement('select');
       gpuSel.className = 'picker';
       gpuSel.id = 'gpuOverrideSel';
-      [['auto', 'Auto (Recommended)'], ['igpu', 'Static Image (iGPU)'], ['low', 'Low-Power (CSS Only)']].forEach(function (pair) {
+      [['auto', 'Auto (Recommended)'], ['igpu', 'Throttled WebGL2 (iGPU)'], ['low', 'Low-Power (CSS Silk-Mesh)']].forEach(function (pair) {
         var o = document.createElement('option'); o.value = pair[0]; o.textContent = pair[1]; gpuSel.appendChild(o);
       });
       gpuSel.value = getGpuOverride();
       gpuSel.onchange = function () {
         setGpuOverride(gpuSel.value).then(function (r) {
-          toast('Display mode: ' + (r.tier === 'dedicated' ? 'Live Video' : (r.tier === 'low' ? 'Low-Power CSS' : 'Static Milky Way Poster')));
+          toast('Display mode: ' + (r.tier === 'dedicated' ? 'Vivid WebGL2 Full FPS' : (r.tier === 'low' ? 'Low-Power CSS' : 'Frame-Throttled WebGL2')));
         });
       };
       panel.appendChild(makeSetRow('Graphics Mode Override', 'Force a lighter backdrop tier anytime to save battery or GPU load.', gpuSel));
@@ -7358,6 +7413,15 @@
 
   /* ---------------- boot & backend UI hooks ---------------- */
   function boot() {
+    var cachedTier = 'dedicated';
+    try {
+      var ov = getGpuOverride();
+      if (ov === 'igpu' || ov === 'low') cachedTier = ov;
+      else cachedTier = localStorage.getItem(GPU_CACHED_TIER_KEY) || 'dedicated';
+    } catch (e) {}
+    if (window.SBLiquidGlass && typeof window.SBLiquidGlass.init === 'function') {
+      window.SBLiquidGlass.init({ tier: cachedTier, background: 'vivid' });
+    }
     applyAutoGpuGlass();
     applyZoomPct(getZoomPct());
 
@@ -8914,5 +8978,5 @@
   });
   setTimeout(function () {
     try { if (localStorage.getItem('sb.update.auto') !== '0') window.SB_UPDATER.check(false); } catch (e) {}
-  }, 4000);
+  }, 7500);
 })();

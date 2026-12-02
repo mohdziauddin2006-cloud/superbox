@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -68,6 +69,13 @@ function connectCdp(wsUrl) {
 
 async function main() {
   const ud = fs.mkdtempSync(path.join(os.tmpdir(), 'sb-cdp-test-'));
+  const tinyPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  const fixtureSrv = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': tinyPng.length });
+    res.end(tinyPng);
+  });
+  await new Promise((r) => fixtureSrv.listen(0, '127.0.0.1', r));
+  const testImgUrl = `http://127.0.0.1:${fixtureSrv.address().port}/test.png`;
   const proc = spawn(ELECTRON_BIN, ['.'], {
     cwd: DESKTOP_DIR,
     env: Object.assign({}, process.env, { SB_HEADLESS: '1', SB_USER_DATA: ud }),
@@ -225,6 +233,9 @@ async function main() {
       playerTabWorks: (() => { document.querySelector('[data-set-tab="player"]').click(); return !!document.querySelector('.sub-preview-frame'); })(),
       torrentsTabWorks: (() => { document.querySelector('[data-set-tab="torrents"]').click(); return document.querySelectorAll('.settings-panel input[type="password"]').length >= 3; })()
     }))()`);
+    if (!(setCheck.twoCol && setCheck.navSticky && setCheck.tabs === 7 && setCheck.playerTabWorks && setCheck.torrentsTabWorks)) {
+      console.log('  setCheck failed:', JSON.stringify(setCheck));
+    }
     assert.ok(setCheck.twoCol && setCheck.navSticky && setCheck.tabs === 7 && setCheck.playerTabWorks && setCheck.torrentsTabWorks);
     await cdp.evalJs(`(() => {
       document.querySelector('[data-set-tab="vpn"]').click();
@@ -307,7 +318,7 @@ async function main() {
     console.log('[CDP] Checking Universal Downloads (Reading, 18+ isolation, Live TV player hiding)...');
     const dlUni = await cdp.evalJs(`(async () => {
       const B = await window.SC.base();
-      const postImg = B + '/static/live-bg-poster.jpg';
+      const postImg = ${JSON.stringify(testImgUrl)};
       const fam = await fetch(B + '/api/dl/reading', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -419,6 +430,7 @@ async function main() {
     console.log('ALL CDP UX & REGRESSION CHECKS PASSED.');
   } finally {
     if (cdp) cdp.close();
+    try { fixtureSrv.close(); } catch (e) {}
     try { proc.kill('SIGKILL'); } catch (e) {}
     try { fs.rmSync(ud, { recursive: true, force: true }); } catch (e) {}
   }

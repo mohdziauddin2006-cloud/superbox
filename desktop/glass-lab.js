@@ -133,7 +133,7 @@
     var bgRow = el('div', 'glass-lab-modes');
     var photoUrl = buildSamplePhotoUrl();
     var previewActive = false;
-    var liveBtn = el('button', 'discover-pill active', 'Milky Way Active');
+    var liveBtn = el('button', 'discover-pill active', 'Vivid Color Shader');
     liveBtn.type = 'button';
     liveBtn.setAttribute('data-glass-bg', 'live');
     var photoBtn = el('button', 'discover-pill', 'Sample Photo Test');

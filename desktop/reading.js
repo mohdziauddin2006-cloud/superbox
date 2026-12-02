@@ -3556,7 +3556,7 @@
     state.view = 'detail';
     state.detail = item;
     paint();
-    if (item.source === 'md') {
+    if (item.source === 'md' && (!Array.isArray(item.chapters) || !item.chapters.length || /^[0-9a-f-]{20,}$/i.test(String(item.id || '')))) {
       // Refresh metadata + first feed page; browsing data may be stale.
       try {
         var j = await api('https://api.mangadex.org/manga/' + item.id + '?includes[]=cover_art&includes[]=author');

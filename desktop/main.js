@@ -1034,7 +1034,7 @@ app.whenReady().then(function () {
       } catch (e) {}
     });
   }
-  setTimeout(pushClearance, 9000);
+  setTimeout(pushClearance, 12000);
   setInterval(pushClearance, 25000);
 
   if (process.platform === 'darwin') {
@@ -1061,9 +1061,15 @@ async function detectHardwareProfile() {
   const totalMemGb = Math.round((os.totalmem() / (1024 * 1024 * 1024)) * 10) / 10;
   const cpuCores = Array.isArray(os.cpus()) ? os.cpus().length : 1;
   let gpus = [];
+  let glRenderer = '';
+  let glVendor = '';
   try {
     const info = await app.getGPUInfo('complete');
     if (info && Array.isArray(info.gpuDevice)) gpus = info.gpuDevice;
+    if (info && info.auxAttributes) {
+      glRenderer = String(info.auxAttributes.glRenderer || '').trim();
+      glVendor = String(info.auxAttributes.glVendor || '').trim();
+    }
   } catch (e) {}
 
   const swRe = /swiftshader|llvmpipe|microsoft basic render|software|gdi generic/i;
@@ -1071,13 +1077,14 @@ async function detectHardwareProfile() {
   const igpuRe = /intel|iris|uhd|hd graphics|amd|radeon|vega|apple/i;
 
   const described = gpus.map(function (d) {
-    const name = String((d && (d.deviceString || d.description || d.driverVendor)) || '').trim();
+    const rawName = String((d && (d.deviceString || d.description || d.driverVendor)) || '').trim();
     const vid = Number(d && d.vendorId) || 0;
-    const isSw = swRe.test(name);
-    const isDedicated = !isSw && (dgpuRe.test(name) || vid === 0x10de);
-    const isHardware = !isSw && (isDedicated || igpuRe.test(name) || vid === 0x8086 || vid === 0x1002 || vid === 0x106b);
+    const isSw = swRe.test(rawName);
+    const isDedicated = !isSw && (dgpuRe.test(rawName) || vid === 0x10de);
+    const isHardware = !isSw && (isDedicated || igpuRe.test(rawName) || vid === 0x8086 || vid === 0x1002 || vid === 0x106b);
+    const label = rawName || (vid === 0x10de ? 'NVIDIA Dedicated GPU' : (vid ? ('GPU 0x' + vid.toString(16)) : 'Unknown GPU'));
     return {
-      name: name || (vid ? ('GPU 0x' + vid.toString(16)) : 'Unknown GPU'),
+      name: label,
       vendorId: vid,
       deviceId: Number(d && d.deviceId) || 0,
       active: !!(d && d.active),
@@ -1087,24 +1094,40 @@ async function detectHardwareProfile() {
     };
   });
 
+  const glText = (glRenderer + ' ' + glVendor).trim();
+  const glIsSw = !!glText && swRe.test(glText);
+  const glIsDedicated = !!glText && !glIsSw && dgpuRe.test(glText);
+  const glIsHardware = !!glText && !glIsSw && (glIsDedicated || igpuRe.test(glText));
+
   const dgpuHit = described.find(function (g) { return g.isDedicated; });
   const hwHit = dgpuHit || described.find(function (g) { return g.isHardware; }) || described[0] || null;
-  const hasDedicatedGpu = !!dgpuHit;
-  const hasAnyHardware = !!described.some(function (g) { return g.isHardware; });
+  const hasDedicatedGpu = !!dgpuHit || glIsDedicated;
+  const hasAnyHardware = !!described.some(function (g) { return g.isHardware; }) || glIsHardware;
 
   let tier = 'igpu';
-  if ((!hasAnyHardware && described.length > 0) || totalMemGb < 5.5) {
+  if ((!hasAnyHardware && (described.length > 0 || glIsSw)) || totalMemGb < 5.5) {
     tier = 'low';
-  } else if (hasDedicatedGpu && totalMemGb >= 7.5) {
+  } else if (hasDedicatedGpu) {
     tier = 'dedicated';
   } else if (!hasAnyHardware && totalMemGb < 8) {
     tier = 'low';
   }
 
+  let gpuName = hwHit ? hwHit.name : 'Integrated Graphics';
+  if (dgpuHit) {
+    gpuName = dgpuHit.name;
+    if (/^NVIDIA Dedicated GPU$|^GPU 0x10de$/i.test(gpuName) && glIsDedicated && glRenderer) {
+      gpuName = glRenderer.replace(/^ANGLE\s*\([^,]*,\s*/i, '').replace(/\s*Direct3D.*$/i, '').trim() || gpuName;
+    }
+  } else if (glIsDedicated && glRenderer) {
+    gpuName = glRenderer.replace(/^ANGLE\s*\([^,]*,\s*/i, '').replace(/\s*Direct3D.*$/i, '').trim() || glRenderer;
+  }
+
   cachedHardwareProfile = {
     tier: tier,
-    gpuName: hwHit ? hwHit.name : 'Integrated Graphics',
+    gpuName: gpuName,
     hasDedicatedGpu: hasDedicatedGpu,
+    glRenderer: glRenderer,
     totalMemGb: totalMemGb,
     cpuCores: cpuCores,
     gpus: described.slice(0, 4)

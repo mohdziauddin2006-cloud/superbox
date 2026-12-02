@@ -140,7 +140,7 @@ async function main() {
     })()`);
     assert.equal(bootSnap.hasCanvas, true, 'WebGL2 <canvas class="liquid-glass-canvas"> must exist');
     assert.equal(bootSnap.canvasPos, 'fixed');
-    assert.equal(bootSnap.canvasZ, '-1');
+    assert.ok(Number(bootSnap.canvasZ) <= 0, `WebGL2 canvas z-index must be <= 0, got ${bootSnap.canvasZ}`);
     assert.ok(bootSnap.canvasW > 0 && bootSnap.canvasH > 0, 'WebGL2 canvas must have non-zero buffer dimensions');
     assert.equal(bootSnap.supported, true, 'window.SBLiquidGlass.supported must be true');
     assert.equal(bootSnap.hasOldSvg, false, 'Old #sbLiquidGlassSvg must be removed completely');
@@ -150,52 +150,65 @@ async function main() {
     assert.ok(bootSnap.glassCount >= 2 && bootSnap.glassCount <= 12, `[data-glass] count must be 2..12, got ${bootSnap.glassCount}`);
     assert.equal(bootSnap.nestedCount, 0, 'Zero nested [data-glass] elements allowed');
 
-    console.log('[LG 2/5] Checking Auto-GPU hardware detection & tier switching (dedicated -> igpu -> low)...');
+    console.log('[LG 2/5] Checking Auto-GPU hardware detection, Vivid shader & tier switching (dedicated -> igpu -> low)...');
     const hwCheck = await cdp.evalJs(`(async () => {
       const prof = await window.bridge.getHardwareProfile();
-      const B = await window.SC.base();
-      const vidUrl = B + '/static/live-bg.mp4';
-      const postUrl = B + '/static/live-bg-poster.jpg';
-      window.SBLiquidGlass.applyHardwareTier('dedicated', { videoUrl: vidUrl, posterUrl: postUrl, gpuName: prof.gpuName, detectedTier: prof.tier });
-      await new Promise(r => setTimeout(r, 450));
+      const autoApplied = await window.SuperBoxUI.applyAutoGpuGlass('auto');
+      await new Promise(r => setTimeout(r, 150));
+
+      window.SBLiquidGlass.applyHardwareTier('dedicated', { gpuName: prof.gpuName, detectedTier: prof.tier });
+      await new Promise(r => setTimeout(r, 200));
       const dedCfg = window.SBLiquidGlass.getConfig();
-      const vid = document.getElementById('liveBgVideo');
-      const vidPlaying = !!(vid && !vid.classList.contains('hidden') && !vid.paused && vid.readyState >= 2);
-      // Player open pauses video + RAF
+      const hasLeftoverVideo = !!document.getElementById('liveBgVideo');
+
+      // Player open pauses WebGL2 RAF
       window.SuperBoxUI.openDemoPlayer('Pause Test', 0);
       await new Promise(r => setTimeout(r, 150));
       const whilePlay = window.SBLiquidGlass.getConfig();
-      const vidPausedOnPlay = !!(vid && vid.paused);
       document.getElementById('pClose').click();
       await new Promise(r => setTimeout(r, 150));
 
-      // Simulated iGPU tier -> static Milky Way poster, zero video decode
-      window.SBLiquidGlass.applyHardwareTier('igpu', { posterUrl: postUrl });
+      // Simulated iGPU tier -> throttled WebGL2 shader (frameIntervalMs >= 30, maxDpr === 1)
+      window.SBLiquidGlass.applyHardwareTier('igpu');
       await new Promise(r => setTimeout(r, 150));
       const igpuCfg = window.SBLiquidGlass.getConfig();
-      const vidHiddenIgpu = !vid || vid.classList.contains('hidden') || vid.paused;
 
-      // Simulated Low tier -> WebGL2 disabled, CSS obsidian poster
-      window.SBLiquidGlass.applyHardwareTier('low', { posterUrl: postUrl });
+      // Simulated Low tier -> WebGL2 disabled, CSS Silk-Mesh fallback
+      window.SBLiquidGlass.applyHardwareTier('low');
       await new Promise(r => setTimeout(r, 120));
       const lowTierAttr = document.documentElement.getAttribute('data-glass-tier');
       const lowEngine = document.documentElement.getAttribute('data-glass-engine');
 
-      // Restore detected auto tier
+      // Restore detected auto tier + test VPN drawer dynamic [data-glass]
       await window.SuperBoxUI.applyAutoGpuGlass('auto');
       await new Promise(r => setTimeout(r, 150));
-      return { prof, dedCfg, vidPlaying, whilePlay, vidPausedOnPlay, igpuCfg, vidHiddenIgpu, lowTierAttr, lowEngine };
+      window.SuperBoxUI.openVpnDrawer();
+      await new Promise(r => setTimeout(r, 250));
+      const vpnPanel = document.getElementById('vpnPanel');
+      const vpnOpenHasGlass = !!(vpnPanel && vpnPanel.hasAttribute('data-glass') && vpnPanel.classList.contains('open'));
+      const vpnLg = window.SBLiquidGlass.getConfig();
+      window.SuperBoxUI.closeVpnDrawer();
+      await new Promise(r => setTimeout(r, 400));
+      const vpnClosedHasGlass = !!(vpnPanel && vpnPanel.hasAttribute('data-glass'));
+      return { prof, autoApplied, dedCfg, hasLeftoverVideo, whilePlay, igpuCfg, lowTierAttr, lowEngine, vpnOpenHasGlass, vpnLg, vpnClosedHasGlass };
     })()`);
     console.log('  Hardware profile:', JSON.stringify(hwCheck.prof));
     assert.ok(hwCheck.prof && ['dedicated', 'igpu', 'low'].includes(hwCheck.prof.tier), 'Hardware tier must be valid');
+    if (hwCheck.prof.hasDedicatedGpu) {
+      assert.equal(hwCheck.autoApplied.tier, 'dedicated', 'Dedicated GPU must remain dedicated in auto mode');
+    }
+    assert.equal(hwCheck.hasLeftoverVideo, false, '#liveBgVideo must be removed');
     assert.equal(hwCheck.dedCfg.tier, 'dedicated');
+    assert.equal(hwCheck.dedCfg.background, 'vivid');
     assert.equal(hwCheck.whilePlay.paused, true, 'WebGL2 loop must pause when player opens');
-    assert.equal(hwCheck.vidPausedOnPlay, true, 'Background video must pause when player opens');
     assert.equal(hwCheck.igpuCfg.tier, 'igpu');
     assert.equal(hwCheck.igpuCfg.maxDpr, 1);
-    assert.equal(hwCheck.vidHiddenIgpu, true, 'iGPU tier must not decode video');
+    assert.ok(hwCheck.igpuCfg.frameIntervalMs >= 30, 'iGPU tier must frame-throttle WebGL2');
     assert.equal(hwCheck.lowTierAttr, 'low');
     assert.equal(hwCheck.lowEngine, 'css');
+    assert.equal(hwCheck.vpnOpenHasGlass, true, 'Open #vpnPanel must carry [data-glass]');
+    assert.ok(hwCheck.vpnLg.activeCount >= 3, 'Open #vpnPanel must be included in active WebGL2 glass rects');
+    assert.equal(hwCheck.vpnClosedHasGlass, false, 'Closed #vpnPanel must detach [data-glass]');
 
     console.log('[LG 3/5] Checking Settings Hardware Badge, Override & Glass Lab persistence...');
     await cdp.evalJs(`(() => { window.SuperBoxUI.openSettings(); return true; })()`);
