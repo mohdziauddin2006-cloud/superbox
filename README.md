@@ -63,10 +63,10 @@ Pick the installer for your device below, or view every package on the [**v2.0.0
 | Device | Direct Download | Size | Best For |
 |---|---|---:|---|
 | **Windows 10 / 11 (64-bit)** | [`SuperBox-Setup-2.0.0-win-x64.exe`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-Setup-2.0.0-win-x64.exe) | 299.2 MB | Most Windows PCs &amp; laptops |
-| **Windows 11 ARM64** | [`SuperBox-Setup-2.0.0-win-arm64.exe`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-Setup-2.0.0-win-arm64.exe) | — | Snapdragon / ARM laptops |
-| **macOS (Apple Silicon &amp; Intel)** | [`SuperBox-2.0.0-mac-universal.dmg`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-mac-universal.dmg) | — | M-series &amp; Intel Macs |
-| **Linux (Universal)** | [`SuperBox-2.0.0-linux-x86_64.AppImage`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-x86_64.AppImage) | — | Any 64-bit Linux distro |
-| **Ubuntu / Debian** | [`SuperBox-2.0.0-linux-amd64.deb`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-amd64.deb) | — | Native `.deb` system install |
+| **Windows 11 ARM64** | [`SuperBox-Setup-2.0.0-win-arm64.exe`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-Setup-2.0.0-win-arm64.exe) | 293.9 MB | Snapdragon / ARM laptops |
+| **macOS (Apple Silicon &amp; Intel)** | [`SuperBox-2.0.0-mac-universal.dmg`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-mac-universal.dmg) | 373.8 MB | M-series &amp; Intel Macs |
+| **Linux (Universal)** | [`SuperBox-2.0.0-linux-x86_64.AppImage`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-x86_64.AppImage) | 486.7 MB | Any 64-bit Linux distro |
+| **Ubuntu / Debian** | [`SuperBox-2.0.0-linux-amd64.deb`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-amd64.deb) | 393.2 MB | Native `.deb` system install |
 | **Android Phone / Tablet / Chromebook** | [`SuperBox-2.0.0.apk`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0.apk) | 281.2 MB | Touchscreens, foldables &amp; ChromeOS |
 | **Android TV / Google TV / Fire TV** | [`SuperBox-TV-2.0.0.apk`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-TV-2.0.0.apk) | 281.2 MB | D-pad remotes &amp; living room TVs |
 
@@ -77,13 +77,13 @@ Pick the installer for your device below, or view every package on the [**v2.0.0
 
 | Package | Platform | Arch | Size |
 |---|---|---|---:|
-| [`SuperBox-2.0.0-mac-universal.zip`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-mac-universal.zip) | macOS Archive | Universal | — |
-| [`SuperBox-2.0.0-linux-x86_64.rpm`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-x86_64.rpm) | Fedora / RHEL / openSUSE | x86_64 | — |
-| [`SuperBox-2.0.0-linux-x64.tar.gz`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-x64.tar.gz) | Portable Linux Tarball | x64 | — |
-| [`SuperBox-2.0.0-linux-arm64.AppImage`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-arm64.AppImage) | Linux ARM64 AppImage | arm64 | — |
-| [`SuperBox-2.0.0-linux-arm64.deb`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-arm64.deb) | Debian / Ubuntu ARM64 | arm64 | — |
-| [`SuperBox-2.0.0-linux-aarch64.rpm`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-aarch64.rpm) | Fedora / RHEL ARM64 | aarch64 | — |
-| [`SuperBox-2.0.0-linux-arm64.tar.gz`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-arm64.tar.gz) | Portable Linux ARM64 Tarball | arm64 | — |
+| [`SuperBox-2.0.0-mac-universal.zip`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-mac-universal.zip) | macOS Archive | Universal | 360.5 MB |
+| [`SuperBox-2.0.0-linux-x86_64.rpm`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-x86_64.rpm) | Fedora / RHEL / openSUSE | x86_64 | 354.5 MB |
+| [`SuperBox-2.0.0-linux-x64.tar.gz`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-x64.tar.gz) | Portable Linux Tarball | x64 | 482.5 MB |
+| [`SuperBox-2.0.0-linux-arm64.AppImage`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-arm64.AppImage) | Linux ARM64 AppImage | arm64 | 269.5 MB |
+| [`SuperBox-2.0.0-linux-arm64.deb`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-arm64.deb) | Debian / Ubuntu ARM64 | arm64 | 209.5 MB |
+| [`SuperBox-2.0.0-linux-aarch64.rpm`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-aarch64.rpm) | Fedora / RHEL ARM64 | aarch64 | 178.2 MB |
+| [`SuperBox-2.0.0-linux-arm64.tar.gz`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-arm64.tar.gz) | Portable Linux ARM64 Tarball | arm64 | 266.5 MB |
 
 </details>
 
@@ -118,17 +118,17 @@ Compare any download against [`SHA256SUMS.txt`](https://github.com/mohdziauddin2
 | File | SHA-256 |
 |---|---|
 | `SuperBox-Setup-2.0.0-win-x64.exe` | `36c3e9d9a13c018bca0e210eca3aa968e01bdd9a753534b86a85e3cf2cba4af9` |
-| `SuperBox-Setup-2.0.0-win-arm64.exe` | `Pending CI` |
-| `SuperBox-2.0.0-mac-universal.dmg` | `Pending CI` |
-| `SuperBox-2.0.0-mac-universal.zip` | `Pending CI` |
-| `SuperBox-2.0.0-linux-x86_64.AppImage` | `Pending CI` |
-| `SuperBox-2.0.0-linux-amd64.deb` | `Pending CI` |
-| `SuperBox-2.0.0-linux-x86_64.rpm` | `Pending CI` |
-| `SuperBox-2.0.0-linux-x64.tar.gz` | `Pending CI` |
-| `SuperBox-2.0.0-linux-arm64.AppImage` | `Pending CI` |
-| `SuperBox-2.0.0-linux-arm64.deb` | `Pending CI` |
-| `SuperBox-2.0.0-linux-aarch64.rpm` | `Pending CI` |
-| `SuperBox-2.0.0-linux-arm64.tar.gz` | `Pending CI` |
+| `SuperBox-Setup-2.0.0-win-arm64.exe` | `473372c3135336ebf8239357ba6b03227635ff152839a3fd5fe3ad0888bf64ef` |
+| `SuperBox-2.0.0-mac-universal.dmg` | `97b0dcf63cd90672583da507537443c15c9e1d8b4ec56465d17979229063ff0d` |
+| `SuperBox-2.0.0-mac-universal.zip` | `e51d0d9c906e63226a35a3730fe851714e69a94b6802eefe0572c9324b36e5f5` |
+| `SuperBox-2.0.0-linux-x86_64.AppImage` | `47f6b291aaa656030e66a3573082faf7721a0b1a5ac940ceebe9850c5cbed05d` |
+| `SuperBox-2.0.0-linux-amd64.deb` | `fb55155c15c371ab9411febc6e16fb628cda18bc87097f00a60b4836dca14f4a` |
+| `SuperBox-2.0.0-linux-x86_64.rpm` | `6377a9353dd6cdae7ddbfa4a2c722eb3e75e050c9845301a6f86112187dbb9dc` |
+| `SuperBox-2.0.0-linux-x64.tar.gz` | `f3dc0aa254751b8bcc30fd9854fbab5940cfb2cf9b76f06483fa7cf20da66b5e` |
+| `SuperBox-2.0.0-linux-arm64.AppImage` | `41fcedb07f0a19348c1e0b43e3dad0c721a4d7916d8abe1fa20e339d6033fb89` |
+| `SuperBox-2.0.0-linux-arm64.deb` | `aca827904dbeaf60c14688979615f726cd0fc859cf37738f21698931ee689f72` |
+| `SuperBox-2.0.0-linux-aarch64.rpm` | `5e8bd8e3ac3e874cc3a8d1a69c9ad53db8013de06da41b5f1b340cc87657539f` |
+| `SuperBox-2.0.0-linux-arm64.tar.gz` | `490808d56ad8b226f524a88ec0c4c0835a06d63bb9e0220580a632e59b02d65b` |
 | `SuperBox-2.0.0.apk` | `e990b67b137f41f627b6a5951332295fbdabb7ceeba594cf208cb09bef0a307b` |
 | `SuperBox-TV-2.0.0.apk` | `85dcb7ac12cba31b226f3fe6c59df7ab3c9a8ca8c27217234e05b0c472fbc5b0` |
 

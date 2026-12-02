@@ -35,17 +35,17 @@ All notable changes to SuperBox are recorded here. The format follows
 | File | Size | SHA-256 |
 |---|---:|---|
 | `SuperBox-Setup-2.0.0-win-x64.exe` | 313,767,286 | `36c3e9d9a13c018bca0e210eca3aa968e01bdd9a753534b86a85e3cf2cba4af9` |
-| `SuperBox-Setup-2.0.0-win-arm64.exe` | — | Pending CI |
-| `SuperBox-2.0.0-mac-universal.dmg` | — | Pending CI |
-| `SuperBox-2.0.0-mac-universal.zip` | — | Pending CI |
-| `SuperBox-2.0.0-linux-x86_64.AppImage` | — | Pending CI |
-| `SuperBox-2.0.0-linux-amd64.deb` | — | Pending CI |
-| `SuperBox-2.0.0-linux-x86_64.rpm` | — | Pending CI |
-| `SuperBox-2.0.0-linux-x64.tar.gz` | — | Pending CI |
-| `SuperBox-2.0.0-linux-arm64.AppImage` | — | Pending CI |
-| `SuperBox-2.0.0-linux-arm64.deb` | — | Pending CI |
-| `SuperBox-2.0.0-linux-aarch64.rpm` | — | Pending CI |
-| `SuperBox-2.0.0-linux-arm64.tar.gz` | — | Pending CI |
+| `SuperBox-Setup-2.0.0-win-arm64.exe` | 308,152,615 | `473372c3135336ebf8239357ba6b03227635ff152839a3fd5fe3ad0888bf64ef` |
+| `SuperBox-2.0.0-mac-universal.dmg` | 392,003,511 | `97b0dcf63cd90672583da507537443c15c9e1d8b4ec56465d17979229063ff0d` |
+| `SuperBox-2.0.0-mac-universal.zip` | 378,006,512 | `e51d0d9c906e63226a35a3730fe851714e69a94b6802eefe0572c9324b36e5f5` |
+| `SuperBox-2.0.0-linux-x86_64.AppImage` | 510,358,143 | `47f6b291aaa656030e66a3573082faf7721a0b1a5ac940ceebe9850c5cbed05d` |
+| `SuperBox-2.0.0-linux-amd64.deb` | 412,251,604 | `fb55155c15c371ab9411febc6e16fb628cda18bc87097f00a60b4836dca14f4a` |
+| `SuperBox-2.0.0-linux-x86_64.rpm` | 371,714,177 | `6377a9353dd6cdae7ddbfa4a2c722eb3e75e050c9845301a6f86112187dbb9dc` |
+| `SuperBox-2.0.0-linux-x64.tar.gz` | 505,907,838 | `f3dc0aa254751b8bcc30fd9854fbab5940cfb2cf9b76f06483fa7cf20da66b5e` |
+| `SuperBox-2.0.0-linux-arm64.AppImage` | 282,570,628 | `41fcedb07f0a19348c1e0b43e3dad0c721a4d7916d8abe1fa20e339d6033fb89` |
+| `SuperBox-2.0.0-linux-arm64.deb` | 219,722,000 | `aca827904dbeaf60c14688979615f726cd0fc859cf37738f21698931ee689f72` |
+| `SuperBox-2.0.0-linux-aarch64.rpm` | 186,848,645 | `5e8bd8e3ac3e874cc3a8d1a69c9ad53db8013de06da41b5f1b340cc87657539f` |
+| `SuperBox-2.0.0-linux-arm64.tar.gz` | 279,476,890 | `490808d56ad8b226f524a88ec0c4c0835a06d63bb9e0220580a632e59b02d65b` |
 | `SuperBox-2.0.0.apk` | 294,813,163 | `e990b67b137f41f627b6a5951332295fbdabb7ceeba594cf208cb09bef0a307b` |
 | `SuperBox-TV-2.0.0.apk` | 294,874,603 | `85dcb7ac12cba31b226f3fe6c59df7ab3c9a8ca8c27217234e05b0c472fbc5b0` |
 
