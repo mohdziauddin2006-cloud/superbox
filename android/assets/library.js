@@ -899,38 +899,54 @@
   }
 
   // ---------------------------------------------------------------- live TV
+  function liveWithToken(u) {
+    try {
+      var tok = window.__SB_TOKEN__ || '';
+      if (!tok) return u;
+      return u + (u.indexOf('?') >= 0 ? '&' : '?') + 't=' + encodeURIComponent(tok);
+    } catch (e) { return u; }
+  }
   function renderLive(body, token) {
-    body.innerHTML = '<div class="wa-livebar">' +
-      '<select id="waLiveGroup" class="wa-select">' + (Z.LIVE.groups || []).map(function (g, i) {
-        return '<option value="' + i + '">' + esc(g.t) + '</option>';
+    var COUNTRIES = ['', 'India', 'United States', 'United Kingdom', 'Canada', 'Australia', 'Germany', 'France', 'Japan', 'South Korea', 'Brazil', 'International'];
+    var CATS = ['', 'News', 'Entertainment', 'Movies', 'Sports', 'Kids', 'Music', 'Documentary', 'General'];
+    body.innerHTML = '<div class="wa-livebar" style="flex-wrap:wrap;gap:8px">' +
+      '<select id="waLiveCountry" class="wa-select">' + COUNTRIES.map(function (c) {
+        return '<option value="' + esc(c) + '">' + esc(c || 'All Countries') + '</option>';
       }).join('') + '</select>' +
-      '<div class="scoped-search-bar" data-scoped-search="livetv" style="margin:0;flex:1">' +
+      '<select id="waLiveCat" class="wa-select">' + CATS.map(function (c) {
+        return '<option value="' + esc(c) + '">' + esc(c || 'All Categories') + '</option>';
+      }).join('') + '</select>' +
+      '<div class="scoped-search-bar" data-scoped-search="livetv" style="margin:0;flex:1 1 220px">' +
       '<svg class="ss-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.2-3.2"></path></svg>' +
-      '<input id="waLiveFilter" class="ss-input" type="search" placeholder="Search Live TV channels...">' +
-      '<span class="ai-search-pill compact" aria-label="AI Smart Search"><i class="ai-spark-dot" aria-hidden="true">✦</i> AI Smart Search</span>' +
+      '<input id="waLiveFilter" class="ss-input" type="search" placeholder="Search Free-TV, iptv-org, Shovo channels...">' +
       '<button type="button" class="ss-clear hidden" id="waLiveClear" aria-label="Clear">×</button></div>' +
-      '</div><div id="waLiveGrid" class="wa-livegrid"><div class="empty">Loading channels…</div></div>';
-    var sel = document.getElementById('waLiveGroup');
+      '</div><div id="waLiveGrid" class="wa-livegrid"><div class="empty">Loading live TV channels…</div></div>';
+    var countrySel = document.getElementById('waLiveCountry');
+    var catSel = document.getElementById('waLiveCat');
     var filter = document.getElementById('waLiveFilter');
     var clearBtn = document.getElementById('waLiveClear');
+    var searchTimer = 0;
+
     function paint() {
       var grid = document.getElementById('waLiveGrid');
       if (!grid) return;
       var f = String(filter && filter.value || '').trim().toLowerCase();
       if (clearBtn) clearBtn.classList.toggle('hidden', !f);
-      var list = liveChs.filter(function (c) {
+      var cap = document.documentElement.classList.contains('tv-mode') ? 140 : 220;
+      var list = (liveChs || []).filter(function (c) {
         if (!f) return true;
-        return (String(c.name || '') + ' ' + String(c.group || '')).toLowerCase().indexOf(f) >= 0;
+        return (String(c.name || '') + ' ' + String(c.group || c.category || '') + ' ' + String(c.country || '') + ' ' + String(c.source || '')).toLowerCase().indexOf(f) >= 0;
       });
       if (!list.length) {
-        grid.innerHTML = '<div class="empty">No channels matched.</div>';
+        grid.innerHTML = '<div class="empty">No channels matched. Try another country or category.</div>';
         return;
       }
-      grid.innerHTML = list.slice(0, 200).map(function (c, i) {
+      grid.innerHTML = list.slice(0, cap).map(function (c, i) {
+        var meta = [c.source || '', c.country || '', c.group || c.category || 'Live'].filter(Boolean).slice(0, 2).join(' · ');
         return '<button class="wa-ch" data-live="' + i + '">' +
           '<span class="wa-ch-logo">' + (c.logo ? '<img src="' + esc(img(c.logo)) + '" loading="lazy" decoding="async" onerror="SBIMG(this)">' : '') + '</span>' +
           '<span class="wa-ch-name">' + esc(c.name || 'Channel') + '</span>' +
-          '<span class="wa-ch-group">' + esc(c.group || 'Live') + '</span></button>';
+          '<span class="wa-ch-group">' + esc(meta) + '</span></button>';
       }).join('');
       $$('.wa-ch', grid).forEach(function (b) {
         b.onclick = function () {
@@ -940,27 +956,47 @@
         };
       });
     }
-    filter.oninput = paint;
-    if (clearBtn) clearBtn.onclick = function () { filter.value = ''; paint(); filter.focus(); };
-    function load(i) {
-      liveGroup = i;
+
+    async function load() {
       var grid = document.getElementById('waLiveGrid');
-      if (grid) grid.innerHTML = '<div class="empty">Loading channels…</div>';
-      SC.liveList(Z.LIVE.groups[i]).then(function (chs) {
+      if (grid) grid.innerHTML = '<div class="empty">Loading live TV channels…</div>';
+      var country = countrySel ? countrySel.value : '';
+      var cat = catSel ? catSel.value : '';
+      var q = filter ? filter.value.trim() : '';
+      try {
+        var r = await fetch(liveWithToken('/api/livetv/channels?country=' + enc(country) + '&category=' + enc(cat) + '&q=' + enc(q) + '&limit=240'));
+        var j = await r.json();
+        if (token !== st.token) return;
+        if (j && Array.isArray(j.channels) && j.channels.length) {
+          liveChs = j.channels;
+          paint();
+          return;
+        }
+      } catch (e) {}
+      try {
+        var chs = await SC.liveList(Z.LIVE.groups[liveGroup || 0]);
         if (token !== st.token) return;
         liveChs = chs || [];
         paint();
-      }).catch(function () {
-        if (grid) grid.innerHTML = '<div class="empty">This channel group is unavailable.</div>';
-      });
+      } catch (e2) {
+        if (grid) grid.innerHTML = '<div class="empty">Live TV feeds are temporarily unavailable.</div>';
+      }
     }
-    sel.onchange = function () { load(Number(sel.value)); };
-    load(liveGroup || 0);
+
+    countrySel.onchange = load;
+    catSel.onchange = load;
+    filter.oninput = function () {
+      paint();
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(load, 260);
+    };
+    if (clearBtn) clearBtn.onclick = function () { filter.value = ''; load(); filter.focus(); };
+    load();
   }
 
   function playLive(ch) {
     if (!ch || !ch.url) return;
-    App.playDirect(ch.url, ch.name || 'Live TV', { hls: true, ref: ch.ref || '' });
+    App.playDirect(ch.url, ch.name || 'Live TV', { hls: /\.m3u8/i.test(ch.url) || !/\.mp4/i.test(ch.url), ref: ch.ref || '', live: true });
   }
 
   // ---------------------------------------------------------------- boot

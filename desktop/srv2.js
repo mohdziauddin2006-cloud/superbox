@@ -3772,11 +3772,12 @@ async function handle(req, res){
       const books = require('./books');
       const out = await books.detail({
         source: u.searchParams.get('source') || 'pdfroom',
-        url: u.searchParams.get('url') || ''
+        url: u.searchParams.get('url') || '',
+        adult: u.searchParams.get('adult') || '0'
       });
       return sendJSON(res, 200, Object.assign({ ok: true }, out));
     } catch (e) {
-      return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
+      return sendJSON(res, (e && e.restricted) ? 403 : 500, { ok: false, error: String((e && e.message) || e) });
     }
   }
   if (path === '/api/books/file' && req.method === 'GET') {
@@ -3817,15 +3818,28 @@ async function handle(req, res){
         p = JSON.parse(raw.toString('utf8') || '{}');
       } catch (e) {}
       const src = String(u.searchParams.get('source') || p.source || 'oceanofpdf').toLowerCase().trim();
+      const adult = (u.searchParams.get('adult') || String(p.adult || '0')) === '1' ? '1' : '0';
       const verifyUrl = books.verifyUrlFor(src);
       if (typeof global.__superboxVerifyBookSource !== 'function') {
         return sendJSON(res, 200, { ok: false, verified: false, source: src, verifyUrl, error: 'Verification window unavailable' });
       }
       const out = await global.__superboxVerifyBookSource(src);
-      if (out && out.verified) {
+      const reply = Object.assign({ source: src, verifyUrl }, out || {});
+      delete reply.html;
+      if (out && out.cookies) {
+        try {
+          const ckHost = new URL(out.finalUrl || verifyUrl).hostname.toLowerCase();
+          COOKJAR.set(ckHost, String(out.cookies));
+        } catch (e) {}
+      }
+      if (out && out.verified && out.html) {
+        const ingested = books.ingestVerifiedHtml(src, out.html, out.finalUrl || verifyUrl, { adult });
+        reply.items = ingested.items || [];
+        reply.count = ingested.count || 0;
+      } else if (out && out.verified) {
         books.clearCache(src);
       }
-      return sendJSON(res, 200, Object.assign({ source: src, verifyUrl }, out || {}));
+      return sendJSON(res, 200, reply);
     } catch (e) {
       return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
     }

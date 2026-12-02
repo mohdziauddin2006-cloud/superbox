@@ -84,6 +84,7 @@ public class MainActivity extends Activity {
        challenge and the request interceptor hands the signed URL to the app. */
     private WebView probeWeb;
     private Runnable probeWatch;
+    private volatile boolean booksVerifyActive = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -234,6 +235,12 @@ public class MainActivity extends Activity {
                             return extractStreamFromEmbed(url, referer, timeoutMs);
                         }
                     });
+                    server.setBooksVerifyLauncher(new BooksBridge.VerifyLauncher() {
+                        @Override
+                        public JSONObject verify(String sourceId, String verifyUrl) {
+                            return openBookVerifyWebView(sourceId, verifyUrl);
+                        }
+                    });
                     final int port = server.start();
                     localPort = port;
                     runOnUiThread(new Runnable() {
@@ -334,7 +341,7 @@ public class MainActivity extends Activity {
 
     private final Runnable proxySync = new Runnable() {
         @Override public void run() {
-            if (vpn != null) {
+            if (vpn != null && !booksVerifyActive) {
                 boolean ready = !vpn.isBypassed() && (vpn.isOn() || vpn.isTunnelPortOpen() || vpn.isRelayOn());
                 if (!ready) clearWebViewProxy();
                 else installWebViewProxy();
@@ -961,6 +968,209 @@ public class MainActivity extends Activity {
         }
     }
 
+    private JSONObject openBookVerifyWebView(final String sourceId, final String verifyUrl) {
+        final JSONObject fallback = new JSONObject();
+        try {
+            fallback.put("ok", false);
+            fallback.put("error", "Verification failed");
+        } catch (Exception ignored) {}
+        if (verifyUrl == null || verifyUrl.isEmpty()) return fallback;
+
+        final CountDownLatch latch = new CountDownLatch(1);
+        final AtomicBoolean finished = new AtomicBoolean(false);
+        final AtomicReference<JSONObject> resultRef = new AtomicReference<>(fallback);
+        final AtomicReference<Runnable> cleanupRef = new AtomicReference<>();
+
+        runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (isFinishing() || isDestroyed()) {
+                    latch.countDown();
+                    return;
+                }
+                booksVerifyActive = true;
+                clearWebViewProxy();
+
+                final FrameLayout box = new FrameLayout(MainActivity.this);
+                box.setBackgroundColor(Color.parseColor("#E6090B12"));
+                box.setClickable(true);
+                box.setFocusable(true);
+
+                final WebView wv = new WebView(MainActivity.this);
+                final WebSettings ws = wv.getSettings();
+                ws.setJavaScriptEnabled(true);
+                ws.setDomStorageEnabled(true);
+                ws.setDatabaseEnabled(true);
+                ws.setUseWideViewPort(true);
+                ws.setLoadWithOverviewMode(true);
+                ws.setAllowFileAccess(false);
+                ws.setAllowContentAccess(false);
+                CookieManager.getInstance().setAcceptCookie(true);
+                CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true);
+
+                final Runnable[] pollTask = new Runnable[1];
+                final Runnable cleanupUi = new Runnable() {
+                    @Override public void run() {
+                        if (pollTask[0] != null) overlayHandler.removeCallbacks(pollTask[0]);
+                        booksVerifyActive = false;
+                        if (vpn != null && !vpn.isBypassed() && (vpn.isOn() || vpn.isTunnelPortOpen() || vpn.isRelayOn())) {
+                            installWebViewProxy();
+                        }
+                        try {
+                            wv.stopLoading();
+                            wv.loadUrl("about:blank");
+                            wv.destroy();
+                        } catch (Throwable ignored) {}
+                        try {
+                            if (box.getParent() == root) root.removeView(box);
+                        } catch (Throwable ignored) {}
+                    }
+                };
+                cleanupRef.set(cleanupUi);
+
+                final android.webkit.ValueCallback<JSONObject> finishVerify = new android.webkit.ValueCallback<JSONObject>() {
+                    @Override public void onReceiveValue(JSONObject payload) {
+                        if (!finished.compareAndSet(false, true)) return;
+                        resultRef.set(payload != null ? payload : fallback);
+                        latch.countDown();
+                        runOnUiThread(cleanupUi);
+                    }
+                };
+
+                final Runnable attemptExtract = new Runnable() {
+                    @Override public void run() {
+                        if (finished.get()) return;
+                        try {
+                            final String js = "(function(){try{"
+                                    + "var t=(document.title||'').toLowerCase();"
+                                    + "var b=document.body?(document.body.innerText||'').toLowerCase():'';"
+                                    + "var h=document.documentElement?document.documentElement.outerHTML:'';"
+                                    + "var cf=t.indexOf('just a moment')!==-1||t.indexOf('attention required')!==-1"
+                                    + "||b.indexOf('verify you are human')!==-1||b.indexOf('checking your browser')!==-1"
+                                    + "||b.indexOf('performing security verification')!==-1"
+                                    + "||h.indexOf('challenge-platform')!==-1||h.indexOf('cf-turnstile')!==-1;"
+                                    + "return JSON.stringify({cf:cf,url:location.href,len:h.length,html:cf?'':h});"
+                                    + "}catch(e){return JSON.stringify({cf:true,err:String(e)});}})()";
+                            wv.evaluateJavascript(js, new android.webkit.ValueCallback<String>() {
+                                @Override public void onReceiveValue(String raw) {
+                                    if (finished.get() || raw == null || "null".equals(raw)) return;
+                                    try {
+                                        String inner = new org.json.JSONTokener(raw).nextValue().toString();
+                                        JSONObject obj = new JSONObject(inner);
+                                        if (!obj.optBoolean("cf", true) && obj.optInt("len", 0) > 600) {
+                                            String finalUrl = obj.optString("url", verifyUrl);
+                                            String cookie = "";
+                                            try {
+                                                String c1 = CookieManager.getInstance().getCookie(finalUrl);
+                                                String c2 = CookieManager.getInstance().getCookie(verifyUrl);
+                                                cookie = c1 != null && !c1.isEmpty() ? c1 : (c2 != null ? c2 : "");
+                                            } catch (Throwable ignored) {}
+                                            JSONObject ok = new JSONObject();
+                                            ok.put("ok", true);
+                                            ok.put("verified", true);
+                                            ok.put("source", sourceId);
+                                            ok.put("finalUrl", finalUrl);
+                                            ok.put("cookie", cookie);
+                                            ok.put("html", obj.optString("html", ""));
+                                            finishVerify.onReceiveValue(ok);
+                                        }
+                                    } catch (Throwable ignored) {}
+                                }
+                            });
+                        } catch (Throwable ignored) {}
+                    }
+                };
+
+                pollTask[0] = new Runnable() {
+                    @Override public void run() {
+                        if (finished.get()) return;
+                        attemptExtract.run();
+                        if (!finished.get()) overlayHandler.postDelayed(this, 650L);
+                    }
+                };
+
+                wv.setWebViewClient(new WebViewClient() {
+                    @Override public void onPageFinished(WebView view, String url) {
+                        if (!finished.get()) {
+                            overlayHandler.postDelayed(attemptExtract, 350L);
+                        }
+                    }
+                });
+
+                FrameLayout.LayoutParams wp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+                wp.topMargin = dp(52);
+                box.addView(wv, wp);
+
+                TextView bar = new TextView(MainActivity.this);
+                bar.setText("Source Verification (" + sourceId + ") — Direct Check");
+                bar.setTextColor(Color.WHITE);
+                bar.setTextSize(14f);
+                bar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                bar.setPadding(dp(16), 0, dp(64), 0);
+                bar.setBackgroundColor(Color.parseColor("#FF10131C"));
+                FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, dp(52));
+                bp.gravity = android.view.Gravity.TOP;
+                box.addView(bar, bp);
+
+                TextView close = new TextView(MainActivity.this);
+                close.setText("✕");
+                close.setTextColor(Color.WHITE);
+                close.setTextSize(18f);
+                close.setGravity(android.view.Gravity.CENTER);
+                close.setBackgroundColor(Color.parseColor("#FF202534"));
+                FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(dp(44), dp(44));
+                cp.gravity = android.view.Gravity.TOP | android.view.Gravity.END;
+                cp.topMargin = dp(4);
+                cp.rightMargin = dp(8);
+                close.setLayoutParams(cp);
+                close.setOnClickListener(new View.OnClickListener() {
+                    @Override public void onClick(View v) {
+                        JSONObject cancelled = new JSONObject();
+                        try {
+                            cancelled.put("ok", false);
+                            cancelled.put("error", "Verification closed");
+                        } catch (Exception ignored) {}
+                        finishVerify.onReceiveValue(cancelled);
+                    }
+                });
+                box.addView(close);
+
+                root.addView(box, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                overlayHandler.postDelayed(pollTask[0], 800L);
+                try { wv.loadUrl(verifyUrl); } catch (Throwable t) { finishVerify.onReceiveValue(fallback); }
+            }
+        });
+
+        try {
+            if (!latch.await(45, TimeUnit.SECONDS)) {
+                runOnUiThread(new Runnable() {
+                    @Override public void run() {
+                        if (!finished.compareAndSet(false, true)) return;
+                        Runnable r = cleanupRef.get();
+                        if (r != null) r.run();
+                        else {
+                            booksVerifyActive = false;
+                            if (vpn != null && !vpn.isBypassed() && (vpn.isOn() || vpn.isTunnelPortOpen() || vpn.isRelayOn())) {
+                                installWebViewProxy();
+                            }
+                        }
+                    }
+                });
+                JSONObject timedOut = new JSONObject();
+                try {
+                    timedOut.put("ok", false);
+                    timedOut.put("error", "Verification timed out");
+                } catch (Exception ignored) {}
+                return timedOut;
+            }
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        return resultRef.get();
+    }
+
     /* ---------------- in-app update download + install ---------------- */
 
     private File updatesDir() throws java.io.IOException {
@@ -1344,7 +1554,7 @@ public class MainActivity extends Activity {
             try {
                 return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
             } catch (Exception e) {
-                return "1.5.1";
+                return "2.0.0";
             }
         }
 

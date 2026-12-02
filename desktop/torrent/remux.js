@@ -1,23 +1,41 @@
 'use strict';
 
 const fs = require('fs');
+const path = require('path');
 const { spawn } = require('child_process');
 
 const REMUX_EXT_RE = /\.(?:mkv|avi|flv|wmv|ts|m2ts|ogv|divx|mpeg|mpg)$/i;
 const INCOMPAT_AUDIO_HINT_RE = /(?:^|[^a-z0-9])(?:ac3|eac3|ddp|dd\+|dts(?:-hd)?|truehd|atmos|flac|pcm)(?=[^a-z]|$)/i;
 
+function isRunnableBin(p) {
+  try { return !!(p && fs.existsSync(p) && fs.statSync(p).size > 0); } catch (e) { return false; }
+}
+
 function resolveFfmpegPath() {
-  if (process.env.FFMPEG_BIN && fs.existsSync(process.env.FFMPEG_BIN)) {
+  if (isRunnableBin(process.env.FFMPEG_BIN)) {
     return process.env.FFMPEG_BIN;
   }
   try {
     let bin = require('ffmpeg-static');
     if (typeof bin === 'string' && bin) {
       const unpacked = bin.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1');
-      if (fs.existsSync(unpacked)) return unpacked;
-      if (fs.existsSync(bin)) return bin;
+      if (isRunnableBin(unpacked)) return unpacked;
+      if (isRunnableBin(bin)) return bin;
     }
   } catch (e) {}
+  /* Windows 11 ARM64 runs the staged signed x64 ffmpeg.exe cleanly under emulation
+     when an arm64 native ffmpeg-static binary is absent. */
+  const exe = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg';
+  const resDir = process.resourcesPath || '';
+  const candidates = [
+    resDir ? path.join(resDir, 'bin', exe) : '',
+    resDir ? path.join(resDir, 'bin', `${process.platform}-${process.arch}`, exe) : '',
+    process.platform === 'win32' && resDir ? path.join(resDir, 'bin', 'win32-x64', 'ffmpeg.exe') : '',
+    path.join(__dirname, '..', 'bin', exe)
+  ];
+  for (const c of candidates) {
+    if (isRunnableBin(c)) return c;
+  }
   return null;
 }
 

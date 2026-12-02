@@ -12,6 +12,10 @@
 -keep class org.json.** { *; }
 -keep class androidx.webkit.** { *; }
 -keep class org.chromium.support_lib_boundary.** { *; }
+-keep class org.libtorrent4j.** { *; }
+-keep class org.libtorrent4j.swig.** { *; }
+-keep class com.arthenica.ffmpegkit.** { *; }
+-keep class com.arthenica.smartexception.** { *; }
 -dontwarn **
 -repackageclasses 'x'
 -allowaccessmodification

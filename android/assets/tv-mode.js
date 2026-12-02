@@ -52,6 +52,10 @@
   }
 
   function scope() {
+    var bv = document.querySelector(".rd-book-viewer");
+    if (shown(bv)) return bv;
+    var pss = document.getElementById("pSourceSheet");
+    if (shown(pss)) return pss;
     var picker = document.getElementById("dlPickerBackdrop");
     if (shown(picker)) return picker;
     if (shown(vaultPassModal)) return vaultPassModal;
@@ -63,7 +67,7 @@
     if (S.playerOpen) return null;          /* player owns the D-pad */
     if (shown(detail)) return detail;
     if (shown(searchPage)) return searchPage;
-    return view || document.body;
+    return document.getElementById("app") || view || document.body;
   }
 
   function focusables(el) {

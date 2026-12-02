@@ -8,9 +8,9 @@ on:
         required: false
         default: ''
       release_tag:
-        description: 'Release tag to attach artifacts to (e.g. v1.5.0)'
+        description: 'Release tag to attach artifacts to (e.g. v2.0.0)'
         required: false
-        default: 'v1.5.0'
+        default: 'v2.0.0'
       skip_win_mac:
         description: 'Skip Windows & macOS jobs during Linux-only rebuild'
         required: false
@@ -38,11 +38,29 @@ jobs:
       - name: Install dependencies
         working-directory: desktop
         run: npm ci --no-audit --no-fund
+      - name: Stage signed x64 FFmpeg binary for Win64 and Win11 ARM64 emulation
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $ff = node -e "console.log(require('ffmpeg-static'))"
+          if (Test-Path $ff) { Copy-Item $ff -Destination "bin/ffmpeg.exe" -Force }
       - name: Build Windows NSIS x64 + arm64
         working-directory: desktop
         env:
           CI: '1'
         run: npx electron-builder --win nsis --x64 --arm64 --publish never
+      - name: Upload Windows ARM64 directly to draft release
+        if: ${{ inputs.release_tag != '' && inputs.attach_run_id == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in dist/SuperBox-Setup-*-win-arm64.exe; do
+            [ -f "$f" ] || continue
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber "$f"
+          done
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -75,6 +93,18 @@ jobs:
         run: |
           set -euo pipefail
           ls -lh dist/SuperBox-*-mac-universal.*
+      - name: Upload macOS Universal directly to draft release
+        if: ${{ inputs.release_tag != '' && inputs.attach_run_id == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          for f in dist/SuperBox-*-mac-universal.dmg dist/SuperBox-*-mac-universal.zip; do
+            [ -f "$f" ] || continue
+            echo "HASH $(sha256sum "$f") SIZE=$(stat -c%s "$f")"
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber "$f"
+          done
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -115,6 +145,13 @@ jobs:
         env:
           CI: '1'
         run: npx electron-builder --linux AppImage deb rpm tar.gz --${{ matrix.arch }} --publish never
+      - name: Normalize Linux asset filenames
+        run: |
+          set -euo pipefail
+          for f in dist/SuperBox-*-linux-x64.AppImage; do [ -f "$f" ] && mv -f "$f" "${f/-linux-x64.AppImage/-linux-x86_64.AppImage}"; done
+          for f in dist/SuperBox-*-linux-x64.deb; do [ -f "$f" ] && mv -f "$f" "${f/-linux-x64.deb/-linux-amd64.deb}"; done
+          for f in dist/SuperBox-*-linux-x64.rpm; do [ -f "$f" ] && mv -f "$f" "${f/-linux-x64.rpm/-linux-x86_64.rpm}"; done
+          for f in dist/SuperBox-*-linux-arm64.rpm; do [ -f "$f" ] && mv -f "$f" "${f/-linux-arm64.rpm/-linux-aarch64.rpm}"; done
       - name: Verify Linux ${{ matrix.arch }} payload
         run: |
           set -euo pipefail

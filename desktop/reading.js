@@ -393,7 +393,9 @@
       var r = await withTimeout(fetch(url, { cache: 'no-store', signal: ctl.signal }), 16000);
       var j = await r.json();
       if (req !== state.req) return;
-      var list = (j && Array.isArray(j.items) ? j.items : []).map(function (it) {
+      var list = (j && Array.isArray(j.items) ? j.items : []).filter(function (it) {
+        return state.adultMode ? true : !isAdultBookEntry(it);
+      }).map(function (it) {
         return Object.assign({}, it, { _isBook: true });
       });
       state.bookSources = (j && Array.isArray(j.sources)) ? j.sources : [];
@@ -3334,6 +3336,14 @@
     showEpubChapter(0);
   }
 
+  var NSFW_BOOK_RE = /(?:^|[^a-z0-9])(?:savita|savita[-_\s]*bhabhi|velamma|kirtu|miss[-_\s]*ritu|guddi|rosy|bhabhi|indian[-_\s]*porn|kamasutra|kama[-_\s]*sutra|erotica|erotic|smut|porn|porn[-_\s]*comics?|hentai|doujin|doujinshi|ecchi|xxx|nsfw|18\+|adult[-_\s]*only|bdsm|milf|incest|taboo|uncensored|playboy|penthouse|fetish|explicit[-_\s]*sex|sex[-_\s]*positions|sex[-_\s]*stories|naughty[-_\s]*or[-_\s]*nice|shamelessly|dark[-_\s]*erotica|incognitymous)(?:$|[^a-z0-9])/i;
+  function isAdultBookEntry(it) {
+    if (!it) return false;
+    var rawUrl = String(it.url || '');
+    var slug = String(it.slug || rawUrl).replace(/[-_/]+/g, ' ');
+    var hay = [it.title, it.slug, slug, it.author, it.genre, it.desc, rawUrl, Array.isArray(it.tags) ? it.tags.join(' ') : ''].filter(Boolean).join(' ');
+    return NSFW_BOOK_RE.test(hay);
+  }
   var verifyingBookSource = false;
   async function verifyBookSource(srcId, isAuto) {
     if (verifyingBookSource) return;
@@ -3342,15 +3352,36 @@
     try {
       toast('Complete the quick check in the verification window to unlock ' + sourceName(src) + '.');
       var B = await base();
-      var r = await fetch(withToken(B + '/api/books/verify?source=' + enc(src)), {
+      var r = await fetch(withToken(B + '/api/books/verify?source=' + enc(src) + '&adult=' + (state.adultMode ? '1' : '0')), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ source: src })
+        body: JSON.stringify({ source: src, adult: state.adultMode ? 1 : 0 })
       });
       var j = await r.json();
       if (j && j.verified) {
-        toast(sourceName(src) + ' verified! Loading books…');
-        booksLoad(false);
+        if (Array.isArray(j.items) && j.items.length > 0) {
+          var filtered = j.items.filter(function (it) {
+            return state.adultMode ? true : !isAdultBookEntry(it);
+          }).map(function (it) {
+            return Object.assign({}, it, { _isBook: true });
+          });
+          state.bookBlockedSource = '';
+          state.bookVerifyUrl = '';
+          state.loading = false;
+          state.items = filtered;
+          state.total = filtered.length;
+          state.more = filtered.length >= 6;
+          if (Array.isArray(state.bookSources)) {
+            state.bookSources = state.bookSources.map(function (s) {
+              return s && s.id === src ? Object.assign({}, s, { ok: true, blocked: false, verifyUrl: '', count: filtered.length, error: '' }) : s;
+            });
+          }
+          toast(sourceName(src) + ' verified!');
+          paintBody();
+        } else {
+          toast(sourceName(src) + ' verified! Loading books…');
+          booksLoad(false);
+        }
       } else if (j && j.headless) {
         if (!isAuto) toast(sourceName(src) + ' requires verification.');
       } else if (j && j.cancelled) {
@@ -4559,7 +4590,7 @@
     if (item._isBook || isBookSource(item.source)) {
       try {
         var B = await base();
-        var r = await withTimeout(fetch(withToken(B + '/api/books/detail?source=' + enc(item.source) + '&url=' + enc(item.url)), { cache: 'no-store' }), 15000);
+        var r = await withTimeout(fetch(withToken(B + '/api/books/detail?source=' + enc(item.source) + '&url=' + enc(item.url) + '&adult=' + (state.adultMode ? '1' : '0')), { cache: 'no-store' }), 15000);
         var j = await r.json();
         if (j && j.ok && state.view === 'detail') {
           state.detail = Object.assign({}, item, j, { _isBook: true });
@@ -5005,7 +5036,7 @@
     removeHistoryItem: removeHistoryItem,
     clearHistory: clearHistory,
     buildSpreadPairs: buildSpreadPairs,
-    version: '1.5.0'
+    version: '2.0.0'
   };
   if (VERIFY) {
     publicApi.probe = {

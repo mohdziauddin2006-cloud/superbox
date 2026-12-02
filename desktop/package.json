@@ -1,7 +1,7 @@
 {
   "name": "superbox",
   "productName": "SuperBox",
-  "version": "1.5.1",
+  "version": "2.0.0",
   "description": "SuperBox - ad-free movies, series, anime, manga and live TV in one desktop app",
   "main": "main.js",
   "homepage": "https://github.com/mohdziauddin2006-cloud/superbox",
@@ -89,7 +89,7 @@
       "identity": null,
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
-      "x64ArchFiles": "**/node_modules/{onnxruntime-node,@img}/**",
+      "x64ArchFiles": "**/node_modules/{onnxruntime-node,@img,ffmpeg-static}/**",
       "artifactName": "SuperBox-${version}-mac-${arch}.${ext}",
       "target": [
         {

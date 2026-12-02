@@ -39,7 +39,7 @@ if (window.top === window && location.protocol === 'file:') {
     },
     platform: process.platform,
     arch: process.arch,
-    version: '1.5.1'
+    version: '2.0.0'
   });
 } else {
   /* DIRECT PLAYER IFRAME WATCHDOG (cross-origin embeds like Videasy/VidLink).

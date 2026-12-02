@@ -198,13 +198,15 @@ else {
     }
 }
 
-# ---------------------------------------------------------------- native libs
+# ---------------------------------------------------------------- native libs & vendor assets
 foreach ($abi in @("arm64-v8a", "armeabi-v7a", "x86", "x86_64")) {
-    foreach ($so in @("libavcodec.so", "libavformat.so", "libusque.so")) {
+    foreach ($so in @("libavcodec.so", "libavformat.so", "libffmpegkit.so", "libusque.so", "libtorrent4j.so")) {
         $entry = "lib/$abi/$so"
         Assert ($names -contains $entry) ("native library present: " + $entry)
     }
 }
+Assert ($names -contains "assets/vendor/pdfjs/pdf.min.mjs") "assets/vendor/pdfjs/pdf.min.mjs present"
+Assert ($names -contains "assets/vendor/pdfjs/pdf.worker.min.mjs") "assets/vendor/pdfjs/pdf.worker.min.mjs present"
 
 # ---------------------------------------------------------------- alignment + signature
 if (Test-Path $zipalign) {

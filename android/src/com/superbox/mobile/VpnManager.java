@@ -716,7 +716,7 @@ public final class VpnManager {
             c.setConnectTimeout(7000);
             c.setReadTimeout(8000);
             c.setUseCaches(false);
-            c.setRequestProperty("User-Agent", "SuperBox/1.5.0");
+            c.setRequestProperty("User-Agent", "SuperBox/2.0.0");
             c.setRequestProperty("Accept", "text/plain");
             c.setRequestProperty("Connection", "close");
             if (c.getResponseCode() != 200) return null;
@@ -739,7 +739,7 @@ public final class VpnManager {
             c.setConnectTimeout(9000);
             c.setReadTimeout(timeoutMs);
             c.setUseCaches(false);
-            c.setRequestProperty("User-Agent", "SuperBox/1.5.0");
+            c.setRequestProperty("User-Agent", "SuperBox/2.0.0");
             c.setRequestProperty("Accept", "text/plain");
             c.setRequestProperty("Connection", "close");
             if (c.getResponseCode() != 200) return null;

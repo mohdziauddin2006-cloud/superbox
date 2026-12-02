@@ -3,6 +3,9 @@ package com.superbox.mobile;
 import android.content.Context;
 import android.util.Log;
 
+import com.superbox.mobile.torrent.TorrentEngine;
+import com.superbox.mobile.torrent.TorrentNormalize;
+
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -43,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.InflaterInputStream;
 
@@ -126,6 +130,14 @@ public class DownloadManager {
         public String seriesTitle = "";
         public JSONObject meta = null;
         public JSONObject headers = null;
+        public String source = "";
+        public String format = "";
+        public String infohash = "";
+        public String readingSeriesId = "";
+        public String chapterId = "";
+        public String chapterTitle = "";
+        public int fileIdx = -1;
+        public final List<String> pages = new ArrayList<>();
         public final List<String> interfaces = new ArrayList<>();
 
         transient long lastSampleAt = 0;
@@ -220,6 +232,8 @@ public class DownloadManager {
     private final Context context;
     private final Net net;
     private volatile Resolver resolver = null;
+    private volatile TorrentEngine torrentEngine = null;
+    private volatile BooksBridge booksBridge = null;
     private volatile JSONObject activeMediaContext = null;
     private final File root;
     private final File indexFile;
@@ -239,6 +253,14 @@ public class DownloadManager {
 
     public void setResolver(Resolver resolver) {
         this.resolver = resolver;
+    }
+
+    public void setTorrentEngine(TorrentEngine engine) {
+        this.torrentEngine = engine;
+    }
+
+    public void setBooksBridge(BooksBridge books) {
+        this.booksBridge = books;
     }
 
     public DownloadManager(Context context, Net net) {
@@ -394,6 +416,20 @@ public class DownloadManager {
         it.seriesTitle = o.optString("seriesTitle", "");
         it.meta = o.optJSONObject("meta");
         it.headers = o.optJSONObject("headers");
+        it.source = o.optString("source", "");
+        it.format = o.optString("format", "");
+        it.infohash = o.optString("infohash", "");
+        it.readingSeriesId = o.optString("readingSeriesId", "");
+        it.chapterId = o.optString("chapterId", "");
+        it.chapterTitle = o.optString("chapterTitle", "");
+        it.fileIdx = o.optInt("fileIdx", -1);
+        JSONArray pgs = o.optJSONArray("pages");
+        if (pgs != null) {
+            for (int i = 0; i < pgs.length(); i++) {
+                String pu = pgs.optString(i, "");
+                if (!pu.isEmpty()) it.pages.add(pu);
+            }
+        }
         JSONArray qs = o.optJSONArray("qualities");
         if (qs != null) {
             for (int i = 0; i < qs.length(); i++) {
@@ -421,7 +457,7 @@ public class DownloadManager {
             String pubStatus = isDone ? "completed" : it.status;
             double pct;
             if (isDone) pct = 100.0;
-            else if ("hls".equals(it.kind) && it.segments > 0) {
+            else if (("hls".equals(it.kind) || "reading".equals(it.kind)) && it.segments > 0) {
                 pct = Math.min(99.9, Math.round(it.segmentsDone * 1000.0 / it.segments) / 10.0);
             } else if (it.total > 0) {
                 pct = Math.min(99.9, Math.round(it.received * 1000.0 / it.total) / 10.0);
@@ -464,9 +500,25 @@ public class DownloadManager {
             if (!it.seriesTitle.isEmpty()) o.put("seriesTitle", it.seriesTitle);
             if (it.meta != null) o.put("meta", it.meta);
             if (it.headers != null) o.put("headers", it.headers);
-            o.put("playUrl", isDone
-                    ? "/offline/" + it.id + "/" + ("hls".equals(it.kind) ? "index.m3u8" : "media" + extFor(it))
-                    : "");
+            if (!it.source.isEmpty()) o.put("source", it.source);
+            if (!it.format.isEmpty()) o.put("format", it.format);
+            if (!it.infohash.isEmpty()) o.put("infohash", it.infohash);
+            if (!it.readingSeriesId.isEmpty()) o.put("readingSeriesId", it.readingSeriesId);
+            if (!it.chapterId.isEmpty()) o.put("chapterId", it.chapterId);
+            if (!it.chapterTitle.isEmpty()) o.put("chapterTitle", it.chapterTitle);
+            if (it.fileIdx >= 0) o.put("fileIdx", it.fileIdx);
+            if (!it.pages.isEmpty()) {
+                JSONArray pa = new JSONArray();
+                for (String p : it.pages) pa.put(p);
+                o.put("pages", pa);
+            }
+            String playPath = "";
+            if (isDone) {
+                if ("reading".equals(it.kind)) playPath = "/offline/" + it.id + "/manifest.json";
+                else if ("hls".equals(it.kind)) playPath = "/offline/" + it.id + "/index.m3u8";
+                else playPath = "/offline/" + it.id + "/media" + extFor(it);
+            }
+            o.put("playUrl", playPath);
             if (!it.qualities.isEmpty()) {
                 JSONArray qa = new JSONArray();
                 for (String q : it.qualities) qa.put(q);
@@ -1014,6 +1066,161 @@ public class DownloadManager {
         }
     }
 
+    public JSONObject startReading(JSONObject p) throws Exception {
+        if (p == null) throw new IllegalArgumentException("payload required");
+        JSONArray pagesArr = p.optJSONArray("pages");
+        if (pagesArr == null || pagesArr.length() == 0) {
+            throw new IllegalArgumentException("Reading pages list is required");
+        }
+        String chapterId = p.optString("chapterId", "").trim();
+        String seriesTitle = p.optString("seriesTitle", "").trim();
+        String title = safeName(p.optString("title", !seriesTitle.isEmpty() ? seriesTitle : "Chapter"));
+        synchronized (lock) {
+            for (Item it : items.values()) {
+                if ("reading".equals(it.kind)
+                        && !chapterId.isEmpty() && chapterId.equals(it.chapterId)
+                        && !"error".equals(it.status) && !"cancelled".equals(it.status)
+                        && !"completed".equals(it.status) && !"done".equals(it.status)) {
+                    return toJson(it);
+                }
+            }
+            Item it = new Item();
+            it.id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            it.title = title;
+            it.url = p.optString("url", chapterId.isEmpty() ? title : chapterId);
+            it.kind = "reading";
+            it.type = "application/json";
+            it.source = p.optString("source", "");
+            it.ref = p.optString("ref", "");
+            it.headers = sanitizeHeaders(p.optJSONObject("headers"), it.ref);
+            it.poster = p.optString("poster", "");
+            it.adult = p.optBoolean("adult", false);
+            it.seriesTitle = seriesTitle;
+            it.readingSeriesId = p.optString("seriesId", "");
+            it.chapterId = chapterId;
+            it.chapterTitle = p.optString("chapterTitle", "");
+            it.meta = p.optJSONObject("meta");
+            for (int i = 0; i < pagesArr.length(); i++) {
+                String u = pagesArr.optString(i, "").trim();
+                if (u.startsWith("http://") || u.startsWith("https://")) it.pages.add(u);
+            }
+            if (it.pages.isEmpty()) throw new IllegalArgumentException("No valid page URLs");
+            it.segments = it.pages.size();
+            it.doneSegs = new boolean[it.pages.size()];
+            it.status = "queued";
+            it.createdAt = System.currentTimeMillis();
+            it.updatedAt = it.createdAt;
+            items.put(it.id, it);
+            persist(true);
+            JSONObject out = toJson(it);
+            pumpQueue();
+            return out;
+        }
+    }
+
+    public JSONObject startBook(JSONObject p) throws Exception {
+        if (p == null) throw new IllegalArgumentException("payload required");
+        String url = p.optString("url", "").trim();
+        if (!url.startsWith("http://") && !url.startsWith("https://")) {
+            throw new IllegalArgumentException("Book URL is required");
+        }
+        String src = p.optString("source", "pdfroom").trim();
+        String fmt = p.optString("format", "pdf").trim().toLowerCase(Locale.US);
+        if (fmt.isEmpty()) fmt = "pdf";
+        String title = safeName(p.optString("title", "Book"));
+        boolean adult = p.optBoolean("adult", false);
+        JSONObject check = new JSONObject();
+        check.put("title", title);
+        check.put("url", url);
+        check.put("slug", BooksBridge.extractSlug(url));
+        check.put("adult", adult);
+        if (BooksBridge.isAdultEntry(check)) adult = true;
+
+        String canonical = canonicalUrl(url);
+        synchronized (lock) {
+            for (Item it : items.values()) {
+                if ("book".equals(it.kind) && canonical.equals(canonicalUrl(it.url))
+                        && !"error".equals(it.status) && !"cancelled".equals(it.status)
+                        && !"completed".equals(it.status) && !"done".equals(it.status)) {
+                    return toJson(it);
+                }
+            }
+            Item it = new Item();
+            it.id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            it.title = title;
+            it.url = url;
+            it.kind = "book";
+            it.format = "epub".equals(fmt) ? "epub" : "pdf";
+            it.type = "epub".equals(it.format) ? "application/epub+zip" : "application/pdf";
+            it.source = src;
+            it.ref = p.optString("ref", "");
+            it.poster = p.optString("poster", "");
+            it.adult = adult;
+            it.meta = p.optJSONObject("meta");
+            it.status = "queued";
+            it.createdAt = System.currentTimeMillis();
+            it.updatedAt = it.createdAt;
+            items.put(it.id, it);
+            persist(true);
+            JSONObject out = toJson(it);
+            pumpQueue();
+            return out;
+        }
+    }
+
+    public JSONObject startTorrentDownload(JSONObject p) throws Exception {
+        if (p == null) throw new IllegalArgumentException("payload required");
+        String magnet = p.optString("magnet", "").trim();
+        String torrentUrl = p.optString("torrentUrl", "").trim();
+        String url = p.optString("url", "").trim();
+        String infohash = TorrentNormalize.normalizeInfohash(p.optString("infohash", ""));
+        if (infohash.isEmpty() && !magnet.isEmpty()) {
+            infohash = TorrentNormalize.extractHashFromMagnet(magnet);
+        }
+        String srcUrl = !magnet.isEmpty() ? magnet
+                : (!torrentUrl.isEmpty() ? torrentUrl
+                : (!url.isEmpty() ? url
+                : (!infohash.isEmpty() ? TorrentNormalize.buildMagnet(infohash, p.optString("title", "Torrent"), null) : "")));
+        if (srcUrl.isEmpty()) throw new IllegalArgumentException("Magnet link, torrent URL, or infohash is required");
+        int fileIdx = p.optInt("fileIdx", -1);
+        synchronized (lock) {
+            for (Item it : items.values()) {
+                if ("torrent".equals(it.kind)
+                        && ((!infohash.isEmpty() && infohash.equalsIgnoreCase(it.infohash) && it.fileIdx == fileIdx)
+                            || srcUrl.equals(it.url))
+                        && !"error".equals(it.status) && !"cancelled".equals(it.status)
+                        && !"completed".equals(it.status) && !"done".equals(it.status)) {
+                    return toJson(it);
+                }
+            }
+            Item it = new Item();
+            it.id = UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+            it.title = safeName(p.optString("title", "Torrent download"));
+            it.url = srcUrl;
+            it.kind = "torrent";
+            it.type = "video/mp4";
+            it.infohash = infohash;
+            it.fileIdx = fileIdx;
+            it.format = p.optString("format", "");
+            it.total = Math.max(0L, p.optLong("size", 0L));
+            it.poster = p.optString("poster", "");
+            it.quality = p.optString("quality", "Auto");
+            it.adult = p.optBoolean("adult", false);
+            it.season = p.optInt("season", -1);
+            it.episode = p.optInt("episode", -1);
+            it.seriesTitle = p.optString("seriesTitle", "");
+            it.meta = p.optJSONObject("meta");
+            it.status = "queued";
+            it.createdAt = System.currentTimeMillis();
+            it.updatedAt = it.createdAt;
+            items.put(it.id, it);
+            persist(true);
+            JSONObject out = toJson(it);
+            pumpQueue();
+            return out;
+        }
+    }
+
     public JSONObject probeForPicker(JSONObject p) {
         JSONObject out = new JSONObject();
         try {
@@ -1225,6 +1432,12 @@ public class DownloadManager {
             cachePoster(it);
             if ("hls".equals(it.kind)) {
                 downloadHls(it, myGen);
+            } else if ("reading".equals(it.kind)) {
+                downloadReading(it, myGen);
+            } else if ("book".equals(it.kind)) {
+                downloadBook(it, myGen);
+            } else if ("torrent".equals(it.kind)) {
+                downloadTorrent(it, myGen);
             } else {
                 if (it.total <= 0) {
                     ProbeResult pr = inspectStream(it.url, it.ref, it.kind, it.headers);
@@ -1298,6 +1511,189 @@ public class DownloadManager {
                 it.localPoster = "/offline/" + it.id + "/poster" + ext;
             }
         } catch (Exception ignored) {}
+    }
+
+    private void downloadReading(final Item it, final long myGen) throws Exception {
+        if (it.pages.isEmpty()) throw new IOException("No reading pages queued");
+        final File dir = new File(root, it.id);
+        if (!dir.exists()) //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        final int count = it.pages.size();
+        synchronized (lock) {
+            if (it.doneSegs == null || it.doneSegs.length != count) {
+                it.doneSegs = new boolean[count];
+            }
+            it.segments = count;
+        }
+        final String[] pageNames = new String[count];
+        final AtomicInteger doneCount = new AtomicInteger(0);
+        for (int i = 0; i < count; i++) {
+            File[] existing = dir.listFiles();
+            String prefix = String.format(Locale.US, "p%04d.", i);
+            if (existing != null) {
+                for (File f : existing) {
+                    if (f.getName().startsWith(prefix) && f.length() > 128) {
+                        pageNames[i] = f.getName();
+                        it.doneSegs[i] = true;
+                        doneCount.incrementAndGet();
+                        break;
+                    }
+                }
+            }
+        }
+        final int conc = targetConcurrency(it, 2, 4);
+        final ExecutorService pool = Executors.newFixedThreadPool(conc);
+        final AtomicReference<Exception> firstErr = new AtomicReference<>();
+        final AtomicInteger cursor = new AtomicInteger(0);
+        final long startAt = System.currentTimeMillis();
+        final AtomicLong bytesSum = new AtomicLong(it.received);
+        List<Future<?>> futs = new ArrayList<>();
+        for (int w = 0; w < conc; w++) {
+            futs.add(pool.submit(new Runnable() {
+                @Override public void run() {
+                    while (!it.paused && !it.cancelled && it.gen == myGen && firstErr.get() == null) {
+                        int idx = cursor.getAndIncrement();
+                        if (idx >= count) break;
+                        if (it.doneSegs[idx] && pageNames[idx] != null) continue;
+                        String pageUrl = it.pages.get(idx);
+                        byte[] data = null;
+                        Exception lastEx = null;
+                        boolean[] lanes = new boolean[]{false, true};
+                        for (boolean direct : lanes) {
+                            try {
+                                data = fetchBytes(it, pageUrl, direct, 24 * 1024 * 1024);
+                                if (data != null && data.length > 64) break;
+                            } catch (Exception ex) {
+                                lastEx = ex;
+                            }
+                        }
+                        if (data == null || data.length <= 64) {
+                            firstErr.compareAndSet(null, lastEx != null ? lastEx : new IOException("Empty page " + idx));
+                            return;
+                        }
+                        String ext = detectImageExt(pageUrl, data);
+                        String fname = String.format(Locale.US, "p%04d%s", idx, ext);
+                        try {
+                            writeFile(new File(dir, fname), data);
+                        } catch (IOException ioe) {
+                            firstErr.compareAndSet(null, ioe);
+                            return;
+                        }
+                        pageNames[idx] = fname;
+                        it.doneSegs[idx] = true;
+                        int d = doneCount.incrementAndGet();
+                        long b = bytesSum.addAndGet(data.length);
+                        long elapsed = Math.max(1L, System.currentTimeMillis() - startAt);
+                        synchronized (lock) {
+                            it.segmentsDone = d;
+                            it.received = b;
+                            it.speed = (b * 1000L) / elapsed;
+                            it.activeWorkers = conc;
+                            it.updatedAt = System.currentTimeMillis();
+                            persist(false);
+                        }
+                    }
+                }
+            }));
+        }
+        try {
+            for (Future<?> f : futs) f.get();
+        } finally {
+            pool.shutdownNow();
+        }
+        if (it.gen != myGen || it.paused || it.cancelled) return;
+        if (firstErr.get() != null) throw firstErr.get();
+
+        JSONObject manifest = new JSONObject();
+        manifest.put("id", it.id);
+        manifest.put("title", it.title);
+        manifest.put("seriesTitle", it.seriesTitle);
+        manifest.put("readingSeriesId", it.readingSeriesId);
+        manifest.put("chapterId", it.chapterId);
+        manifest.put("chapterTitle", it.chapterTitle);
+        manifest.put("source", it.source);
+        manifest.put("adult", it.adult);
+        JSONArray pa = new JSONArray();
+        for (String pn : pageNames) {
+            if (pn != null) pa.put(pn);
+        }
+        manifest.put("pages", pa);
+        writeFile(new File(dir, "manifest.json"), manifest.toString(2).getBytes(StandardCharsets.UTF_8));
+        synchronized (lock) {
+            it.segmentsDone = count;
+            it.total = it.received;
+            persist(true);
+        }
+    }
+
+    private static String detectImageExt(String url, byte[] data) {
+        if (data != null && data.length >= 12) {
+            if ((data[0] & 0xff) == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') return ".png";
+            if (data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
+                    && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P') return ".webp";
+            if (data[0] == 'G' && data[1] == 'I' && data[2] == 'F') return ".gif";
+        }
+        String low = String.valueOf(url).toLowerCase(Locale.US).split("[?#]")[0];
+        if (low.endsWith(".png")) return ".png";
+        if (low.endsWith(".webp")) return ".webp";
+        if (low.endsWith(".gif")) return ".gif";
+        if (low.endsWith(".avif")) return ".avif";
+        return ".jpg";
+    }
+
+    private void downloadBook(final Item it, final long myGen) throws Exception {
+        if (booksBridge == null) throw new IOException("Books bridge not initialized");
+        BooksBridge.FetchedBook fb = booksBridge.resolveAndFetchBook(
+                it.source, it.url, it.format, it.title, it.adult);
+        if (it.gen != myGen || it.paused || it.cancelled) return;
+        File dir = new File(root, it.id);
+        if (!dir.exists()) //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        String fmt = fb.format != null && !fb.format.isEmpty() ? fb.format : "pdf";
+        synchronized (lock) {
+            it.format = fmt;
+            it.type = fb.mimeType;
+            it.total = fb.bytes.length;
+            it.received = fb.bytes.length;
+        }
+        writeFile(new File(dir, "media." + fmt), fb.bytes);
+        if (fb.chapters != null && fb.chapters.length() > 0) {
+            JSONObject cj = new JSONObject();
+            cj.put("title", fb.title);
+            cj.put("chapters", fb.chapters);
+            writeFile(new File(dir, "chapters.json"), cj.toString().getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
+    private void downloadTorrent(final Item it, final long myGen) throws Exception {
+        if (torrentEngine == null) throw new IOException("Torrent engine not initialized");
+        File dir = new File(root, it.id);
+        if (!dir.exists()) //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        File dest = new File(dir, "media" + extFor(it));
+        long written = torrentEngine.downloadToFile(
+                it.url, it.infohash, it.fileIdx, it.season, it.episode, dest,
+                new TorrentEngine.DownloadProgressCb() {
+                    @Override public void onProgress(long done, long total, long rate, boolean stopped) {
+                        synchronized (lock) {
+                            it.received = done;
+                            if (total > 0) it.total = total;
+                            it.speed = rate;
+                            it.activeWorkers = 1;
+                            if (total > 0 && rate > 0) it.eta = Math.max(0L, (total - done) / rate);
+                            it.updatedAt = System.currentTimeMillis();
+                            if (System.currentTimeMillis() - it.lastPersistAt > 2500L) {
+                                it.lastPersistAt = System.currentTimeMillis();
+                                persist(false);
+                            }
+                        }
+                    }
+                });
+        if (it.gen != myGen || it.paused || it.cancelled) return;
+        synchronized (lock) {
+            it.received = written > 0 ? written : dest.length();
+            it.total = it.received;
+        }
     }
 
     private int targetConcurrency(Item it, int minW, int maxW) {
@@ -2333,6 +2729,18 @@ public class DownloadManager {
             } else {
                 return false;
             }
+        } else if ("reading".equals(it.kind)) {
+            if ("manifest.json".equals(rel) || rel.matches("(?i)^p\\d{4}\\.(?:jpg|jpeg|png|webp|gif|avif)$")) {
+                file = new File(dir, rel);
+            } else {
+                return false;
+            }
+        } else if ("book".equals(it.kind)) {
+            if ("chapters.json".equals(rel) || rel.equals("media" + extFor(it))) {
+                file = new File(dir, rel);
+            } else {
+                return false;
+            }
         } else {
             if (!rel.equals("media" + extFor(it))) return false;
             file = new File(dir, rel);
@@ -2410,6 +2818,12 @@ public class DownloadManager {
         if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
         if (n.endsWith(".png")) return "image/png";
         if (n.endsWith(".webp")) return "image/webp";
+        if (n.endsWith(".gif")) return "image/gif";
+        if (n.endsWith(".avif")) return "image/avif";
+        if (n.endsWith(".pdf")) return "application/pdf";
+        if (n.endsWith(".epub")) return "application/epub+zip";
+        if (n.endsWith(".html") || n.endsWith(".htm")) return "text/html; charset=utf-8";
+        if (n.endsWith(".json")) return "application/json";
         return "application/octet-stream";
     }
 
@@ -2442,11 +2856,21 @@ public class DownloadManager {
     }
 
     private static String extFor(Item it) {
+        if ("book".equals(it.kind)) {
+            return "epub".equalsIgnoreCase(it.format) ? ".epub" : ".pdf";
+        }
         String ct = it.type == null ? "" : it.type.toLowerCase(Locale.US);
         if (ct.contains("webm")) return ".webm";
         if (ct.contains("matroska") || ct.contains("mkv")) return ".mkv";
         if (ct.contains("quicktime")) return ".mov";
-        String m = String.valueOf(it.url).replaceAll("(?i).*\\.(mp4|m4v|webm|mov|mkv|mp3|m4a|aac|flac|opus|ogg)(?:[?#].*)?$", "$1");
+        if (ct.contains("epub")) return ".epub";
+        if (ct.contains("pdf")) return ".pdf";
+        if ("torrent".equals(it.kind) && it.format != null && !it.format.isEmpty()) {
+            String f = it.format.toLowerCase(Locale.US);
+            if (!f.startsWith(".")) f = "." + f;
+            if (f.matches("\\.(mp4|m4v|mkv|webm|mov|avi|ts)$")) return f;
+        }
+        String m = String.valueOf(it.url).replaceAll("(?i).*\\.(mp4|m4v|webm|mov|mkv|mp3|m4a|aac|flac|opus|ogg|pdf|epub)(?:[?#].*)?$", "$1");
         if (m.length() <= 5 && !m.equals(it.url)) return "." + m.toLowerCase(Locale.US);
         return "audio".equals(it.kind) ? ".m4a" : ".mp4";
     }

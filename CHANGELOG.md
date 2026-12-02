@@ -1,9 +1,9 @@
 <div align="center">
-  <img src="assets/hero-banner.svg" alt="SuperBox 1.5.1" width="640">
+  <img src="assets/hero-banner.svg" alt="SuperBox 2.0.0" width="640">
   <h1>CHANGELOG</h1>
   <p><b>One box. Every screen.</b></p>
   <p>
-    <img alt="Version 1.5.1" src="https://img.shields.io/badge/release-v1.5.1-FFC105?style=flat-square&labelColor=0B0B0F">
+    <img alt="Version 2.0.0" src="https://img.shields.io/badge/release-v2.0.0-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Windows macOS Linux" src="https://img.shields.io/badge/desktop-Win%20%7C%20macOS%20%7C%20Linux-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Android and Android TV" src="https://img.shields.io/badge/mobile-Android%20%7C%20TV-FFC105?style=flat-square&labelColor=0B0B0F">
     <img alt="Offline ONNX AI" src="https://img.shields.io/badge/AI-offline%20ONNX-FFC105?style=flat-square&labelColor=0B0B0F">
@@ -14,6 +14,40 @@
 All notable changes to SuperBox are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/).
+
+## [2.0.0] - 2026-12-02
+
+### Added
+
+- **Unified Vivid Obsidian + Warm Gold Glass UI Across Desktop, Android Phone & Android TV**: Borderless `2:3` poster shelves (`Continue Watching`, `My Library`, `See All ›`), slim D-pad focusable left icon rail + centered top omnibox (paste `magnet:?`, `.torrent`, or video URL directly), split/stacked Detail view with TMDB graphic logos & `1–100` episode chunks, Full-Page 7-Tab Settings (Interface Zoom `80%–140%`, Live Subtitle Preview, Torrents & Debrid, Shield VPN, Downloads, Shortcuts, About), and translucent glass VPN control drawer.
+- **Native Multi-Source Torrent Streaming + Live Remux Across All Platforms**: Desktop (`webtorrent` + `ffmpeg-static`) and Android Phone / TV (`org.libtorrent4j:libtorrent4j:2.1.0-39` across `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` + `FFmpegKit` fMP4 live remux + Real-Debrid / AllDebrid / TorBox / custom Torznab support) with in-player live swarm HUD (`#pTorrentHud`), instant source switcher (`#pSourceSheet`), and automatic 60s idle cleanup.
+- **4-Source Reading Room Books & Native `PDF.js` / EPUB Reader**: Integrated `PDF Room`, `PDF Drive`, `OceanOfPDF`, and `ReadAnyBook` alongside MangaDex & WEBTOON on Desktop and Android (`BooksBridge.java` + bundled `PDF.js` v4 + pure Java ZIP EPUB chapter parser) with universal offline chapter/book downloads (`manifest.json`, `.pdf`, `.epub`) and Reading Room `18+` adult comic isolation (`NSFW_BOOK_RE`).
+- **Multi-Source Free Live TV Aggregator (`LiveTvAggregator`)**: Unified `Free-TV`, `iptv-org`, and `Shovo` streams filterable by country, category, and search query across Desktop and Android (download controls disabled for live channels).
+
+### Fixed
+
+- **Cloudflare Turnstile Verification Hang Eliminated**: Forced direct routing (`setProxy({ mode: 'direct' })`) during Turnstile checks on `persist:sb-books` (Desktop) and `MainActivity` verification WebView (Android), serialized per-host checks, and hydrated parsed catalogs directly from cleared HTML (`ingestVerifiedHtml`) in `< 500 ms` with zero duplicate fetches.
+- **Per-Device GPU & Memory Optimization**: Desktop WebGL2 Liquid Glass capped at `maxDpr: 1.25` and auto-paused on `#playerView` open/blur; Android Phone replaces continuous shader loops with GPU radial gradients and limits `backdrop-filter` strictly to stationary chrome; Android TV disables `backdrop-filter` completely with `transform`-only `<= 180 ms` D-pad focus transitions and `STRICT_ON_DEMAND` (`30s` idle cleanup) AI.
+- **Cross-Platform Packaging & Archive.org Query Precision**: Added `ffmpeg.exe` x64 emulation staging for Windows ARM64 (`desktop/torrent/remux.js` fallback), `x64ArchFiles` `ffmpeg-static` exemption for macOS Universal, direct CI release asset upload normalization, and Archive.org exact Lucene title matching + direct `btih` fast path.
+
+### Artifacts (SHA-256)
+
+| File | Size | SHA-256 |
+|---|---:|---|
+| `SuperBox-Setup-2.0.0-win-x64.exe` | 313,767,286 | `36c3e9d9a13c018bca0e210eca3aa968e01bdd9a753534b86a85e3cf2cba4af9` |
+| `SuperBox-Setup-2.0.0-win-arm64.exe` | — | Pending CI |
+| `SuperBox-2.0.0-mac-universal.dmg` | — | Pending CI |
+| `SuperBox-2.0.0-mac-universal.zip` | — | Pending CI |
+| `SuperBox-2.0.0-linux-x86_64.AppImage` | — | Pending CI |
+| `SuperBox-2.0.0-linux-amd64.deb` | — | Pending CI |
+| `SuperBox-2.0.0-linux-x86_64.rpm` | — | Pending CI |
+| `SuperBox-2.0.0-linux-x64.tar.gz` | — | Pending CI |
+| `SuperBox-2.0.0-linux-arm64.AppImage` | — | Pending CI |
+| `SuperBox-2.0.0-linux-arm64.deb` | — | Pending CI |
+| `SuperBox-2.0.0-linux-aarch64.rpm` | — | Pending CI |
+| `SuperBox-2.0.0-linux-arm64.tar.gz` | — | Pending CI |
+| `SuperBox-2.0.0.apk` | 294,813,163 | `e990b67b137f41f627b6a5951332295fbdabb7ceeba594cf208cb09bef0a307b` |
+| `SuperBox-TV-2.0.0.apk` | 294,874,603 | `85dcb7ac12cba31b226f3fe6c59df7ab3c9a8ca8c27217234e05b0c472fbc5b0` |
 
 ## [1.5.1] - 2026-12-01
 

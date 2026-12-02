@@ -6,6 +6,8 @@ node_modules/
 dist/
 shots/
 android/build/
+android/libs/torrent/
+android/libs/ffmpeg-deps/
 android/_backup_assets_*/
 *.blockmap
 *.idsig

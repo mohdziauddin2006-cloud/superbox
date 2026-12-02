@@ -651,6 +651,8 @@ const BOOKS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 const BOOKS_PRELOAD = path.join(__dirname, 'books-preload.js');
 const BOOKS_BAD_EXT_RE = /\.(?:exe|bat|cmd|msi|scr|vbs|vbe|ps1|js|jse|wsf|com|pif|jar|dll|sys|lnk|hta)(?:[?#"]|$)/i;
 const BOOK_VERIFY_URLS = {
+  pdfroom: 'https://pdfroom.com/',
+  pdfdrive: 'https://pdfdrive.com.co/',
   oceanofpdf: 'https://oceanofpdf.com/',
   readanybook: 'https://lib.readanybook.com/en/'
 };
@@ -659,6 +661,30 @@ let booksProxyCfg = { mode: 'direct' };
 let activeVerifyWin = null;
 const bookCaptureJobs = new Map();
 const bookDownloadHandlers = new Map();
+const booksHostLocks = new Map();
+
+function booksHostKey(targetUrl) {
+  try {
+    return new URL(String(targetUrl || '')).hostname.replace(/^www\./i, '').toLowerCase() || 'default';
+  } catch (e) {
+    return 'default';
+  }
+}
+
+async function runBooksHostSerialized(targetUrl, fn) {
+  const key = booksHostKey(targetUrl);
+  const prev = booksHostLocks.get(key) || Promise.resolve();
+  let release;
+  const next = new Promise(function (resolve) { release = resolve; });
+  booksHostLocks.set(key, prev.then(function () { return next; }, function () { return next; }));
+  try {
+    await prev.catch(function () {});
+    return await fn();
+  } finally {
+    release();
+    if (booksHostLocks.get(key) === next) booksHostLocks.delete(key);
+  }
+}
 
 function cleanChromeUa(rawUa) {
   return String(rawUa || BOOKS_UA)
@@ -793,7 +819,11 @@ async function electronFetchHtml(targetUrl, opts) {
   const ses = getBooksSession();
   const timeoutMs = Math.max(3000, Math.min(18000, Number(opts.timeoutMs) || 10000));
   const waitMs = Math.max(0, Math.min(4000, Number(opts.waitMs) || 400));
-  return new Promise(function (resolve) {
+  return runBooksHostSerialized(targetUrl, async function () {
+    /* Force direct routing on challenged/books verification probes so shared
+       WARP proxy IPs do not trigger Turnstile cooldown loops. */
+    try { await ses.setProxy({ mode: 'direct' }); } catch (e) {}
+    return new Promise(function (resolve) {
     let winOff = null;
     let settled = false;
     let timer = null;
@@ -874,6 +904,7 @@ async function electronFetchHtml(targetUrl, opts) {
     } catch (e) {
       finish({ ok: false, status: 0, error: String((e && e.message) || e) });
     }
+  });
   });
 }
 
@@ -1140,87 +1171,121 @@ async function openBookVerifyWindow(sourceId) {
     return { ok: false, busy: true, source: src, verifyUrl: verifyUrl };
   }
 
-  return new Promise(function (resolve) {
-    let settled = false;
-    let pollTimer = null;
-    let safetyTimer = null;
-    let cookieListener = null;
+  return runBooksHostSerialized(verifyUrl, async function () {
+    /* Always run Cloudflare Turnstile challenges direct (no proxy) so shared
+       WARP exit IPs never spin Turnstile trust checks in a loop. */
+    booksProxyCfg = { mode: 'direct' };
+    try { await ses.setProxy({ mode: 'direct' }); } catch (e) {}
 
-    const finish = function (res) {
-      if (settled) return;
-      settled = true;
-      if (pollTimer) clearInterval(pollTimer);
-      if (safetyTimer) clearTimeout(safetyTimer);
-      if (cookieListener) {
-        try { ses.cookies.removeListener('changed', cookieListener); } catch (e) {}
-      }
-      if (activeVerifyWin && !activeVerifyWin.isDestroyed()) {
-        try { activeVerifyWin.close(); } catch (e) {}
-      }
-      activeVerifyWin = null;
-      resolve(res);
-    };
+    return new Promise(function (resolve) {
+      let settled = false;
+      let checkInFlight = false;
+      let pollTimer = null;
+      let safetyTimer = null;
+      let cookieListener = null;
 
-    try {
-      const parentWin = (win && !win.isDestroyed()) ? win : undefined;
-      activeVerifyWin = new BrowserWindow({
-        parent: parentWin,
-        modal: false,
-        show: true,
-        width: 520,
-        height: 640,
-        center: true,
-        autoHideMenuBar: true,
-        backgroundColor: '#0b0e16',
-        title: 'SuperBox Source Verification \u2014 Complete Check to Continue',
-        webPreferences: {
-          session: ses,
-          preload: BOOKS_PRELOAD,
-          contextIsolation: true,
-          nodeIntegration: false,
-          sandbox: true,
-          spellcheck: false
+      const finish = function (res) {
+        if (settled) return;
+        settled = true;
+        if (pollTimer) clearInterval(pollTimer);
+        if (safetyTimer) clearTimeout(safetyTimer);
+        if (cookieListener) {
+          try { ses.cookies.removeListener('changed', cookieListener); } catch (e) {}
         }
-      });
-      activeVerifyWin.webContents.setWindowOpenHandler(function () { return { action: 'deny' }; });
-
-      const checkReady = async function () {
-        if (settled || !activeVerifyWin || activeVerifyWin.isDestroyed()) return;
-        try {
-          const curUrl = activeVerifyWin.webContents.getURL() || '';
-          if (!/^https?:/i.test(curUrl)) return;
-          const html = await activeVerifyWin.webContents.executeJavaScript('document.documentElement ? document.documentElement.outerHTML : ""').catch(function () { return ''; });
-          const txt = String(html || '');
-          const isGate = /just a moment|cf-chl|verify you are human|performing security verification|challenge-platform\/h\/|attention required/i.test(txt.slice(0, 5000));
-          if (!isGate && txt.length > 1000) {
-            const cks = await ses.cookies.get({ url: curUrl }).catch(function () { return []; });
-            const hasCf = cks.some(function (c) { return c && c.name === 'cf_clearance'; });
-            finish({ ok: true, verified: true, hasCfClearance: hasCf, source: src, verifyUrl: verifyUrl, finalUrl: curUrl });
-          }
-        } catch (e) {}
-      };
-
-      cookieListener = function (_ev, cookie, _cause, removed) {
-        if (!removed && cookie && cookie.name === 'cf_clearance') {
-          setTimeout(checkReady, 550);
+        if (activeVerifyWin && !activeVerifyWin.isDestroyed()) {
+          try { activeVerifyWin.close(); } catch (e) {}
         }
-      };
-      ses.cookies.on('changed', cookieListener);
-      activeVerifyWin.webContents.on('did-finish-load', function () { setTimeout(checkReady, 350); });
-      activeVerifyWin.on('closed', function () {
         activeVerifyWin = null;
-        finish({ ok: false, verified: false, cancelled: true, source: src, verifyUrl: verifyUrl });
-      });
-      safetyTimer = setTimeout(function () {
-        finish({ ok: false, verified: false, timeout: true, source: src, verifyUrl: verifyUrl });
-      }, 180000);
-      pollTimer = setInterval(checkReady, 1000);
-      activeVerifyWin.loadURL(verifyUrl).catch(function (e) {
+        resolve(res);
+      };
+
+      try {
+        const parentWin = (win && !win.isDestroyed()) ? win : undefined;
+        activeVerifyWin = new BrowserWindow({
+          parent: parentWin,
+          modal: false,
+          show: true,
+          width: 520,
+          height: 640,
+          center: true,
+          autoHideMenuBar: true,
+          backgroundColor: '#0b0e16',
+          title: 'SuperBox Source Verification \u2014 Complete Check to Continue',
+          webPreferences: {
+            session: ses,
+            preload: BOOKS_PRELOAD,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            spellcheck: false
+          }
+        });
+        activeVerifyWin.webContents.setWindowOpenHandler(function () { return { action: 'deny' }; });
+
+        const checkReady = async function () {
+          if (settled || checkInFlight || !activeVerifyWin || activeVerifyWin.isDestroyed()) return;
+          checkInFlight = true;
+          try {
+            const curUrl = activeVerifyWin.webContents.getURL() || '';
+            if (!/^https?:/i.test(curUrl)) return;
+            const html = await activeVerifyWin.webContents.executeJavaScript('document.documentElement ? document.documentElement.outerHTML : ""').catch(function () { return ''; });
+            const txt = String(html || '');
+            const isGate = /just a moment|cf-chl|verify you are human|performing security verification|challenge-platform\/h\/|attention required/i.test(txt.slice(0, 5000));
+            if (!isGate && txt.length > 1000) {
+              const cks = await ses.cookies.get({ url: curUrl }).catch(function () { return []; });
+              const hasCf = cks.some(function (c) { return c && c.name === 'cf_clearance'; });
+              const cookieStr = cks.map(function (c) { return c.name + '=' + (c.value || ''); }).join('; ');
+              try {
+                const ckHost = new URL(curUrl).hostname.toLowerCase();
+                if (cookieStr) {
+                  fetch('http://127.0.0.1:46901/ck', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ host: ckHost, cookie: cookieStr })
+                  }).catch(function () {});
+                }
+              } catch (e) {}
+              /* Return verified DOM HTML immediately so caller parses & paints
+                 Reading Room in <500ms with zero redundant second page fetch. */
+              finish({
+                ok: true,
+                verified: true,
+                hasCfClearance: hasCf,
+                source: src,
+                verifyUrl: verifyUrl,
+                finalUrl: curUrl,
+                html: txt,
+                cookies: cookieStr
+              });
+            }
+          } catch (e) {
+          } finally {
+            checkInFlight = false;
+          }
+        };
+
+        cookieListener = function (_ev, cookie, _cause, removed) {
+          if (!removed && cookie && cookie.name === 'cf_clearance') {
+            setTimeout(checkReady, 350);
+          }
+        };
+        ses.cookies.on('changed', cookieListener);
+        activeVerifyWin.webContents.on('did-finish-load', function () { setTimeout(checkReady, 250); });
+        activeVerifyWin.on('closed', function () {
+          activeVerifyWin = null;
+          finish({ ok: false, verified: false, cancelled: true, source: src, verifyUrl: verifyUrl });
+        });
+        safetyTimer = setTimeout(function () {
+          finish({ ok: false, verified: false, timeout: true, source: src, verifyUrl: verifyUrl });
+        }, 180000);
+        pollTimer = setInterval(checkReady, 800);
+        activeVerifyWin.loadURL(verifyUrl).catch(function (e) {
+          finish({ ok: false, verified: false, source: src, verifyUrl: verifyUrl, error: String((e && e.message) || e) });
+        });
+      } catch (e) {
         finish({ ok: false, verified: false, source: src, verifyUrl: verifyUrl, error: String((e && e.message) || e) });
-      });
-    } catch (e) {
-      finish({ ok: false, verified: false, source: src, verifyUrl: verifyUrl, error: String((e && e.message) || e) });
-    }
+      }
+    });
   });
 }
 

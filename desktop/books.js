@@ -17,6 +17,8 @@ const MAX_TEMP_CACHE_BYTES = 300 * 1024 * 1024;
 const prepareJobs = new Map();
 
 const VERIFY_URLS = {
+  pdfroom: 'https://pdfroom.com/',
+  pdfdrive: 'https://pdfdrive.com.co/',
   oceanofpdf: 'https://oceanofpdf.com/',
   readanybook: 'https://lib.readanybook.com/en/'
 };
@@ -52,11 +54,34 @@ const PDFROOM_ADULT_CATS = [
 
 const BAD_EXT_RE = /\.(?:exe|bat|cmd|msi|scr|vbs|vbe|ps1|js|jse|wsf|com|pif|jar|dll|sys|lnk|hta)(?:[?#"]|$)/i;
 const ZIP_EXEC_RE = /\.(?:exe|bat|cmd|msi|scr|vbs|vbe|ps1|jse|wsf|com|pif|jar|dll|sys|lnk|hta|sh|appimage|dmg|pkg|deb|rpm)$/i;
-const NSFW_BOOK_RE = /\b(?:erotica|erotic|nsfw|18\+|xxx|porn|porn\s*comics?|velamma|savita\s*bhabhi|hentai|smut|kamasutra|kama\s+sutra|bdsm|fetish|playboy|penthouse|adult\s+only|explicit\s+sex|sex\s+positions|naughty\s+or\s+nice|shamelessly|dark\s+erotica|sex\s+stories|incognitymous)\b/i;
+const NSFW_BOOK_RE = /(?:^|[^a-z0-9])(?:savita|savita[-_\s]*bhabhi|velamma|kirtu|miss[-_\s]*ritu|guddi|rosy|bhabhi|indian[-_\s]*porn|kamasutra|kama[-_\s]*sutra|erotica|erotic|smut|porn|porn[-_\s]*comics?|hentai|doujin|doujinshi|ecchi|xxx|nsfw|18\+|adult[-_\s]*only|bdsm|milf|incest|taboo|uncensored|playboy|penthouse|fetish|explicit[-_\s]*sex|sex[-_\s]*positions|sex[-_\s]*stories|naughty[-_\s]*or[-_\s]*nice|shamelessly|dark[-_\s]*erotica|incognitymous)(?:$|[^a-z0-9])/i;
 
 const browseCache = new Map();
 const detailCache = new Map();
 const fileCache = new Map();
+const hostFetchLocks = new Map();
+
+function serializeByHost(url, fn) {
+  let host = 'default';
+  try { host = new URL(String(url || '')).hostname.replace(/^www\./i, '').toLowerCase() || 'default'; } catch (e) {}
+  const prev = hostFetchLocks.get(host) || Promise.resolve();
+  let release;
+  const next = new Promise((resolve) => { release = resolve; });
+  hostFetchLocks.set(host, prev.then(() => next, () => next));
+  return prev.catch(() => {}).then(() => fn()).finally(() => {
+    release();
+    if (hostFetchLocks.get(host) === next) hostFetchLocks.delete(host);
+  });
+}
+
+function extractSlug(rawUrl) {
+  try {
+    const p = decodeURIComponent(new URL(String(rawUrl || '')).pathname || '');
+    return p.replace(/^\/+|\/+$/g, '');
+  } catch (e) {
+    return String(rawUrl || '');
+  }
+}
 
 function pickUA(idx) {
   return USER_AGENTS[Math.abs(Number(idx) || 0) % USER_AGENTS.length];
@@ -123,8 +148,11 @@ function isCfGate(html) {
 }
 
 function isAdultEntry(item) {
+  const rawSlug = (item && item.slug) || extractSlug(item && item.url);
   const hay = [
     item && item.title,
+    rawSlug,
+    String(rawSlug || '').replace(/[-_/]+/g, ' '),
     item && item.author,
     item && item.genre,
     item && item.desc,
@@ -196,58 +224,60 @@ async function fetchBinaryViaSession(url, opts) {
 }
 
 async function fetchHtml(url, referer, opts) {
-  const o = opts || {};
-  const cfGuarded = isCfGuardedUrl(url);
-  const effTimeout = o.timeoutMs || (cfGuarded ? CF_SOURCE_TIMEOUT_MS : SOURCE_TIMEOUT_MS);
-  if (typeof global.__superboxBooksFetch === 'function' && !o.forceBrowser) {
-    try {
-      const r = await global.__superboxBooksFetch(url, {
+  return serializeByHost(url, async () => {
+    const o = opts || {};
+    const cfGuarded = isCfGuardedUrl(url);
+    const effTimeout = o.timeoutMs || (cfGuarded ? CF_SOURCE_TIMEOUT_MS : SOURCE_TIMEOUT_MS);
+    if (typeof global.__superboxBooksFetch === 'function' && !o.forceBrowser) {
+      try {
+        const r = await global.__superboxBooksFetch(url, {
+          referer,
+          timeoutMs: effTimeout,
+          headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }
+        });
+        if (r && r.ok && r.buf && r.buf.length > 200) {
+          const txt = r.buf.toString('utf8');
+          if (!isCfGate(txt)) return txt;
+        }
+      } catch (e) {}
+    }
+
+    /* NEVER mix Node fetch/undici with cf_clearance cookies on Cloudflare-guarded hosts. */
+    if (!o.forceBrowser && !cfGuarded) {
+      try {
+        const res = await httpRequest(url, { referer, timeoutMs: effTimeout });
+        if (res.ok) {
+          const text = await res.text();
+          if (!isCfGate(text) && text.length > 200) return text;
+        }
+      } catch (e) {}
+    }
+
+    if (typeof global.__superboxElectronFetchHtml === 'function') {
+      const off = await global.__superboxElectronFetchHtml(url, {
         referer,
         timeoutMs: effTimeout,
-        headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }
+        waitSelector: o.waitSelector,
+        waitMs: o.waitMs,
+        clickSelector: o.clickSelector
       });
-      if (r && r.ok && r.buf && r.buf.length > 200) {
-        const txt = r.buf.toString('utf8');
-        if (!isCfGate(txt)) return txt;
+      if (off && off.ok && off.html && !off.blocked && !isCfGate(off.html)) {
+        return off.html;
       }
-    } catch (e) {}
-  }
-
-  /* NEVER mix Node fetch/undici with cf_clearance cookies on Cloudflare-guarded hosts. */
-  if (!o.forceBrowser && !cfGuarded) {
-    try {
-      const res = await httpRequest(url, { referer, timeoutMs: effTimeout });
-      if (res.ok) {
-        const text = await res.text();
-        if (!isCfGate(text) && text.length > 200) return text;
+      if (off && off.blocked) {
+        throw Object.assign(new Error('Cloudflare anti-bot challenge active'), { blocked: true });
       }
-    } catch (e) {}
-  }
-
-  if (typeof global.__superboxElectronFetchHtml === 'function') {
-    const off = await global.__superboxElectronFetchHtml(url, {
-      referer,
-      timeoutMs: effTimeout,
-      waitSelector: o.waitSelector,
-      waitMs: o.waitMs,
-      clickSelector: o.clickSelector
-    });
-    if (off && off.ok && off.html && !off.blocked && !isCfGate(off.html)) {
-      return off.html;
+    } else if (!cfGuarded && typeof global.__superboxFetchHtml === 'function') {
+      const off = await global.__superboxFetchHtml(url, { referer, timeoutMs: effTimeout });
+      if (off && off.ok && off.html && !off.blocked && !isCfGate(off.html)) {
+        return off.html;
+      }
+      if (off && off.blocked) {
+        throw Object.assign(new Error('Cloudflare anti-bot challenge active'), { blocked: true });
+      }
     }
-    if (off && off.blocked) {
-      throw Object.assign(new Error('Cloudflare anti-bot challenge active'), { blocked: true });
-    }
-  } else if (!cfGuarded && typeof global.__superboxFetchHtml === 'function') {
-    const off = await global.__superboxFetchHtml(url, { referer, timeoutMs: effTimeout });
-    if (off && off.ok && off.html && !off.blocked && !isCfGate(off.html)) {
-      return off.html;
-    }
-    if (off && off.blocked) {
-      throw Object.assign(new Error('Cloudflare anti-bot challenge active'), { blocked: true });
-    }
-  }
-  throw Object.assign(new Error(cfGuarded ? 'Cloudflare verification required' : 'Source returned HTTP 403 or unreachable'), { blocked: cfGuarded });
+    throw Object.assign(new Error(cfGuarded ? 'Cloudflare verification required' : 'Source returned HTTP 403 or unreachable'), { blocked: cfGuarded });
+  });
 }
 
 function attrOf(tag, name) {
@@ -316,12 +346,14 @@ function parsePdfRoomCards(html, base, limit) {
       source: 'pdfroom',
       sourceName: 'PDF Room',
       title: title.slice(0, 140),
+      slug: extractSlug(itemUrl),
       author: '',
       cover,
       url: itemUrl,
       format: 'PDF',
       formats: ['PDF'],
       tags: tagMatches,
+      desc: stripTags(block).slice(0, 220),
       genre: meta || tagMatches.slice(0, 3).join(' · ') || 'PDF · PDF Room',
       ref: base + '/'
     });
@@ -457,6 +489,43 @@ async function detailPdfRoom(bookUrl) {
   };
 }
 
+function parsePdfDriveCards(html, base) {
+  const baseRoot = base || 'https://pdfdrive.com.co';
+  const items = [];
+  const seen = new Set();
+  const cardRe = /<div class="bav bav1">([\s\S]*?)(?=<div class="bav bav1">|<div class="paginador"|<footer|$)/gi;
+  let m;
+  while ((m = cardRe.exec(String(html || ''))) && items.length < 36) {
+    const block = m[1];
+    const lm = /<a\b[^>]*href="(https:\/\/pdfdrive\.com\.co\/[^"]+)"[^>]*title="([^"]*)"/i.exec(block)
+      || /<a\b[^>]*href="([^"]+)"/i.exec(block);
+    if (!lm) continue;
+    const itemUrl = absUrl(lm[1], baseRoot);
+    if (!itemUrl || seen.has(itemUrl) || /\/category\/|\/tag\//i.test(itemUrl)) continue;
+    seen.add(itemUrl);
+    const spanT = /<span class="title">([\s\S]*?)<\/span>/i.exec(block);
+    const title = stripTags(spanT ? spanT[1] : (lm[2] || '')).replace(/\s+PDF$/i, '').trim();
+    if (!title) continue;
+    const cover = firstImgSrc(block, baseRoot, true);
+    items.push({
+      id: Buffer.from(itemUrl).toString('base64url'),
+      source: 'pdfdrive',
+      sourceName: 'PDF Drive',
+      title,
+      slug: extractSlug(itemUrl),
+      author: '',
+      cover,
+      url: itemUrl,
+      desc: stripTags(block).slice(0, 220),
+      format: 'PDF',
+      formats: ['PDF'],
+      genre: 'PDF · PDF Drive',
+      ref: baseRoot + '/'
+    });
+  }
+  return items;
+}
+
 async function browsePdfDrive(q, page, adult) {
   const p = Math.max(1, Number(page) || 1);
   const base = 'https://pdfdrive.com.co';
@@ -470,37 +539,7 @@ async function browsePdfDrive(q, page, adult) {
     url = base + '/page/' + p + '/';
   }
   const html = await fetchHtml(url, base + '/');
-  const items = [];
-  const seen = new Set();
-  const cardRe = /<div class="bav bav1">([\s\S]*?)(?=<div class="bav bav1">|<div class="paginador"|<footer|$)/gi;
-  let m;
-  while ((m = cardRe.exec(html)) && items.length < 36) {
-    const block = m[1];
-    const lm = /<a\b[^>]*href="(https:\/\/pdfdrive\.com\.co\/[^"]+)"[^>]*title="([^"]*)"/i.exec(block)
-      || /<a\b[^>]*href="([^"]+)"/i.exec(block);
-    if (!lm) continue;
-    const itemUrl = absUrl(lm[1], base);
-    if (!itemUrl || seen.has(itemUrl) || /\/category\/|\/tag\//i.test(itemUrl)) continue;
-    seen.add(itemUrl);
-    const spanT = /<span class="title">([\s\S]*?)<\/span>/i.exec(block);
-    const title = stripTags(spanT ? spanT[1] : (lm[2] || '')).replace(/\s+PDF$/i, '').trim();
-    if (!title) continue;
-    const cover = firstImgSrc(block, base, true);
-    items.push({
-      id: Buffer.from(itemUrl).toString('base64url'),
-      source: 'pdfdrive',
-      sourceName: 'PDF Drive',
-      title,
-      author: '',
-      cover,
-      url: itemUrl,
-      format: 'PDF',
-      formats: ['PDF'],
-      genre: 'PDF · PDF Drive',
-      ref: base + '/'
-    });
-  }
-  return items;
+  return parsePdfDriveCards(html, base);
 }
 
 async function detailPdfDrive(bookUrl) {
@@ -565,6 +604,44 @@ async function detailPdfDrive(bookUrl) {
   };
 }
 
+function parseOceanOfPdfCards(html, base) {
+  const baseRoot = base || 'https://oceanofpdf.com';
+  const items = [];
+  const seen = new Set();
+  const artRe = /<article\b[^>]*>([\s\S]*?)<\/article>/gi;
+  let m;
+  while ((m = artRe.exec(String(html || ''))) && items.length < 24) {
+    const block = m[1];
+    const linkM = /<h[1-4][^>]*class="[^"]*entry-title[^"]*"[^>]*>[\s\S]*?<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block)
+      || /<a\b[^>]*rel="bookmark"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
+    if (!linkM) continue;
+    const itemUrl = absUrl(linkM[1], baseRoot);
+    if (!itemUrl || seen.has(itemUrl)) continue;
+    seen.add(itemUrl);
+    const rawTitle = stripTags(linkM[2]).replace(/^\[(?:PDF|EPUB)[^\]]*\]\s*/i, '').trim();
+    if (!rawTitle) continue;
+    const cover = firstImgSrc(block, baseRoot, true);
+    const fmts = /\bEPUB\b/i.test(block) ? ['PDF', 'EPUB'] : ['PDF'];
+    const authM = /Author:\s*<[^>]*>([^<]+)</i.exec(block) || /by\s+<a[^>]*>([^<]+)</i.exec(block);
+    items.push({
+      id: Buffer.from(itemUrl).toString('base64url'),
+      source: 'oceanofpdf',
+      sourceName: 'OceanofPDF',
+      title: rawTitle,
+      slug: extractSlug(itemUrl),
+      author: authM ? stripTags(authM[1]) : '',
+      cover,
+      url: itemUrl,
+      desc: stripTags(block).slice(0, 220),
+      format: fmts[0],
+      formats: fmts,
+      genre: 'Book · OceanofPDF',
+      ref: baseRoot + '/'
+    });
+  }
+  return items;
+}
+
 async function browseOceanOfPdf(q, page, adult) {
   const p = Math.max(1, Number(page) || 1);
   const base = 'https://oceanofpdf.com';
@@ -573,38 +650,7 @@ async function browseOceanOfPdf(q, page, adult) {
     ? (base + '/page/' + p + '/?s=' + encodeURIComponent(queryText))
     : (p > 1 ? (base + '/recently-added/page/' + p + '/') : (base + '/'));
   const html = await fetchHtml(url, base + '/');
-  const items = [];
-  const seen = new Set();
-  const artRe = /<article\b[^>]*>([\s\S]*?)<\/article>/gi;
-  let m;
-  while ((m = artRe.exec(html)) && items.length < 24) {
-    const block = m[1];
-    const linkM = /<h[1-4][^>]*class="[^"]*entry-title[^"]*"[^>]*>[\s\S]*?<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block)
-      || /<a\b[^>]*rel="bookmark"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
-    if (!linkM) continue;
-    const itemUrl = absUrl(linkM[1], base);
-    if (!itemUrl || seen.has(itemUrl)) continue;
-    seen.add(itemUrl);
-    const rawTitle = stripTags(linkM[2]).replace(/^\[(?:PDF|EPUB)[^\]]*\]\s*/i, '').trim();
-    if (!rawTitle) continue;
-    const cover = firstImgSrc(block, base, true);
-    const fmts = /\bEPUB\b/i.test(block) ? ['PDF', 'EPUB'] : ['PDF'];
-    const authM = /Author:\s*<[^>]*>([^<]+)</i.exec(block) || /by\s+<a[^>]*>([^<]+)</i.exec(block);
-    items.push({
-      id: Buffer.from(itemUrl).toString('base64url'),
-      source: 'oceanofpdf',
-      sourceName: 'OceanofPDF',
-      title: rawTitle,
-      author: authM ? stripTags(authM[1]) : '',
-      cover,
-      url: itemUrl,
-      format: fmts[0],
-      formats: fmts,
-      genre: 'Book · OceanofPDF',
-      ref: base + '/'
-    });
-  }
-  return items;
+  return parseOceanOfPdfCards(html, base);
 }
 
 async function detailOceanOfPdf(bookUrl) {
@@ -675,9 +721,11 @@ function parseReadAnyBookCards(html, base) {
       source: 'readanybook',
       sourceName: 'ReadAnyBook',
       title: title.slice(0, 140),
+      slug: extractSlug(itemUrl),
       author: authM ? stripTags(authM[1]) : '',
       cover: firstImgSrc(block, base, true),
       url: itemUrl,
+      desc: stripTags(block).slice(0, 220),
       format: 'EPUB',
       formats: ['EPUB', 'PDF', 'HTML'],
       genre: 'Book · ReadAnyBook',
@@ -700,19 +748,22 @@ async function browseReadAnyBook(q, page, adult) {
         { base: 'https://www.readanybook.com/en/', url: 'https://www.readanybook.com/en/' + (p > 1 ? ('?page=' + p) : '') }
       ];
 
-  const settled = await Promise.allSettled(targets.map(async (t) => {
-    const html = await fetchHtml(t.url, t.base, { timeoutMs: CF_SOURCE_TIMEOUT_MS });
-    const list = parseReadAnyBookCards(html, new URL(t.base).origin);
-    if (!list.length) throw new Error('ReadAnyBook returned 0 cards');
-    return list;
-  }));
-  for (const s of settled) {
-    if (s.status === 'fulfilled' && Array.isArray(s.value) && s.value.length) return s.value;
+  /* Probe mirrors sequentially to avoid triggering concurrent Cloudflare Turnstiles. */
+  let lastErr = null;
+  let blockedErr = null;
+  for (const t of targets) {
+    try {
+      const html = await fetchHtml(t.url, t.base, { timeoutMs: CF_SOURCE_TIMEOUT_MS });
+      const list = parseReadAnyBookCards(html, new URL(t.base).origin);
+      if (list.length) return list;
+      lastErr = new Error('ReadAnyBook returned 0 cards');
+    } catch (err) {
+      if (err && err.blocked && !blockedErr) blockedErr = err;
+      if (!lastErr) lastErr = err;
+    }
   }
-  const blockedErr = settled.find((s) => s.status === 'rejected' && s.reason && s.reason.blocked);
-  if (blockedErr) throw blockedErr.reason;
-  const firstErr = settled.find((s) => s.status === 'rejected');
-  if (firstErr) throw firstErr.reason;
+  if (blockedErr) throw blockedErr;
+  if (lastErr) throw lastErr;
   return [];
 }
 
@@ -925,19 +976,84 @@ function clearCache(sourceId) {
   }
 }
 
+function parseCardsForSource(src, html, pageUrl) {
+  const s = String(src || '').toLowerCase();
+  const origin = (() => {
+    try { return new URL(String(pageUrl || '')).origin; } catch (e) { return ''; }
+  })();
+  if (s === 'pdfroom') return parsePdfRoomCards(html, origin || 'https://pdfroom.com', 30);
+  if (s === 'pdfdrive') return parsePdfDriveCards(html, origin || 'https://pdfdrive.com.co');
+  if (s === 'oceanofpdf') return parseOceanOfPdfCards(html, origin || 'https://oceanofpdf.com');
+  if (s === 'readanybook') return parseReadAnyBookCards(html, origin || 'https://lib.readanybook.com');
+  return [];
+}
+
+function ingestVerifiedHtml(sourceId, html, pageUrl, opts) {
+  const o = opts || {};
+  const mapped = resolveSourceAndCategory(sourceId, o.category);
+  const src = mapped.src === 'all' ? 'oceanofpdf' : mapped.src;
+  const adult = String(o.adult || '0') === '1' || o.adult === true;
+  if (!html || typeof html !== 'string') {
+    return { ok: false, source: src, category: mapped.cat, items: [], count: 0 };
+  }
+  const parsed = parseCardsForSource(src, html, pageUrl);
+  const items = [];
+  const seen = new Set();
+  for (const it of parsed) {
+    if (!it || !it.url || seen.has(it.url)) continue;
+    const nsfw = isAdultEntry(it);
+    if (!adult && nsfw) continue;
+    seen.add(it.url);
+    items.push(Object.assign({}, it, { adult: !!adult }));
+  }
+  if (items.length > 0) {
+    const payload = {
+      ok: true,
+      source: src,
+      category: mapped.cat,
+      q: '',
+      page: 1,
+      adult,
+      hasMore: items.length >= 6,
+      blocked: false,
+      verifyUrl: '',
+      items,
+      sources: [{ id: src, ok: true, blocked: false, verifyUrl: '', count: items.length, error: '' }]
+    };
+    const key = src + '|' + mapped.cat + '||1|' + (adult ? '1' : '0');
+    browseCache.set(key, { ts: Date.now(), data: payload });
+    if (mapped.cat) {
+      browseCache.set(src + '|||1|' + (adult ? '1' : '0'), { ts: Date.now(), data: Object.assign({}, payload, { category: '' }) });
+    }
+  } else {
+    clearCache(src);
+  }
+  return { ok: true, source: src, category: mapped.cat, adult, items, count: items.length };
+}
+
 async function detail(opts) {
   const o = opts || {};
   const mapped = resolveSourceAndCategory(o.source, o.category);
   const src = mapped.src === 'all' ? 'pdfroom' : mapped.src;
   const bookUrl = String(o.url || '').trim();
+  const adult = String(o.adult || '0') === '1' || o.adult === true;
   if (!/^https?:\/\//i.test(bookUrl)) throw new Error('Book URL is required');
+  if (!adult && (NSFW_BOOK_RE.test(bookUrl) || NSFW_BOOK_RE.test(extractSlug(bookUrl)))) {
+    throw Object.assign(new Error('Restricted title'), { restricted: true });
+  }
   const key = src + '|' + bookUrl;
   const cached = detailCache.get(key);
-  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) return cached.data;
+  if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
+    if (!adult && isAdultEntry(cached.data)) throw Object.assign(new Error('Restricted title'), { restricted: true });
+    return cached.data;
+  }
 
   const adapter = ADAPTER_MAP[src] || ADAPTER_MAP.pdfroom;
   const data = await adapter.detail(bookUrl);
   detailCache.set(key, { ts: Date.now(), data });
+  if (!adult && isAdultEntry(data)) {
+    throw Object.assign(new Error('Restricted title'), { restricted: true });
+  }
   return data;
 }
 
@@ -1719,10 +1835,13 @@ module.exports = {
   PDFROOM_NORMAL_CATS,
   PDFROOM_ADULT_CATS,
   MIN_BOOK_BYTES,
+  NSFW_BOOK_RE,
+  extractSlug,
   verifyUrlFor,
   clearCache,
   browse,
   detail,
+  ingestVerifiedHtml,
   isAdultEntry,
   validateFileBufferHeader,
   resolveAndFetchBook,

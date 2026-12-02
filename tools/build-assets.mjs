@@ -106,7 +106,8 @@ for (const rel of files) {
   const dst = path.join(outDir, rel);
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   const name = path.basename(rel);
-  if (rel.endsWith('.js')) {
+  const relPosix = rel.replace(/\\/g, '/');
+  if (rel.endsWith('.js') && !relPosix.startsWith('vendor/')) {
     let payload;
     if (OBFUSCATE.has(name)) {
       const tmp = dst + '.obf.js';

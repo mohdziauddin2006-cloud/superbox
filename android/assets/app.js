@@ -48,6 +48,121 @@
   var dashEngine = null;
   var scriptPromises = {};
   var HOME_KEY = "sb.home.v2";
+  var ZOOM_KEY = "sb.zoom.v2";
+  var SUB_STYLE_KEY = "sb.substyle.v2";
+  var CW_KEY = "sb.cw.v1";
+  var FAV_KEY = "sb.fav.v1";
+
+  function getZoomPct() {
+    var v = Number(prefGet(ZOOM_KEY) || 100);
+    return isFinite(v) ? Math.max(80, Math.min(140, v)) : 100;
+  }
+  function applyInterfaceZoom(pct) {
+    var z = Math.max(80, Math.min(140, Number(pct) || 100));
+    prefSet(ZOOM_KEY, z);
+    document.documentElement.style.fontSize = (16 * (z / 100)).toFixed(2) + "px";
+    return z;
+  }
+  function getSubStyle() {
+    try {
+      var raw = JSON.parse(prefGet(SUB_STYLE_KEY) || "{}");
+      return {
+        size: Math.max(80, Math.min(165, Number(raw.size) || 105)),
+        color: raw.color || "#ffffff",
+        bg: raw.bg || "rgba(0, 0, 0, 0.65)",
+        edge: raw.edge || "0 2px 4px rgba(0, 0, 0, 0.9)"
+      };
+    } catch (e) {
+      return { size: 105, color: "#ffffff", bg: "rgba(0, 0, 0, 0.65)", edge: "0 2px 4px rgba(0, 0, 0, 0.9)" };
+    }
+  }
+  function applySubtitleStyle(cfg) {
+    var c = Object.assign(getSubStyle(), cfg || {});
+    prefSet(SUB_STYLE_KEY, JSON.stringify(c));
+    var r = document.documentElement.style;
+    r.setProperty("--sb-sub-size", c.size + "%");
+    r.setProperty("--sb-sub-color", c.color);
+    r.setProperty("--sb-sub-bg", c.bg);
+    r.setProperty("--sb-sub-edge", c.edge);
+    return c;
+  }
+  function readJsonArr(k) {
+    try { var a = JSON.parse(prefGet(k) || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+  }
+  function getContinueWatching() {
+    return readJsonArr(CW_KEY).filter(function (x) { return x && !x.adult; }).slice(0, 14);
+  }
+  function saveContinueWatching(pb, pos, dur) {
+    if (!pb || !pb.item || !pb.item.id || pb.live || pb.trailer) return;
+    if (String(S.activeSection || "").indexOf("adult") >= 0) return;
+    var list = readJsonArr(CW_KEY).filter(function (x) { return x && String(x.id) !== String(pb.item.id); });
+    var pct = (dur > 10 && pos > 0) ? Math.min(96, Math.max(2, Math.round((pos / dur) * 100))) : 5;
+    list.unshift({
+      id: String(pb.item.id),
+      dp: pb.item.dp || (pb.subject && pb.subject.detailPath) || "",
+      t: pb.item.t || pb.title || "Title",
+      poster: pb.poster || pb.item.poster || "",
+      se: pb.se || 0,
+      ep: pb.ep || 0,
+      pos: Math.floor(pos || 0),
+      dur: Math.floor(dur || 0),
+      pct: pct,
+      at: Date.now()
+    });
+    prefSet(CW_KEY, JSON.stringify(list.slice(0, 18)));
+  }
+  function removeContinueWatching(id) {
+    var next = readJsonArr(CW_KEY).filter(function (x) { return x && String(x.id) !== String(id); });
+    prefSet(CW_KEY, JSON.stringify(next));
+  }
+  function getFavorites() {
+    return readJsonArr(FAV_KEY).filter(function (x) { return x && !x.adult; }).slice(0, 24);
+  }
+  function isFavorite(id) {
+    return readJsonArr(FAV_KEY).some(function (x) { return x && String(x.id) === String(id); });
+  }
+  function toggleFavorite(item) {
+    if (!item || !item.id) return false;
+    var list = readJsonArr(FAV_KEY);
+    var exists = list.some(function (x) { return x && String(x.id) === String(item.id); });
+    if (exists) {
+      list = list.filter(function (x) { return x && String(x.id) !== String(item.id); });
+    } else {
+      list.unshift({ id: String(item.id), dp: item.dp || "", t: item.t || item.title || "Title", poster: item.poster || "", bg: item.bg || "", year: item.year || "", rating: item.rating || "" });
+    }
+    prefSet(FAV_KEY, JSON.stringify(list.slice(0, 40)));
+    return !exists;
+  }
+  var tmdbLogoCache = new Map();
+  async function fetchTmdbLogo(s, item) {
+    var title = (s && s.title) || (item && item.t) || "";
+    var tmdbId = (s && (s.tmdbId || s.tmdb_id)) || (item && item.tmdbId) || "";
+    var mediaType = (s && Number(s.subjectType) === 1) ? "movie" : "tv";
+    var cacheKey = tmdbId ? (mediaType + ":" + tmdbId) : ("q:" + title);
+    if (tmdbLogoCache.has(cacheKey)) return tmdbLogoCache.get(cacheKey);
+    try {
+      var idUse = tmdbId;
+      if (!idUse && title) {
+        var sr = await fetch(withToken("/tmdb/3/search/multi?query=" + enc(title)));
+        if (sr.ok) {
+          var sj = await sr.json();
+          var hit = (sj && sj.results || []).filter(function (r) { return r && (r.media_type === "movie" || r.media_type === "tv"); })[0];
+          if (hit) { idUse = hit.id; mediaType = hit.media_type; }
+        }
+      }
+      if (!idUse) { tmdbLogoCache.set(cacheKey, ""); return ""; }
+      var ir = await fetch(withToken("/tmdb/3/" + mediaType + "/" + enc(idUse) + "/images?include_image_language=en,null"));
+      if (!ir.ok) { tmdbLogoCache.set(cacheKey, ""); return ""; }
+      var ij = await ir.json();
+      var logo = ((ij && ij.logos) || []).filter(function (l) { return l && l.file_path; })[0];
+      var url = logo ? ("https://image.tmdb.org/t/p/w500" + logo.file_path) : "";
+      tmdbLogoCache.set(cacheKey, url);
+      return url;
+    } catch (e) {
+      tmdbLogoCache.set(cacheKey, "");
+      return "";
+    }
+  }
 
   var view = document.getElementById("view");
   var detail = document.getElementById("detail");
@@ -821,11 +936,24 @@
     };
   }
 
+  function cwCardsHtml(list) {
+    return (list || []).map(function (it) {
+      var sub = it.ep > 0 ? ("S" + (it.se || 1) + " · E" + it.ep) : "Resume";
+      return '<article class="card" data-id="' + esc(it.id) + '" tabindex="0">' +
+        '<div class="poster"><span class="ph">' + esc(initials(it.t)) + '</span>' +
+        (it.poster ? '<img src="' + imgUrl(it.poster) + '" alt="' + esc(it.t) + '" loading="lazy" decoding="async" onerror="SBIMG(this)">' : '') +
+        '<button type="button" class="cw-rm" data-cw-rm="' + esc(it.id) + '" aria-label="Remove from Continue Watching">×</button>' +
+        '<div class="cw-bar"><i style="width:' + Math.max(4, Math.min(98, it.pct || 8)) + '%"></i></div>' +
+        '</div><div class="card-title">' + esc(it.t) + '</div><div class="card-sub">' + esc(sub) + '</div></article>';
+    }).join("");
+  }
+
   function homeMarkup() {
+    var tvCap = document.documentElement.classList.contains("tv-mode") ? 14 : 20;
     var chips = [
-      ["Spotlight", "spotlight"],
       ["Movies", "movies"],
       ["Series", "series"],
+      ["Torrents", "torrents"],
       ["Web Series", "webseries"],
       ["K-Drama", "kdrama"],
       ["Anime", "anime"],
@@ -838,22 +966,36 @@
       return '<button class="chip' + (i === 0 ? " on" : "") + '" data-go="' + c[1] + '">' + c[0] + "</button>";
     }).join("");
 
+    var cwList = getContinueWatching();
+    var cwHtml = cwList.length
+      ? '<section class="section" id="cwSection"><div class="section-head"><h2>Continue Watching <em>' + cwList.length + '</em></h2></div>' +
+        '<div class="row-track">' + cwCardsHtml(cwList.slice(0, tvCap)) + '</div></section>'
+      : '';
+
+    var favList = getFavorites();
+    mergeIndex(favList, "home");
+    var favHtml = favList.length
+      ? '<section class="section" id="favSection"><div class="section-head"><h2>My Library <em>' + favList.length + '</em></h2>' +
+        '<button data-go="downloads">Downloads ›</button></div>' +
+        '<div class="row-track">' + cards(favList.slice(0, tvCap)) + '</div></section>'
+      : '';
+
     var rowsHtml = S.homeRows.map(function (r, i) {
-      var items = r.items.slice(0, 20);
+      var items = r.items.slice(0, tvCap);
       return '<section class="section" id="row-' + i + '" data-row-title="' + esc(r.title) + '">' +
         '<div class="section-head"><h2>' + esc(r.title) + ' <em>' + items.length + '</em></h2>' +
-        '<button data-row="' + i + '">See all</button></div>' +
+        '<button data-row="' + i + '">See All ›</button></div>' +
         '<div class="row-track">' + cards(items) + "</div></section>";
     }).join("");
 
-    return heroMarkup() +
-      homeSearchMarkup() +
+    return '<div id="homeSearchResults" class="hidden" style="padding:8px 16px 16px"></div>' +
       '<div class="chips" id="homeChips">' + chips + "</div>" +
       '<div id="homeRowsWrap">' +
-      (rowsHtml || '<div class="empty"><b>No catalogue rows</b>Pull to refresh from the Me tab.</div>') +
+      cwHtml + favHtml +
+      (rowsHtml || '<div class="empty"><b>No catalogue rows</b>Open Settings to refresh.</div>') +
       '<div id="libHomeRows" class="lib-rows"></div>' +
       '</div>' +
-      '<div class="footer"><div class="f-mark">SUPERBOX</div><p>Ad-free movies, series, anime and reading. Shield routed.</p></div>';
+      '<div class="footer"><div class="f-mark">SUPERBOX</div><p>Ad-free movies, series, anime, torrents, books and Live TV.</p></div>';
   }
 
   function renderHome() {
@@ -863,17 +1005,16 @@
     if (!S.home && S.homeRows.length === 0) view.innerHTML = skeletonHome();
     loadHome().then(function () {
       if (S.tab !== "home" || S.activeSection !== "home") return;
-      if (!document.getElementById("libHomeRows") || !document.getElementById("homeSearchBar")) {
+      if (!document.getElementById("libHomeRows") || !document.getElementById("homeChips")) {
         view.innerHTML = homeMarkup();
-        startHero();
         bindHomeSearch();
       }
       paintLibRows("home");
       removeBoot();
     }).catch(function () {
       if (S.tab !== "home") return;
-      view.innerHTML = homeSearchMarkup() + errorView("Catalogue unavailable", "SuperBox could not reach the catalogue. Check the connection and try again.");
-      bindHomeSearch();
+      view.innerHTML = '<div id="homeSearchResults" class="hidden" style="padding:8px 16px 16px"></div>' +
+        errorView("Catalogue unavailable", "SuperBox could not reach the catalogue. Check the connection and try again.");
       paintLibRows("home");
       removeBoot();
     });
@@ -884,11 +1025,12 @@
     S.activeSection = "spotlight";
     syncDrawerActive("spotlight");
     function paintSpot() {
+      var tvCap = document.documentElement.classList.contains("tv-mode") ? 14 : 20;
       var rowsHtml = (S.homeRows || []).map(function (r, i) {
-        var items = r.items.slice(0, 20);
+        var items = r.items.slice(0, tvCap);
         return '<section class="section" id="spot-row-' + i + '">' +
           '<div class="section-head"><h2>' + esc(r.title) + ' <em>' + items.length + '</em></h2>' +
-          '<button data-row="' + i + '">See all</button></div>' +
+          '<button data-row="' + i + '">See All ›</button></div>' +
           '<div class="row-track">' + cards(items) + "</div></section>";
       }).join("");
       view.innerHTML = '<div class="page-head">' +
@@ -898,8 +1040,7 @@
         scopedTabSearchMarkup("spotlight", "Search Spotlight titles...") +
         '</div>' +
         '<div id="scopedTabResults" class="hidden" style="padding:0 16px 24px"></div>' +
-        '<div id="scopedTabBody">' + heroMarkup() + (rowsHtml || '<div class="empty"><b>Loading Spotlight…</b></div>') + '</div>';
-      startHero();
+        '<div id="scopedTabBody">' + (rowsHtml || '<div class="empty"><b>Loading Spotlight…</b></div>') + '</div>';
       bindScopedTabSearch("spotlight");
     }
     paintSpot();
@@ -1227,37 +1368,159 @@
     }
   }
 
-  function renderMe() {
+  var settingsTab = "general";
+  function renderMe(tabName) {
+    if (tabName) settingsTab = tabName;
     clearInterval(S.heroTimer);
-    var version = "1.5.1";
+    S.activeSection = "me";
+    syncDrawerActive("me");
+    var version = "2.0.0";
     try { if (window.SBAndroid && window.SBAndroid.version) version = window.SBAndroid.version(); } catch (e) {}
     var curTheme = getTheme();
     var hideCont = isContinueHidden();
-    var themeIcons =
-      '<svg class="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"></circle><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"></path></svg>' +
-      '<svg class="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 14.8A8.5 8.5 0 1 1 9.2 3.8a7 7 0 0 0 11 11Z"></path></svg>';
-    view.innerHTML =
-      '<div class="page-head" style="padding-top:14px"><h1 class="page-title">Me</h1></div>' +
-      '<div class="me-card"><div class="me-avatar">S</div><h2 class="me-name">SuperBox</h2>' +
-      '<div class="me-sub">Your ad-free entertainment hub</div>' +
-      '<div class="me-badges"><span>NO ADS</span><span>NO ACCOUNT</span><span>NO TRACKERS</span></div></div>' +
-      '<div class="me-section"><h3>Appearance &amp; Reading</h3><div class="me-list">' +
-      '<button class="me-row" data-setting="theme"><span class="ic me-theme-ico" aria-hidden="true">' + themeIcons + '</span><span class="tx"><b>Theme</b><span>Switch between Dark Obsidian &amp; Light Frosted</span></span><span class="rt" id="meThemeState">' + (curTheme === "light" ? "Light Frosted" : "Dark Obsidian") + "</span></button>" +
-      '<button class="me-row" data-setting="hide-continue"><span class="ic">⊟</span><span class="tx"><b>Hide "Continue Reading" shelf</b><span>Toggle recent titles shelf in Reading Room</span></span><span class="switch ' + (hideCont ? "on" : "") + '"></span></button>' +
-      "</div></div>" +
-      '<div class="me-section"><h3>Playback</h3><div class="me-list">' +
-      '<button class="me-row" data-setting="quality"><span class="ic">HD</span><span class="tx"><b>Default quality</b><span>Start streams on a smooth tier</span></span><span class="rt">' + qualityText(S.quality) + "</span></button>" +
-      '<button class="me-row" data-setting="autoplay"><span class="ic">▶</span><span class="tx"><b>Autoplay next episode</b><span>Continue series without a tap</span></span><span class="switch ' + (S.autoplay ? "on" : "") + '"></span></button>' +
-      "</div></div>" +
-      '<div class="me-section"><h3>Catalogue</h3><div class="me-list">' +
-      '<button class="me-row" data-setting="refresh"><span class="ic">↻</span><span class="tx"><b>Refresh catalogue</b><span>Fetch the latest SuperBox rows</span></span><span class="rt">Refresh</span></button>' +
-      '<button class="me-row" data-setting="sources"><span class="ic">⌘</span><span class="tx"><b>Source directory</b><span>Every movie, anime and reading provider</span></span><span class="rt">Browse</span></button>' +
-      '<button class="me-row" data-setting="vpn"><span class="ic">⚡</span><span class="tx"><b>SuperBox Shield</b><span>Embedded VPN status and region</span></span><span class="rt" id="meVpnState">Connecting…</span></button>' +
-      '<button class="me-row" data-setting="clear"><span class="ic">×</span><span class="tx"><b>Clear temporary data</b><span>Quality preference and cached UI state</span></span><span class="rt">Clear</span></button>' +
-      '<button class="me-row" data-setting="about"><span class="ic">i</span><span class="tx"><b>About SuperBox</b><span>Version ' + esc(version) + " · Mobile</span></span><span class=\"rt\">Info</span></button>" +
-      "</div></div>" +
-      '<div class="about-note">SuperBox Mobile ' + esc(version) + "<br>Ad-free catalogue browser and player.<br>Built for touch.</div>";
-    if (vpnState) paintVpnGate(vpnState);
+    var zoomPct = getZoomPct();
+    var subCfg = getSubStyle();
+    var tabs = [
+      ["general", "General & Zoom"],
+      ["subtitles", "Subtitles & Preview"],
+      ["torrents", "Torrents & Debrid"],
+      ["vpn", "Shield VPN"],
+      ["downloads", "Downloads"],
+      ["shortcuts", "Shortcuts"],
+      ["about", "About v" + esc(version)]
+    ];
+
+    function tabBody() {
+      if (settingsTab === "subtitles") {
+        return '<div class="sub-preview-box"><span id="setSubPreview" class="sub-preview-cue" style="font-size:' + subCfg.size + '%;color:' + esc(subCfg.color) + ';background:' + esc(subCfg.bg) + ';text-shadow:' + esc(subCfg.edge) + '">SuperBox v2.0.0 · Clear subtitle preview across dark and bright scenes.</span></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Subtitle Size</b><span id="setSubSizeVal">' + subCfg.size + '%</span></div><input id="setSubSize" type="range" min="80" max="165" step="5" value="' + subCfg.size + '"></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Text Color</b><span>Applies immediately to video cues</span></div><div style="display:flex;gap:6px">' +
+          [["#ffffff", "White"], ["#ffc105", "Warm Gold"], ["#38bdf8", "Cyan"], ["#4ade80", "Emerald"]].map(function (c) {
+            return '<button type="button" class="stream-btn' + (subCfg.color === c[0] ? " go" : " dl") + '" data-sub-color="' + c[0] + '">' + c[1] + '</button>';
+          }).join("") + '</div></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Background Pill</b><span>Contrast behind captions</span></div><div style="display:flex;gap:6px">' +
+          [["rgba(0, 0, 0, 0.65)", "Dark Glass"], ["rgba(0, 0, 0, 0.92)", "Solid Black"], ["transparent", "None"]].map(function (b) {
+            return '<button type="button" class="stream-btn' + (subCfg.bg === b[0] ? " go" : " dl") + '" data-sub-bg="' + esc(b[0]) + '">' + b[1] + '</button>';
+          }).join("") + '</div></div>';
+      }
+      if (settingsTab === "torrents") {
+        return '<div id="setTorForm">' +
+          '<div class="set-row"><div class="set-row-copy"><b>Real-Debrid API Key</b><span>Optional instant cached HTTPS resolution</span></div><input id="torRdKey" class="tor-input" type="password" placeholder="RD token" style="max-width:260px"></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>AllDebrid API Key</b><span>Optional cached torrent unlocker</span></div><input id="torAdKey" class="tor-input" type="password" placeholder="AD apikey" style="max-width:260px"></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>TorBox API Key</b><span>Optional TorBox cached token</span></div><input id="torTbKey" class="tor-input" type="password" placeholder="TorBox key" style="max-width:260px"></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Custom Torznab (Prowlarr / Jackett)</b><span>Optional private indexer URL + API key</span></div><div style="display:flex;gap:6px;flex-wrap:wrap"><input id="torTzUrl" class="tor-input" type="url" placeholder="http://.../torznab" style="min-width:170px"><input id="torTzKey" class="tor-input" type="password" placeholder="API key" style="max-width:130px"></div></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Speed Caps (KB/s, 0 = Unlimited)</b><span>Download &amp; Upload swarm limits</span></div><div style="display:flex;gap:6px"><input id="torDownLim" class="tor-input" type="number" min="0" placeholder="Down KB/s" style="width:110px"><input id="torUpLim" class="tor-input" type="number" min="0" placeholder="Up KB/s" style="width:110px"></div></div>' +
+          '<div style="display:flex;justify-content:flex-end;margin-top:12px"><button type="button" class="btn-primary" id="torSaveBtn">Save Torrent &amp; Debrid Settings</button></div>' +
+          '</div>';
+      }
+      if (settingsTab === "vpn") {
+        var isUp = vpnOn(vpnState);
+        return '<div class="set-row"><div class="set-row-copy"><b>SuperBox Shield (WARP)</b><span>' + (isUp ? ("Connected · " + esc((vpnState && (vpnState.egress || vpnState.regionLabel)) || "Protected")) : "Disconnected / Checking") + '</span></div>' +
+          '<button type="button" class="btn-primary" data-setting="vpn">Open Region Drawer</button></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Auto-Region Routing</b><span>Automatically match source optimal exit</span></div><button type="button" class="stream-btn dl" id="setVpnAutoBtn">' + (vpnAutoOn() ? "ON" : "OFF") + '</button></div>';
+      }
+      if (settingsTab === "downloads") {
+        return '<div class="set-row"><div class="set-row-copy"><b>Concurrent Workers</b><span id="setDlConcVal">' + (DL.config.maxConnections || 4) + ' connections</span></div><input id="setDlConc" type="range" min="2" max="12" step="1" value="' + (DL.config.maxConnections || 4) + '"></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Queue Actions</b><span>Manage all active video, manga, book &amp; torrent jobs</span></div><div style="display:flex;gap:8px"><button type="button" class="stream-btn dl" id="setDlPauseAll">Pause All</button><button type="button" class="stream-btn go" id="setDlResumeAll">Resume All</button></div></div>';
+      }
+      if (settingsTab === "shortcuts") {
+        return '<div class="set-row"><div class="set-row-copy"><b>Touch Player Gestures</b><span>Left vertical swipe: Brightness · Right vertical swipe: Volume · Double-tap: ±10s seek</span></div></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Android TV D-Pad &amp; Keyboard</b><span>Left Rail / Up to Omnibox · Play/Pause Space/Center · Seek Left/Right · Back closes detail or reader</span></div></div>';
+      }
+      if (settingsTab === "about") {
+        return '<div class="set-row"><div class="set-row-copy"><b>SuperBox Universal v' + esc(version) + '</b><span>Zero Ads · Zero Account · Native Torrents · 4 Book Sources · Free Live TV</span></div><button type="button" class="stream-btn go" id="setCheckUpdBtn">Check Updates</button></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Temporary UI Cache</b><span>Reset quality, speed and local UI state</span></div><button type="button" class="stream-btn dl" data-setting="clear">Clear Cache</button></div>';
+      }
+      return '<div class="set-row"><div class="set-row-copy"><b>Theme</b><span>Dark Obsidian or Light Frosted Porcelain</span></div><button type="button" class="stream-btn go" data-setting="theme">' + (curTheme === "light" ? "Light Frosted" : "Dark Obsidian") + '</button></div>' +
+        '<div class="set-row"><div class="set-row-copy"><b>Interface Zoom</b><span id="setZoomVal">' + zoomPct + '% scale</span></div><input id="setZoomRange" type="range" min="80" max="140" step="5" value="' + zoomPct + '"></div>' +
+        '<div class="set-row"><div class="set-row-copy"><b>Default Playback Quality</b><span>Preferred stream tier</span></div><button type="button" class="stream-btn dl" data-setting="quality">' + qualityText(S.quality) + '</button></div>' +
+        '<div class="set-row"><div class="set-row-copy"><b>Autoplay Next Episode</b><span>Advance automatically at episode end</span></div><button type="button" class="stream-btn ' + (S.autoplay ? "go" : "dl") + '" data-setting="autoplay">' + (S.autoplay ? "ON" : "OFF") + '</button></div>' +
+        '<div class="set-row"><div class="set-row-copy"><b>Hide "Continue Reading" Shelf</b><span>Toggle reading history row</span></div><button type="button" class="stream-btn ' + (hideCont ? "go" : "dl") + '" data-setting="hide-continue">' + (hideCont ? "Hidden" : "Visible") + '</button></div>' +
+        '<div class="set-row"><div class="set-row-copy"><b>Refresh Catalogue</b><span>Fetch newest rows from upstream</span></div><button type="button" class="stream-btn dl" data-setting="refresh">Refresh</button></div>';
+    }
+
+    view.innerHTML = '<div class="set-shell">' +
+      '<div class="page-head" style="padding:0"><h1 class="page-title">Settings</h1><div class="page-sub">Customize appearance, subtitles, Torrents/Debrid, Shield VPN and offline downloads.</div></div>' +
+      '<div class="set-layout">' +
+      '<div class="set-nav" role="tablist">' + tabs.map(function (t) {
+        return '<button type="button" class="set-nav-tab' + (settingsTab === t[0] ? " active" : "") + '" data-set-tab="' + t[0] + '">' + t[1] + '</button>';
+      }).join("") + '</div>' +
+      '<div class="set-panel" id="setPanelBody">' + tabBody() + '</div>' +
+      '</div></div>';
+
+    $$("[data-set-tab]", view).forEach(function (b) {
+      b.onclick = function () { renderMe(b.getAttribute("data-set-tab")); };
+    });
+    var zr = document.getElementById("setZoomRange");
+    if (zr) zr.oninput = function () {
+      var z = applyInterfaceZoom(zr.value);
+      var zv = document.getElementById("setZoomVal");
+      if (zv) zv.textContent = z + "% scale";
+    };
+    var sSz = document.getElementById("setSubSize");
+    if (sSz) sSz.oninput = function () {
+      var c = applySubtitleStyle({ size: Number(sSz.value) });
+      var pv = document.getElementById("setSubPreview");
+      var sv = document.getElementById("setSubSizeVal");
+      if (pv) pv.style.fontSize = c.size + "%";
+      if (sv) sv.textContent = c.size + "%";
+    };
+    $$("[data-sub-color]", view).forEach(function (b) {
+      b.onclick = function () { applySubtitleStyle({ color: b.getAttribute("data-sub-color") }); renderMe("subtitles"); };
+    });
+    $$("[data-sub-bg]", view).forEach(function (b) {
+      b.onclick = function () { applySubtitleStyle({ bg: b.getAttribute("data-sub-bg") }); renderMe("subtitles"); };
+    });
+    if (settingsTab === "torrents") {
+      dlFetch("/api/settings/torrents").then(function (r) {
+        var cfg = (r && r.config) || {};
+        var rd = document.getElementById("torRdKey"); if (rd) rd.placeholder = cfg.hasRealDebrid ? "Configured (leave blank to keep)" : "RD token";
+        var ad = document.getElementById("torAdKey"); if (ad) ad.placeholder = cfg.hasAllDebrid ? "Configured (leave blank to keep)" : "AD apikey";
+        var tb = document.getElementById("torTbKey"); if (tb) tb.placeholder = cfg.hasTorBox ? "Configured (leave blank to keep)" : "TorBox key";
+        var tu = document.getElementById("torTzUrl"); if (tu && cfg.torznabUrl) tu.value = cfg.torznabUrl;
+        var dl = document.getElementById("torDownLim"); if (dl) dl.value = cfg.downloadLimitKbps || 0;
+        var ul = document.getElementById("torUpLim"); if (ul) ul.value = cfg.uploadLimitKbps || 0;
+      }).catch(function () {});
+      var saveBtn = document.getElementById("torSaveBtn");
+      if (saveBtn) saveBtn.onclick = function () {
+        var patch = {
+          torznabUrl: (document.getElementById("torTzUrl") && document.getElementById("torTzUrl").value) || "",
+          downloadLimitKbps: Number((document.getElementById("torDownLim") && document.getElementById("torDownLim").value) || 0),
+          uploadLimitKbps: Number((document.getElementById("torUpLim") && document.getElementById("torUpLim").value) || 0)
+        };
+        var rk = document.getElementById("torRdKey") && document.getElementById("torRdKey").value.trim(); if (rk) patch.realDebridKey = rk;
+        var ak = document.getElementById("torAdKey") && document.getElementById("torAdKey").value.trim(); if (ak) patch.allDebridKey = ak;
+        var bk = document.getElementById("torTbKey") && document.getElementById("torTbKey").value.trim(); if (bk) patch.torBoxKey = bk;
+        var tk = document.getElementById("torTzKey") && document.getElementById("torTzKey").value.trim(); if (tk) patch.torznabKey = tk;
+        dlFetch("/api/settings/torrents", patch).then(function () { toast("Torrent & Debrid settings saved"); renderMe("torrents"); })
+          .catch(function (e) { toast("Save failed: " + String((e && e.message) || e)); });
+      };
+    }
+    var dlc = document.getElementById("setDlConc");
+    if (dlc) dlc.onchange = function () {
+      var val = Number(dlc.value) || 4;
+      dlFetch("/api/dl/config", { maxConnections: val }).then(function (r) {
+        if (r && r.config) DL.config = r.config;
+        var lbl = document.getElementById("setDlConcVal"); if (lbl) lbl.textContent = val + " connections";
+        toast("Workers set to " + val);
+      }).catch(function () {});
+    };
+    var dpAll = document.getElementById("setDlPauseAll");
+    if (dpAll) dpAll.onclick = function () { dlFetch("/api/dl/pause-all", {}).then(function () { toast("Paused all downloads"); }); };
+    var drAll = document.getElementById("setDlResumeAll");
+    if (drAll) drAll.onclick = function () { dlFetch("/api/dl/resume-all", {}).then(function () { toast("Resumed downloads"); }); };
+    var va = document.getElementById("setVpnAutoBtn");
+    if (va) va.onclick = function () { setVpnAuto(!vpnAutoOn()); renderMe("vpn"); };
+    var upd = document.getElementById("setCheckUpdBtn");
+    if (upd) upd.onclick = function () {
+      toast("Checking GitHub releases…");
+      if (window.SB_UPDATER && window.SB_UPDATER.check) {
+        window.SB_UPDATER.check(true).then(function (res) {
+          if (!res) { toast("Could not reach GitHub"); return; }
+          toast(res.latest === version ? ("Up to date (" + version + ")") : ("New version available: v" + res.latest));
+        });
+      }
+    };
     removeBoot();
   }
 
@@ -1803,23 +2066,88 @@
           '<div class="nm">' + esc(nm) + "</div>" + (role ? '<div class="role">' + esc(role) + "</div>" : "") + "</div>";
       }).join("") + "</div></div>" : "";
 
+    var inFav = isFavorite(item.id);
+    var streamsBox = '<div class="detail-streams-box" id="dStreamsBox">' +
+      '<div class="stream-sec-head"><h3>Available Streams</h3><span class="stream-sub-badge">Direct + Torrent</span></div>' +
+      '<div class="stream-row">' +
+      '<div class="stream-row-info"><div class="stream-row-title">' + esc(title) + ' — Direct Instant Stream</div>' +
+      '<div class="stream-row-meta"><span class="stream-pill q">FAST HLS / MP4</span><span class="stream-pill">Shield Routed</span></div></div>' +
+      '<div class="stream-acts">' +
+      '<button type="button" class="stream-btn go" data-dplay="1">▶ Stream</button>' +
+      '<button type="button" class="stream-btn dl" data-ddownload="1">↓</button></div></div>' +
+      '<div id="dTorrentList"><div class="muted" style="font-size:11.5px;padding:6px 2px">Scanning P2P / Debrid mirrors…</div></div>' +
+      '</div>';
+
     return '<button class="detail-back" data-dback="1" aria-label="Back">' + ICON.back + "</button>" +
       '<div class="detail-hero" style="background-image:' + cssUrl(backdrop) + '"></div>' +
-      '<div class="detail-body">' +
+      '<div class="detail-body v2-detail-split">' +
+      '<div class="v2-detail-left">' +
       '<div class="detail-top"><div class="detail-poster"><span class="ph">' + esc(initials(title)) + "</span>" +
       (poster ? '<img src="' + imgUrl(poster) + '" alt="' + esc(title) + '" loading="lazy" decoding="async" onerror="SBIMG(this)">' : "") +
       "</div><div class=\"detail-head\"><div class=\"detail-type\">" + (data.isSeries ? "Series" : "Movie") + "</div>" +
-      '<h1 class="detail-title">' + esc(title) + "</h1>" +
+      '<div id="dLogoHost" class="detail-logo-wrap"><h1 class="detail-title">' + esc(title) + "</h1></div>" +
       '<div class="detail-meta">' + metaChips(s, [data.isSeries ? "Ad-free stream" : "Ad-free"]) + "</div>" +
       "</div></div>" +
       '<div class="detail-actions"><button class="btn-primary" data-dplay="1">' + ICON.play + " " + esc(playLabel) + "</button>" +
+      '<button class="btn-ghost" data-dfav="1">' + (inFav ? "★ In Library" : "☆ My Library") + "</button>" +
       '<button class="btn-ghost" data-ddownload="1">' + (data.isSeries ? "↓ Download Episodes" : "↓ Download") + "</button>" +
       (trailer ? '<button class="btn-ghost" data-dtrailer="1">Trailer</button>' : "") +
       "</div>" +
       (desc ? '<p class="detail-desc" id="dDesc">' + esc(desc) + "</p>" + (desc.length > 280 ? '<button class="desc-more" data-ddesc="1">Read more</button>' : "") : "") +
-      eps + cast +
+      cast +
       '<div class="detail-section" id="dRecSec" data-similar-host="detail"><h3><span class="ai-spark">✦</span> Similar Results</h3><div class="row-track" id="dRec"><div class="sk-card"><div class="sk sk-poster"></div><div class="sk sk-line"></div></div><div class="sk-card"><div class="sk sk-poster"></div><div class="sk sk-line"></div></div><div class="sk-card"><div class="sk sk-poster"></div><div class="sk sk-line"></div></div></div></div>' +
+      '</div>' +
+      '<div class="v2-detail-right">' +
+      eps + streamsBox +
+      '</div>' +
       "</div>";
+  }
+
+  async function loadDetailExtras(data, token) {
+    if (!data || !data.s) return;
+    fetchTmdbLogo(data.s, data.item).then(function (logoUrl) {
+      if (!logoUrl || !S.detailOpen || S.detailToken !== token) return;
+      var host = document.getElementById("dLogoHost");
+      if (host) {
+        host.innerHTML = '<img class="detail-logo-img" src="' + imgUrl(logoUrl) + '" alt="' + esc((data.s.title || data.item.t || "Title")) + '" onerror="this.remove()">';
+      }
+    }).catch(function () {});
+
+    var tBox = document.getElementById("dTorrentList");
+    if (!tBox) return;
+    try {
+      var title = data.s.title || data.item.t || "";
+      var tp = data.isSeries ? "series" : "movie";
+      var se = data.isSeries ? (S.detailSeason || (data.seasons[0] && data.seasons[0].se) || 1) : 0;
+      var u = withToken("/api/torrent/search?q=" + enc(title) + "&type=" + enc(tp) +
+        (data.item.year ? "&year=" + enc(data.item.year) : "") +
+        (se > 0 ? "&season=" + se + "&episode=1" : ""));
+      var r = await fetch(u, { cache: "no-store" });
+      var j = await r.json();
+      if (!S.detailOpen || S.detailToken !== token) return;
+      var list = (j && Array.isArray(j.results)) ? j.results : [];
+      S.detailTorrents = list;
+      if (!list.length) {
+        tBox.innerHTML = '<div class="muted" style="font-size:11.5px;padding:6px 2px">No extra P2P mirrors matched right now.</div>';
+        return;
+      }
+      tBox.innerHTML = list.slice(0, 12).map(function (t, i) {
+        return '<div class="stream-row">' +
+          '<div class="stream-row-info"><div class="stream-row-title">' + esc(t.title || "Stream") + '</div>' +
+          '<div class="stream-row-meta">' +
+          (t.quality ? '<span class="stream-pill q">' + esc(t.quality) + '</span>' : '') +
+          (t.codec ? '<span class="stream-pill">' + esc(t.codec) + '</span>' : '') +
+          (t.seeds > 0 ? '<span class="stream-pill seed">▲ ' + t.seeds + '</span>' : '') +
+          (t.sizeHuman ? '<span class="stream-pill">' + esc(t.sizeHuman) + '</span>' : '') +
+          (t.source ? '<span class="stream-pill">' + esc(t.source) + '</span>' : '') +
+          '</div></div>' +
+          '<div class="stream-acts">' +
+          '<button type="button" class="stream-btn go" data-dtor-play="' + i + '">▶ Stream</button>' +
+          '<button type="button" class="stream-btn dl" data-dtor-dl="' + i + '">↓</button></div></div>';
+      }).join("");
+    } catch (e) {
+      if (tBox && tBox.isConnected) tBox.innerHTML = '<div class="muted" style="font-size:11.5px;padding:6px 2px">Torrent search skipped offline.</div>';
+    }
   }
 
   async function openDetail(item, opts) {
@@ -1835,6 +2163,7 @@
     S.detailToken++;
     var token = S.detailToken;
     S.detailData = null;
+    S.detailTorrents = [];
     S.detailSeason = null;
     S.detailEpChunk = 0;
     closeSheet();
@@ -1852,6 +2181,7 @@
       detail.innerHTML = detailMarkup(data);
       detail.scrollTop = 0;
       loadRecommendations(data, token);
+      loadDetailExtras(data, token);
       if (opts && opts.autoplay) {
         startPlayback(data.s, data.item, data.seasons.length ? data.seasons[0].se : 0, data.isSeries ? 1 : 0, {});
       }
@@ -2534,11 +2864,113 @@
     }, 260);
   }
 
+  function updateTorrentHudUi(st, title) {
+    var hud = document.getElementById("pTorrentHud");
+    if (!hud) return;
+    hud.classList.remove("hidden");
+    var m = document.getElementById("pthMode");
+    var t = document.getElementById("pthTitle");
+    var sp = document.getElementById("pthSpeed");
+    var pr = document.getElementById("pthPeers");
+    var ss = document.getElementById("pthState");
+    var bar = document.getElementById("pthBar");
+    if (m) m.textContent = (st && st.mode === "debrid") ? "DEBRID" : "P2P";
+    if (t) t.textContent = title || (st && st.title) || "Torrent Stream";
+    var rate = Number((st && st.downloadRate) || 0);
+    if (sp) sp.textContent = rate > 1048576 ? (rate / 1048576).toFixed(1) + " MB/s" : Math.round(rate / 1024) + " KB/s";
+    if (pr) pr.textContent = ((st && st.peers) || 0) + " peers · " + ((st && st.seeds) || 0) + " seeds";
+    if (ss) ss.textContent = (st && st.state) ? String(st.state).toUpperCase() : "CONNECTING";
+    if (bar) bar.style.width = Math.max(0, Math.min(100, Number((st && st.progress) || 0))) + "%";
+  }
+
+  function torrentHudStop() {
+    if (S._torEs) { try { S._torEs.close(); } catch (e) {} S._torEs = null; }
+    if (S._torTimer) { clearInterval(S._torTimer); S._torTimer = 0; }
+    var hud = document.getElementById("pTorrentHud");
+    if (hud) hud.classList.add("hidden");
+    if (S._torToken) {
+      var tok = S._torToken;
+      S._torToken = "";
+      dlFetch("/api/torrent/stop/" + enc(tok), {}).catch(function () {});
+    }
+  }
+
+  function torrentHudConnect(tok, title) {
+    torrentHudStop();
+    S._torToken = tok;
+    updateTorrentHudUi({ mode: "p2p", state: "connecting", peers: 0, seeds: 0, progress: 0 }, title);
+    var url = withToken("/api/torrent/status/" + enc(tok));
+    if (typeof EventSource !== "undefined") {
+      try {
+        var es = new EventSource(url + (url.indexOf("?") >= 0 ? "&" : "?") + "sse=1");
+        S._torEs = es;
+        es.onmessage = function (ev) {
+          try { updateTorrentHudUi(JSON.parse(ev.data), title); } catch (e) {}
+        };
+        es.onerror = function () {
+          if (S._torEs === es) { es.close(); S._torEs = null; }
+        };
+      } catch (e) {}
+    }
+    S._torTimer = setInterval(function () {
+      if (!S.playerOpen || S._torToken !== tok) { clearInterval(S._torTimer); return; }
+      dlFetch("/api/torrent/status/" + enc(tok)).then(function (st) {
+        if (S._torToken === tok) updateTorrentHudUi(st, title);
+      }).catch(function () {});
+    }, 1800);
+  }
+
+  function closeSourceSwitcher() {
+    var sh = document.getElementById("pSourceSheet");
+    if (sh) sh.classList.add("hidden");
+  }
+
+  function openSourceSwitcher() {
+    var sh = document.getElementById("pSourceSheet");
+    var listEl = document.getElementById("pSourceList");
+    if (!sh || !listEl) return;
+    var pb = S.playback;
+    var rows = [];
+    if (pb && pb.item && pb.subject && pb.subject.subjectId) {
+      rows.push('<div class="stream-row"><div class="stream-row-info"><div class="stream-row-title">' + esc(pb.title || "Direct Stream") + '</div><div class="stream-row-meta"><span class="stream-pill q">DIRECT INSTANT</span></div></div><button type="button" class="stream-btn go" data-pss-direct="1">Switch</button></div>');
+    }
+    var tors = S.detailTorrents || [];
+    tors.slice(0, 14).forEach(function (t, i) {
+      rows.push('<div class="stream-row"><div class="stream-row-info"><div class="stream-row-title">' + esc(t.title || "Torrent") + '</div><div class="stream-row-meta">' +
+        (t.quality ? '<span class="stream-pill q">' + esc(t.quality) + '</span>' : '') +
+        (t.seeds > 0 ? '<span class="stream-pill seed">▲ ' + t.seeds + '</span>' : '') +
+        (t.sizeHuman ? '<span class="stream-pill">' + esc(t.sizeHuman) + '</span>' : '') +
+        '</div></div><button type="button" class="stream-btn go" data-pss-tor="' + i + '">Play</button></div>');
+    });
+    listEl.innerHTML = rows.length ? rows.join("") : '<div class="empty">No alternate streams loaded for this title yet.</div>';
+    listEl.onclick = function (e) {
+      var dBtn = e.target.closest("[data-pss-direct]");
+      if (dBtn && pb && pb.subject) {
+        closeSourceSwitcher();
+        torrentHudStop();
+        startPlayback(pb.subject, pb.item, pb.se || 0, pb.ep || 0, {});
+        return;
+      }
+      var tBtn = e.target.closest("[data-pss-tor]");
+      if (tBtn) {
+        var idx = Number(tBtn.getAttribute("data-pss-tor"));
+        if (tors[idx]) { closeSourceSwitcher(); playTorrentItem(tors[idx], pb); }
+      }
+    };
+    sh.classList.remove("hidden");
+  }
+
   function openPlayer(pb) {
     S.playback = pb;
     S.playerOpen = true;
     clearTimeout(S.autoNextTimer);
     closeSimilarTray();
+    closeSourceSwitcher();
+    if (!pb.torrentToken) torrentHudStop();
+    var pDl = document.getElementById("pDownload");
+    if (pDl) pDl.classList.toggle("hidden", !!pb.live);
+    var pSrcBtn = document.getElementById("pSource");
+    if (pSrcBtn) pSrcBtn.classList.toggle("hidden", !(S.detailTorrents && S.detailTorrents.length) && !pb.torrentToken);
     var pBackdrop = document.getElementById("pBackdrop");
     if (pBackdrop) {
       pBackdrop.style.backgroundImage = pb.poster ? cssUrl(pb.poster) : "none";
@@ -2636,6 +3068,9 @@
   function closePlayer() {
     if (!S.playerOpen) return;
     if (window.SBAI && window.SBAI.cancelActive) window.SBAI.cancelActive();
+    try { if (S.playback && video) saveContinueWatching(S.playback, video.currentTime, video.duration); } catch (e) {}
+    closeSourceSwitcher();
+    torrentHudStop();
     S.playerOpen = false;
     if (window.SBPlayit) window.SBPlayit.onClose();
     clearTimeout(S.autoNextTimer);
@@ -2686,9 +3121,61 @@
       page: opts.page || "",
       htv: opts.htv || "",
       local: !!opts.local,
+      live: !!opts.live,
+      torrentToken: opts.torrentToken || "",
       restart: function () { closePlayer(); setTimeout(function () { playDirect(url, title, opts); }, 60); }
     };
     openPlayer(pb);
+  }
+
+  async function playTorrentItem(tor, ctx) {
+    if (!tor) return;
+    var title = tor.title || (ctx && (ctx.title || (ctx.item && ctx.item.t))) || "Torrent Stream";
+    toast("Starting torrent stream…");
+    try {
+      var res = await dlFetch("/api/torrent/play", {
+        magnet: tor.magnet || "",
+        torrentUrl: tor.torrentUrl || "",
+        url: tor.url || "",
+        infohash: tor.infohash || "",
+        fileIdx: tor.fileIdx != null ? tor.fileIdx : -1,
+        title: title,
+        season: (ctx && (ctx.se || ctx.season)) || 0,
+        episode: (ctx && (ctx.ep || ctx.episode)) || 0
+      });
+      if (!res || !res.ok || !res.streamUrl) throw new Error((res && res.error) || "Could not start torrent");
+      var tok = res.token || "";
+      playDirect(withToken(res.streamUrl), title, {
+        local: true,
+        format: "mp4",
+        torrentToken: tok,
+        poster: (ctx && ctx.poster) || (ctx && ctx.item && ctx.item.poster) || ""
+      });
+      if (tok) torrentHudConnect(tok, title);
+    } catch (e) {
+      toast("Torrent error: " + String((e && e.message) || e));
+    }
+  }
+
+  function dlStartTorrent(tor, ctx) {
+    if (!tor) return;
+    dlFetch("/api/dl/torrent", {
+      title: tor.title || (ctx && ctx.title) || "Torrent download",
+      magnet: tor.magnet || "",
+      torrentUrl: tor.torrentUrl || "",
+      url: tor.url || "",
+      infohash: tor.infohash || "",
+      fileIdx: tor.fileIdx != null ? tor.fileIdx : -1,
+      size: tor.size || 0,
+      quality: tor.quality || "Auto",
+      poster: (ctx && ctx.poster) || (ctx && ctx.item && ctx.item.poster) || "",
+      adult: isPrivateSection(S.activeSection)
+    }).then(function () {
+      toast("Added torrent to Downloads");
+      dlRefresh();
+    }).catch(function (e) {
+      toast("Torrent download failed: " + String((e && e.message) || e));
+    });
   }
 
   function openWeb(url, title) {
@@ -3045,7 +3532,7 @@
   }
 
   function openAboutSheet() {
-    var version = "1.5.1";
+    var version = "2.0.0";
     try { if (window.SBAndroid && window.SBAndroid.version) version = window.SBAndroid.version(); } catch (e) {}
     var html = '<div class="sheet-title">About SuperBox</div><div class="sheet-sub">Mobile ' + esc(version) + "</div>" +
       '<div style="padding:8px 20px 10px;color:#b6b6c1;font-size:12.5px;line-height:1.7;user-select:text">' +
@@ -3149,6 +3636,14 @@
 
   // ---------------------------------------------------------------- events
   function onViewClick(e) {
+    var cwRm = e.target.closest("[data-cw-rm]");
+    if (cwRm) {
+      e.preventDefault(); e.stopPropagation();
+      removeContinueWatching(cwRm.getAttribute("data-cw-rm"));
+      if (S.tab === "home") { view.innerHTML = homeMarkup(); paintLibRows("home"); }
+      toast("Removed from Continue Watching");
+      return;
+    }
     var cardEl = e.target.closest(".card[data-id]");
     if (cardEl) {
       var it = getItem(cardEl.getAttribute("data-id"));
@@ -3264,6 +3759,27 @@
     if (!data) return;
     if (e.target.closest("[data-dplay]")) {
       startPlayback(data.s, data.item, data.seasons.length ? data.seasons[0].se : 0, data.isSeries ? 1 : 0, {});
+      return;
+    }
+    var favBtn = e.target.closest("[data-dfav]");
+    if (favBtn) {
+      var saved = toggleFavorite(data.item);
+      favBtn.textContent = saved ? "★ In Library" : "☆ My Library";
+      toast(saved ? "Saved to My Library" : "Removed from My Library");
+      return;
+    }
+    var tPlay = e.target.closest("[data-dtor-play]");
+    if (tPlay) {
+      var ti = Number(tPlay.getAttribute("data-dtor-play"));
+      var torObj = (S.detailTorrents || [])[ti];
+      if (torObj) playTorrentItem(torObj, { subject: data.s, item: data.item, poster: data.item.poster, se: S.detailSeason || 0, ep: data.isSeries ? 1 : 0 });
+      return;
+    }
+    var tDl = e.target.closest("[data-dtor-dl]");
+    if (tDl) {
+      var ti2 = Number(tDl.getAttribute("data-dtor-dl"));
+      var torObj2 = (S.detailTorrents || [])[ti2];
+      if (torObj2) dlStartTorrent(torObj2, { title: torObj2.title || data.s.title, poster: data.item.poster });
       return;
     }
     if (e.target.closest("[data-dbatchdl]")) {
@@ -3601,8 +4117,12 @@
   }
 
   function syncDrawerActive(sec) {
+    var norm = sec === "settings" ? "me" : sec;
     $$("#navDrawer .nd-item").forEach(function (b) {
-      b.classList.toggle("on", b.getAttribute("data-nav") === sec);
+      b.classList.toggle("on", b.getAttribute("data-nav") === norm);
+    });
+    $$("#v2Rail .v2-rail-btn").forEach(function (b) {
+      b.classList.toggle("active", b.getAttribute("data-rail") === norm);
     });
   }
 
@@ -3759,8 +4279,8 @@
       openSearch();
       return;
     }
-    if (sec === "home" || sec === "movies" || sec === "series" || sec === "more" || sec === "anime" || sec === "reading" || sec === "me") {
-      switchTab(sec);
+    if (sec === "home" || sec === "movies" || sec === "series" || sec === "torrents" || sec === "more" || sec === "anime" || sec === "reading" || sec === "me" || sec === "settings") {
+      switchTab(sec === "settings" ? "me" : sec);
       return;
     }
     if (sec === "spotlight") {
@@ -3791,6 +4311,57 @@
     document.getElementById("brand").onclick = function () { switchTab("home"); };
     document.getElementById("searchBtn").onclick = openSearch;
     document.getElementById("meBtn").onclick = function () { switchTab("me"); };
+    $$("#v2Rail [data-rail]").forEach(function (b) {
+      b.onclick = function () { navigateSection(b.getAttribute("data-rail")); };
+    });
+    var omniForm = document.getElementById("omniForm");
+    var omniInput = document.getElementById("omniInput");
+    var omniClear = document.getElementById("omniClear");
+    function handleOmniAction(raw) {
+      var v = String(raw || "").trim();
+      if (!v) return;
+      if (/^magnet:\?/i.test(v) || /\.torrent(?:[?#]|$)/i.test(v)) {
+        var tor = /^magnet:\?/i.test(v) ? { magnet: v, title: "Magnet Stream" } : { torrentUrl: v, title: "Torrent File" };
+        openSheet(
+          '<div class="sheet-title">Torrent Detected</div><div class="sheet-sub">' + esc(v.slice(0, 84)) + '</div>' +
+          '<div style="display:flex;gap:10px;margin-top:12px">' +
+          '<button type="button" class="btn-primary" id="omniTorPlay" style="flex:1">▶ Stream Instantly</button>' +
+          '<button type="button" class="btn-ghost" id="omniTorDl" style="flex:1">↓ Save Offline</button></div>',
+          function (rootEl) {
+            var p = document.getElementById("omniTorPlay");
+            var d = document.getElementById("omniTorDl");
+            if (p) p.onclick = function () { closeSheet(); playTorrentItem(tor, {}); };
+            if (d) d.onclick = function () { closeSheet(); dlStartTorrent(tor, {}); };
+          }
+        );
+        return;
+      }
+      if (/^https?:\/\/.*\.(?:m3u8|mp4|mkv|webm|mov|mpd)(?:[?#]|$)/i.test(v)) {
+        playDirect(v, "Direct Stream", {});
+        return;
+      }
+      openSearch();
+      if (searchInput) {
+        searchInput.value = v;
+        if (searchClear) searchClear.classList.remove("hidden");
+        renderSearch(v);
+      }
+    }
+    if (omniForm && omniInput) {
+      omniForm.onsubmit = function (ev) { ev.preventDefault(); handleOmniAction(omniInput.value); };
+      omniInput.oninput = function () {
+        if (omniClear) omniClear.classList.toggle("hidden", !omniInput.value.trim());
+      };
+      omniInput.addEventListener("paste", function () {
+        setTimeout(function () {
+          var v = omniInput.value.trim();
+          if (/^magnet:\?/i.test(v) || /^https?:\/\/.*\.(?:torrent|m3u8|mp4|mkv)/i.test(v)) handleOmniAction(v);
+        }, 40);
+      });
+    }
+    if (omniClear && omniInput) {
+      omniClear.onclick = function () { omniInput.value = ""; omniClear.classList.add("hidden"); omniInput.focus(); };
+    }
     var drawerBtn = document.getElementById("drawerBtn");
     if (drawerBtn) drawerBtn.onclick = openNavDrawer;
     var drawerClose = document.getElementById("drawerClose");
@@ -3928,6 +4499,10 @@
     document.getElementById("pRew").onclick = function () { seekBy(-10); showGesture("−10s"); };
     document.getElementById("pFwd").onclick = function () { seekBy(10); showGesture("+10s"); };
     document.getElementById("pQuality").onclick = openQualitySheet;
+    var pSourceBtn = document.getElementById("pSource");
+    if (pSourceBtn) pSourceBtn.onclick = openSourceSwitcher;
+    var pSourceCloseBtn = document.getElementById("pSourceClose");
+    if (pSourceCloseBtn) pSourceCloseBtn.onclick = closeSourceSwitcher;
     document.getElementById("pAudio").onclick = openAudioSheet;
     pEps.onclick = openEpisodesSheet;
     document.getElementById("pSpeed").onclick = openSpeedSheet;
@@ -3989,7 +4564,15 @@
     video.addEventListener("waiting", function () {
       if (S.playback) showSpinner(true);
     });
-    video.addEventListener("timeupdate", updateSeekUI);
+    var lastCwAt = 0;
+    video.addEventListener("timeupdate", function () {
+      updateSeekUI();
+      var now = Date.now();
+      if (S.playback && now - lastCwAt > 10000) {
+        lastCwAt = now;
+        saveContinueWatching(S.playback, video.currentTime, video.duration);
+      }
+    });
     video.addEventListener("ended", function () {
       updatePlayIcon();
       showControls();
@@ -4014,7 +4597,8 @@
     if (window.SBAI && window.SBAI.cancelActive) window.SBAI.cancelActive();
     if (!tab) tab = "home";
     if (tab === "sources") tab = "home";
-    if (["home", "movies", "series", "downloads", "more", "anime", "reading", "me"].indexOf(tab) < 0) tab = "home";
+    if (tab === "settings") tab = "me";
+    if (["home", "movies", "series", "torrents", "downloads", "more", "anime", "reading", "me"].indexOf(tab) < 0) tab = "home";
     if (S.playerOpen) closePlayer();
     closeSheet();
     closeNavDrawer();
@@ -4024,7 +4608,7 @@
     S.tab = tab;
     S.activeSection = tab;
     syncDrawerActive(tab);
-    var barTab = (tab === "anime" || tab === "reading" || tab === "me") ? "more" : tab;
+    var barTab = (tab === "anime" || tab === "reading" || tab === "me" || tab === "downloads") ? "more" : tab;
     $$("#tabbar .tab").forEach(function (b) {
       var on = b.getAttribute("data-tab") === barTab;
       b.classList.toggle("active", on);
@@ -4034,12 +4618,138 @@
     requestAnimationFrame(updateTabIndicator);
     window.scrollTo(0, 0);
     if (tab === "home") renderHome();
+    else if (tab === "torrents") renderTorrents();
     else if (tab === "downloads") renderDownloadsPage();
     else if (tab === "more") renderMoreHub();
     else if (tab === "me") renderMe();
     else if (tab === "reading") renderReading();
     else renderLibrary(tab);
     if (typeof dlBadge === "function") dlBadge();
+  }
+
+  var torState = { q: "", type: "", sort: "seeds", results: [], loading: false };
+  function renderTorrents() {
+    clearInterval(S.heroTimer);
+    S.activeSection = "torrents";
+    syncDrawerActive("torrents");
+    view.innerHTML =
+      '<div class="tor-page">' +
+      '<div class="page-head" style="padding:0 0 12px"><h1 class="page-title">Torrents &amp; Magnets</h1>' +
+      '<p class="page-sub">Search P2P / Debrid mirrors, stream instantly via libtorrent4j + FFmpegKit, or download offline.</p></div>' +
+      '<div class="tor-card">' +
+      '<form id="torMagnetForm" class="tor-input-row">' +
+      '<input id="torMagnetIn" class="tor-input" type="text" placeholder="Paste magnet:?xt=... or .torrent URL to play or save directly">' +
+      '<button type="submit" class="btn-primary">▶ Stream Magnet</button>' +
+      '<button type="button" class="btn-ghost" id="torMagnetDlBtn">↓ Save Offline</button>' +
+      '</form></div>' +
+      '<div class="tor-card">' +
+      '<form id="torSearchForm" class="tor-input-row">' +
+      '<input id="torSearchIn" class="tor-input" type="search" placeholder="Search torrents across 10 indexers..." value="' + esc(torState.q) + '">' +
+      '<button type="submit" class="btn-primary">Search Torrents</button></form>' +
+      '<div class="tor-filter-row">' +
+      [["", "All"], ["movie", "Movies"], ["series", "Series"], ["anime", "Anime"]].map(function (t) {
+        return '<button type="button" class="chip' + (torState.type === t[0] ? " on" : "") + '" data-tor-type="' + t[0] + '">' + t[1] + '</button>';
+      }).join("") +
+      '<select id="torSortSel" class="wa-select" style="margin-left:auto">' +
+      '<option value="seeds"' + (torState.sort === "seeds" ? " selected" : "") + '>Most Seeded</option>' +
+      '<option value="quality"' + (torState.sort === "quality" ? " selected" : "") + '>Best Quality</option>' +
+      '<option value="size"' + (torState.sort === "size" ? " selected" : "") + '>Largest Size</option>' +
+      '</select></div></div>' +
+      '<div id="torResults"></div></div>';
+
+    function paintTorResults() {
+      var host = document.getElementById("torResults");
+      if (!host) return;
+      if (torState.loading) {
+        host.innerHTML = '<div class="empty">Searching 10 torrent indexers…</div>';
+        return;
+      }
+      if (!torState.results.length) {
+        host.innerHTML = torState.q
+          ? '<div class="empty"><b>No torrents matched</b>Try another keyword or clear filters.</div>'
+          : '<div class="empty"><b>Ready to search</b>Enter a title above or paste any magnet link.</div>';
+        return;
+      }
+      host.innerHTML = torState.results.map(function (t, i) {
+        return '<div class="tor-row" tabindex="0">' +
+          '<div class="tor-row-main"><div class="tor-row-title">' + esc(t.title || "Torrent") + '</div>' +
+          '<div class="tor-row-sub">' +
+          (t.quality ? '<span class="stream-pill q">' + esc(t.quality) + '</span>' : '') +
+          (t.codec ? '<span class="stream-pill">' + esc(t.codec) + '</span>' : '') +
+          (t.seeds > 0 ? '<span class="stream-pill seed">▲ ' + t.seeds + ' seeds</span>' : '') +
+          (t.leech > 0 ? '<span class="stream-pill">▼ ' + t.leech + '</span>' : '') +
+          (t.sizeHuman ? '<span class="stream-pill">' + esc(t.sizeHuman) + '</span>' : '') +
+          (t.source ? '<span class="stream-pill">' + esc(t.source) + '</span>' : '') +
+          '</div></div>' +
+          '<div class="stream-acts">' +
+          '<button type="button" class="stream-btn go" data-tor-play="' + i + '">▶ Stream</button>' +
+          '<button type="button" class="stream-btn dl" data-tor-dl="' + i + '">↓ Save</button>' +
+          '</div></div>';
+      }).join("");
+    }
+
+    async function runTorSearch() {
+      var q = torState.q.trim();
+      if (!q) { torState.results = []; paintTorResults(); return; }
+      torState.loading = true;
+      paintTorResults();
+      try {
+        var r = await fetch(withToken("/api/torrent/search?q=" + enc(q) + "&type=" + enc(torState.type) + "&sort=" + enc(torState.sort)), { cache: "no-store" });
+        var j = await r.json();
+        torState.results = (j && Array.isArray(j.results)) ? j.results : [];
+      } catch (e) {
+        torState.results = [];
+        toast("Torrent search unavailable");
+      } finally {
+        torState.loading = false;
+        if (S.tab === "torrents") paintTorResults();
+      }
+    }
+
+    var mf = document.getElementById("torMagnetForm");
+    if (mf) mf.onsubmit = function (ev) {
+      ev.preventDefault();
+      var val = (document.getElementById("torMagnetIn") && document.getElementById("torMagnetIn").value.trim()) || "";
+      if (!val) return;
+      playTorrentItem(/^magnet:/i.test(val) ? { magnet: val, title: "Magnet Stream" } : { torrentUrl: val, title: "Torrent Stream" }, {});
+    };
+    var mdl = document.getElementById("torMagnetDlBtn");
+    if (mdl) mdl.onclick = function () {
+      var val = (document.getElementById("torMagnetIn") && document.getElementById("torMagnetIn").value.trim()) || "";
+      if (!val) { toast("Paste a magnet or .torrent URL first"); return; }
+      dlStartTorrent(/^magnet:/i.test(val) ? { magnet: val, title: "Magnet Download" } : { torrentUrl: val, title: "Torrent Download" }, {});
+    };
+    var sf = document.getElementById("torSearchForm");
+    if (sf) sf.onsubmit = function (ev) {
+      ev.preventDefault();
+      torState.q = (document.getElementById("torSearchIn") && document.getElementById("torSearchIn").value) || "";
+      runTorSearch();
+    };
+    $$("[data-tor-type]", view).forEach(function (b) {
+      b.onclick = function () {
+        torState.type = b.getAttribute("data-tor-type") || "";
+        $$("[data-tor-type]", view).forEach(function (x) { x.classList.toggle("on", x === b); });
+        if (torState.q) runTorSearch();
+      };
+    });
+    var ss = document.getElementById("torSortSel");
+    if (ss) ss.onchange = function () { torState.sort = ss.value || "seeds"; if (torState.q) runTorSearch(); };
+    var resHost = document.getElementById("torResults");
+    if (resHost) resHost.onclick = function (e) {
+      var pb = e.target.closest("[data-tor-play]");
+      if (pb) {
+        var t1 = torState.results[Number(pb.getAttribute("data-tor-play"))];
+        if (t1) playTorrentItem(t1, {});
+        return;
+      }
+      var db = e.target.closest("[data-tor-dl]");
+      if (db) {
+        var t2 = torState.results[Number(db.getAttribute("data-tor-dl"))];
+        if (t2) dlStartTorrent(t2, {});
+      }
+    };
+    paintTorResults();
+    removeBoot();
   }
 
   function renderMoreHub() {
@@ -4065,9 +4775,10 @@
       '</div>' +
       '<div class="more-sec-lbl">App &amp; Tools</div>' +
       '<div class="more-grid">' +
+      '<button type="button" class="more-tile" data-mnav="torrents"><b>Torrents</b><i>Search magnets &amp; Debrid</i></button>' +
       '<button type="button" class="more-tile" data-mnav="search"><b>Global Search</b><i>Safe &amp; AI Smart Search</i></button>' +
-      '<button type="button" class="more-tile" data-mnav="downloads"><b>Downloads</b><i>Offline videos &amp; queue</i></button>' +
-      '<button type="button" class="more-tile" data-mnav="me"><b>Profile &amp; Settings</b><i>Theme, Shield &amp; defaults</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="downloads"><b>Downloads</b><i>Offline videos, books &amp; queue</i></button>' +
+      '<button type="button" class="more-tile" data-mnav="me"><b>Settings &amp; Profile</b><i>Zoom, subtitles, Debrid &amp; Shield</i></button>' +
       '<button type="button" class="more-tile" data-mnav="more-content"><b>More Content</b><i>Protected collections</i></button>' +
       '</div>' +
       '</div>';
@@ -4230,7 +4941,7 @@
     var parts = [];
     if (it.quality && it.quality !== "Auto") parts.push(it.quality);
     if (!omitKind && it.kind) {
-      parts.push(it.kind === "hls" ? "HLS" : (it.kind === "dash" ? "DASH" : String(it.kind).toUpperCase()));
+      parts.push(it.kind === "hls" ? "HLS" : (it.kind === "dash" ? "DASH" : (it.kind === "book" ? String(it.format || "PDF").toUpperCase() : (it.kind === "reading" ? "CHAPTER" : String(it.kind).toUpperCase()))));
     }
     var sz = it.totalHuman || (Number(it.total || it.received || it.size) > 0 ? dlBytes(it.total || it.received || it.size) : "");
     if (sz) parts.push(sz);
@@ -5013,6 +5724,16 @@
   }
   function playOffline(item) {
     if (!item || !item.playUrl) return;
+    if (item.kind === "reading") {
+      if (window.READER && window.READER.openOfflinePages) window.READER.openOfflinePages(item.playUrl, item);
+      else toast("Open Reading Room to view saved chapters");
+      return;
+    }
+    if (item.kind === "book") {
+      if (window.READER && window.READER.openOfflineBook) window.READER.openOfflineBook(item);
+      else toast("Open Reading Room to read saved books");
+      return;
+    }
     playDirect(item.playUrl, item.title || "Offline", {
       format: item.kind === "hls" ? "hls" : "mp4",
       local: true,
@@ -5132,6 +5853,8 @@
 
   function init() {
     applyTheme(getTheme());
+    applyInterfaceZoom(getZoomPct());
+    applySubtitleStyle(getSubStyle());
     S.quality = num(prefGet("sb.quality"), 0);
     S.autoplay = prefGet("sb.autoplay") !== "0";
     S.speed = num(prefGet("sb.speed"), 1);
@@ -5193,7 +5916,7 @@
     return map;
   }
   window.SB_UPDATER = {
-    currentVersion: "1.5.1",
+    currentVersion: "2.0.0",
     lastSums: {},
     pickAsset: function (assets, isTv) {
       assets = Array.isArray(assets) ? assets : [];

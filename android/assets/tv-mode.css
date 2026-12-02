@@ -101,121 +101,7 @@ html.tv-mode .theme-toggle {
   display: none;
 }
 
-/* ----------------------------------------------------------------- hero */
-html.tv-mode .hero {
-  margin: 18px 0 0;
-  min-height: 560px;
-  border-radius: 30px;
-}
 
-html.tv-mode .hero-track {
-  height: 560px;
-}
-
-html.tv-mode .hero-inner {
-  padding: 44px 52px 46px;
-  max-width: 1050px;
-}
-
-html.tv-mode .hero-title {
-  font-size: 62px;
-  line-height: 1.02;
-  letter-spacing: -1.8px;
-  max-width: 900px;
-}
-
-html.tv-mode .hero-desc {
-  font-size: 19px;
-  line-height: 1.55;
-  max-width: 780px;
-  -webkit-line-clamp: 3;
-}
-
-html.tv-mode .hero-badge span {
-  font-size: 12px;
-  letter-spacing: 2.4px;
-}
-
-html.tv-mode .hero-pill {
-  font-size: 14px;
-  padding: 7px 14px;
-}
-
-html.tv-mode .hero-actions {
-  gap: 16px;
-  margin-top: 24px;
-}
-
-html.tv-mode .btn-primary,
-html.tv-mode .btn-ghost {
-  min-height: 62px;
-  padding: 0 34px;
-  font-size: 19px;
-  gap: 10px;
-}
-
-html.tv-mode .btn-primary svg,
-html.tv-mode .btn-ghost svg {
-  width: 22px;
-  height: 22px;
-}
-
-html.tv-mode .hero-dots {
-  right: 32px;
-  bottom: 30px;
-}
-
-/* -------------------------------------------------------------- sections */
-html.tv-mode .section {
-  margin-top: 46px;
-}
-
-html.tv-mode .section-head {
-  padding: 0 6px 18px;
-}
-
-html.tv-mode .section-head h2 {
-  font-size: 27px;
-  letter-spacing: -0.5px;
-}
-
-html.tv-mode .section-head h2 em {
-  font-size: 14px;
-}
-
-html.tv-mode .section-head button {
-  min-height: 46px;
-  padding: 0 22px;
-  font-size: 15px;
-}
-
-html.tv-mode .row-track {
-  gap: 20px;
-  padding: 8px 6px 14px;
-}
-
-html.tv-mode .card-poster {
-  border-radius: 16px;
-}
-
-html.tv-mode .card-title {
-  margin-top: 9px;
-  font-size: 16px;
-}
-
-html.tv-mode .card-meta {
-  font-size: 12.5px;
-}
-
-html.tv-mode .grid {
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 28px 18px;
-  padding: 18px 6px 6px;
-}
-
-html.tv-mode .grid .card-title {
-  font-size: 15px;
-}
 
 html.tv-mode .chips {
   gap: 12px;
@@ -619,10 +505,108 @@ html.tv-mode .btn-ghost {
   html.tv-mode .grid {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
-  html.tv-mode .hero-title {
-    font-size: 48px;
-  }
-  html.tv-mode .ep-grid {
+html.tv-mode .ep-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
+}
+
+/* ============================================================================
+   SUPERBOX v2.0.0 — ANDROID TV <=2GB RAM & 10-FOOT LEANBACK OPTIMIZATION
+   ============================================================================ */
+html.tv-mode *,
+html.tv-mode *::before,
+html.tv-mode *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.tv-mode .topbar,
+html.tv-mode .v2-rail,
+html.tv-mode .v2-detail-right,
+html.tv-mode .sheet-panel,
+html.tv-mode .nav-drawer,
+html.tv-mode .age-card,
+html.tv-mode .dl-del-card,
+html.tv-mode .p-similar-tray,
+html.tv-mode .p-torrent-hud,
+html.tv-mode .p-source-sheet,
+html.tv-mode .detail-streams-box,
+html.tv-mode .set-panel {
+  background: rgba(12, 15, 24, 0.92) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+}
+
+html.tv-mode .v2-rail {
+  position: fixed !important;
+  top: calc(68px + var(--safe-top)) !important;
+  left: 12px !important;
+  bottom: 16px !important;
+  width: 78px !important;
+  z-index: 46 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  align-items: center !important;
+  gap: 6px !important;
+  padding: 12px 6px !important;
+  border-radius: 22px !important;
+}
+
+html.tv-mode .tabbar {
+  display: none !important;
+}
+
+html.tv-mode .view {
+  padding-left: 106px !important;
+  padding-right: 28px !important;
+  padding-bottom: 36px !important;
+}
+
+html.tv-mode .v2-omni {
+  height: 44px !important;
+  max-width: 620px !important;
+  background: rgba(20, 24, 36, 0.94) !important;
+  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+}
+
+html.tv-mode .card,
+html.tv-mode .v2-rail-btn,
+html.tv-mode .chip,
+html.tv-mode .tor-row,
+html.tv-mode .stream-row,
+html.tv-mode .set-nav-tab,
+html.tv-mode .rd-card,
+html.tv-mode .wa-ch {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1) !important;
+  will-change: transform;
+}
+
+html.tv-mode .card:focus,
+html.tv-mode .card.tv-focus,
+html.tv-mode .rd-card:focus,
+html.tv-mode .rd-card.tv-focus {
+  transform: scale(1.06) !important;
+  outline: 2.5px solid #ffc105 !important;
+  outline-offset: 3px !important;
+}
+
+html.tv-mode .v2-rail-btn:focus,
+html.tv-mode .v2-rail-btn.tv-focus,
+html.tv-mode .stream-btn:focus,
+html.tv-mode .set-nav-tab:focus,
+html.tv-mode .tor-row:focus,
+html.tv-mode .wa-ch:focus {
+  transform: scale(1.03) !important;
+  outline: 2px solid #ffc105 !important;
+  outline-offset: 2px !important;
+}
+
+html.tv-mode .v2-detail-split {
+  display: grid !important;
+  grid-template-columns: minmax(0, 1.05fr) minmax(380px, 0.95fr) !important;
+  gap: 28px !important;
+}
+
+html.tv-mode .v2-detail-right {
+  max-height: calc(100vh - 110px);
+  overflow-y: auto;
 }

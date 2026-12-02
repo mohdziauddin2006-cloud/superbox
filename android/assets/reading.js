@@ -224,8 +224,45 @@
     detail: null,
     wtPage: 1,
     tab: '',
-    page: 1
+    page: 1,
+    mode: 'manga',
+    bookSource: 'pdfroom',
+    bookCat: 'all',
+    bookQ: '',
+    bookPage: 1,
+    bookItems: [],
+    bookLoading: false,
+    bookNeedsVerify: false,
+    bookVerifyMsg: '',
+    bookDetail: null
   };
+
+  var NSFW_BOOK_RE = /\b(savita|savita\s*bhabhi|velamma|kirtu|miss\s*ritu|guddi|rosy|bhabhi|indian\s*porn|kamasutra|kama\s*sutra|erotica|erotic|smut|porn|hentai|doujin|doujinshi|ecchi|xxx|nsfw|adult\s*only|bdsm|milf|incest|taboo|uncensored|playboy|penthouse)\b|(?:^|[^A-Za-z0-9_])18\+(?![A-Za-z0-9_])/i;
+  var BOOK_SOURCES = [
+    { id: 'pdfroom', name: 'PDF Room', cats: ['all', 'fiction', 'non-fiction', 'self-help', 'comics', 'manga'] },
+    { id: 'pdfdrive', name: 'PDF Drive', cats: ['all', 'fiction', 'business', 'tech', 'self-help', 'biography'] },
+    { id: 'oceanofpdf', name: 'OceanOfPDF', cats: ['all', 'fiction', 'fantasy', 'mystery', 'sci-fi', 'history'] },
+    { id: 'readanybook', name: 'ReadAnyBook', cats: ['all', 'romance', 'fiction', 'fantasy', 'mystery', 'young-adult'] }
+  ];
+  var ADULT_BOOK_SOURCES = [
+    { id: 'pdfroom', name: 'PDF Room (18+)', cats: ['erotica', 'comics', 'all'] },
+    { id: 'pdfdrive', name: 'PDF Drive (18+)', cats: ['all'] },
+    { id: 'oceanofpdf', name: 'OceanOfPDF (18+)', cats: ['all'] },
+    { id: 'readanybook', name: 'ReadAnyBook (18+)', cats: ['romance', 'all'] }
+  ];
+  function rdWithToken(u) {
+    try {
+      var tok = window.__SB_TOKEN__ || '';
+      if (!tok) return u;
+      return u + (u.indexOf('?') >= 0 ? '&' : '?') + 't=' + encodeURIComponent(tok);
+    } catch (e) { return u; }
+  }
+  function isAdultBookEntry(it) {
+    if (!it) return false;
+    if (it.adult === true) return true;
+    var hay = [it.title, it.slug, it.desc, Array.isArray(it.tags) ? it.tags.join(' ') : it.tags, it.url].filter(Boolean).join(' ');
+    return NSFW_BOOK_RE.test(hay);
+  }
   function savePrefs() {
     if (state.adultMode) return;
     lsSet('sb.read.lang', state.lang || 'en');
@@ -2166,17 +2203,45 @@
       return '<option value="' + esc(o.c) + '"' + (o.c === value ? ' selected' : '') + '>' + esc(o.n) + '</option>';
     }).join('');
   }
+  function modeTabsHtml() {
+    return '<div class="rd-mode-tabs" role="tablist" aria-label="Reading format">' +
+      '<button type="button" class="rd-mode-tab' + (state.mode !== 'books' ? ' active' : '') + '" data-rd-mode="manga">Manga &amp; Comics</button>' +
+      '<button type="button" class="rd-mode-tab' + (state.mode === 'books' ? ' active' : '') + '" data-rd-mode="books">Books &amp; PDFs</button>' +
+      '</div>';
+  }
+
   function shellHtml() {
+    if (state.mode === 'books') {
+      var bList = state.adultMode ? ADULT_BOOK_SOURCES : BOOK_SOURCES;
+      var curB = bList.filter(function (s) { return s.id === state.bookSource; })[0] || bList[0];
+      state.bookSource = curB.id;
+      return '<div class="rd-shell' + (state.adultMode ? ' rd-adult-shell' : '') + '" data-reading-mode="' + (state.adultMode ? 'adult' : 'safe') + '">' +
+        modeTabsHtml() +
+        '<div class="rd-source" role="tablist" aria-label="Book Sources">' +
+        bList.map(function (s) {
+          return '<button data-bk-source="' + s.id + '" role="tab" aria-selected="' + (state.bookSource === s.id) + '" class="' + (state.bookSource === s.id ? 'on' : '') + '">' + esc(s.name) + '</button>';
+        }).join('') +
+        '</div>' +
+        '<div class="rd-tools"><form class="rd-search scoped-search-bar" id="bkForm">' +
+        '<input id="bkSearch" type="search" autocomplete="off" placeholder="Search ' + esc(curB.name) + ' books, authors, PDFs..." value="' + esc(state.bookQ) + '">' +
+        '<button class="rd-btn gold" type="submit">Search</button></form></div>' +
+        '<div class="rd-chips" id="bkCats">' +
+        curB.cats.map(function (c) {
+          return '<button type="button" data-bk-cat="' + esc(c) + '" class="' + (state.bookCat === c ? 'on' : '') + '">' + esc(c) + '</button>';
+        }).join('') +
+        '</div><div id="rdBody"></div></div>';
+    }
     if (state.adultMode) {
       var ap0 = providerById(state.source) || ADULT_PROVIDERS[0];
       var tabBtns = (ap0.tabs || []).map(function (t) {
         return '<button type="button" data-rd-tab="' + t.c + '" class="' + (state.tab === t.c ? 'on' : '') + '">' + esc(t.n) + '</button>';
       }).join('');
       return '<div class="rd-shell rd-adult-shell" data-reading-mode="adult">' +
+        modeTabsHtml() +
         '<div class="rd-hero"><div>' +
         '<span class="rd-kicker">18+ Isolated Vault</span>' +
         '<h1>18+ <em>Reading</em></h1>' +
-        '<p>Isolated adult manga and doujinshi shelf with dedicated Hentai20 &amp; nHentai source switching. Completely separated from standard Reading and Kids.</p></div>' +
+        '<p>Isolated adult manga and books shelf. Completely separated from standard Reading and Kids.</p></div>' +
         '<div class="rd-stat"><span>Age-Gated</span><span>Isolated History</span><span>Multi-Mode Reader</span></div></div>' +
         '<div class="rd-source adult-src-switcher" role="tablist" aria-label="18+ Reading Sources">' +
         adultSources().map(function (s) {
@@ -2193,6 +2258,7 @@
         '<div id="rdBody"></div></div>';
     }
     return '<div class="rd-shell" data-reading-mode="safe">' +
+      modeTabsHtml() +
       '<div class="rd-hero"><div>' +
       '<span class="rd-kicker safe">Kid-Safe Reading</span>' +
       '<h1>Reading <em>Room</em></h1>' +
@@ -2346,6 +2412,7 @@
   function paintBody() {
     var body = root && $('#rdBody', root);
     if (!body) return;
+    if (state.mode === 'books') { paintBooksBody(body); return; }
     if (state.view === 'detail') { paintDetail(body); return; }
     var head = historyRow();
     var srcName = sourceName(state.source);
@@ -2488,7 +2555,8 @@
         return '<button class="rd-chap" type="button" data-rd-chap="' + esc(c.id) + '">' +
           '<span class="n">' + esc(label) + '</span><span class="t">' + esc(c.title || 'Chapter ' + c.chapter) + '</span>' +
           '<span class="g">' + esc((c.group ? c.group + ' · ' : '') + String(c.lang || 'en').toUpperCase()) + '</span><span class="d">' + esc(fmtDate(c.date)) + '</span>' +
-          (done ? '<span class="done">✓</span>' : '') + '</button>';
+          (done ? '<span class="done">✓</span>' : '') +
+          '<span class="rd-chap-dl" role="button" tabindex="0" title="Download chapter" data-rd-dl-md="' + esc(c.id) + '">↓</span></button>';
       }).join('') + '</div>' +
         (list.length > 400 ? '<div class="rd-loading">Showing the newest 400. Use the filter to find older chapters.</div>' : '') +
         (d.feedOffset < d.feedTotal ? '<div class="rd-more"><button class="rd-btn" type="button" id="rdMoreChap">Load older chapters</button></div>' : '');
@@ -2514,7 +2582,8 @@
           '<span class="n">' + esc(c.no < 1e9 ? 'Ch. ' + c.no : 'Ch.') + '</span>' +
           '<span class="t">' + esc(c.title || 'Chapter') + '</span>' +
           '<span class="g">' + esc(sourceShort(d.source)) + ' · EN</span><span class="d"></span>' +
-          (done ? '<span class="done">✓</span>' : '') + '</button>';
+          (done ? '<span class="done">✓</span>' : '') +
+          '<span class="rd-chap-dl" role="button" tabindex="0" title="Download chapter" data-rd-dl-nat="' + esc(c.url) + '">↓</span></button>';
       }).join('') + '</div>';
     } else {
       var eps = (d.episodes || []).filter(function (e) {
@@ -2526,7 +2595,8 @@
         return '<button class="rd-chap" type="button" data-rd-ep="' + e.no + '">' +
           '<span class="n">EP ' + e.no + '</span><span class="t">' + esc(e.title) + '</span>' +
           '<span class="g">WEBTOON</span><span class="d">' + esc(e.date || '') + '</span>' +
-          (done ? '<span class="done">✓</span>' : '') + '</button>';
+          (done ? '<span class="done">✓</span>' : '') +
+          '<span class="rd-chap-dl" role="button" tabindex="0" title="Download episode" data-rd-dl-wt="' + e.no + '">↓</span></button>';
       }).join('') + '</div>' +
         (d.more ? '<div class="rd-more"><button class="rd-btn" type="button" id="rdMoreEp">Load older episodes</button></div>' : '');
       var more = $('#rdMoreEp', host);
@@ -2537,6 +2607,28 @@
       };
     }
     host.onclick = function (e) {
+      var dlMd = e.target.closest('[data-rd-dl-md]');
+      if (dlMd) {
+        e.preventDefault(); e.stopPropagation();
+        var chDl = (d.chapters || []).filter(function (c) { return c.id === dlMd.getAttribute('data-rd-dl-md'); })[0];
+        if (chDl) downloadReadingChapter(d, 'md', chDl, dlMd);
+        return;
+      }
+      var dlWt = e.target.closest('[data-rd-dl-wt]');
+      if (dlWt) {
+        e.preventDefault(); e.stopPropagation();
+        var epNo = parseInt(dlWt.getAttribute('data-rd-dl-wt'), 10);
+        var epDl = (d.episodes || []).filter(function (x) { return Number(x.no) === epNo; })[0];
+        if (epDl) downloadReadingChapter(d, 'wt', epDl, dlWt);
+        return;
+      }
+      var dlNat = e.target.closest('[data-rd-dl-nat]');
+      if (dlNat) {
+        e.preventDefault(); e.stopPropagation();
+        var chNat = (d.chapters || []).filter(function (c) { return String(c.url) === dlNat.getAttribute('data-rd-dl-nat'); })[0];
+        if (chNat) downloadReadingChapter(d, 'native', chNat, dlNat);
+        return;
+      }
       var b = e.target.closest('[data-rd-chap]');
       if (b && d.source === 'md') {
         var id = b.getAttribute('data-rd-chap');
@@ -3195,6 +3287,53 @@
       paint();
       reload();
     }
+    $$('[data-rd-mode]', root).forEach(function (b) {
+      b.onclick = function () {
+        var m = b.getAttribute('data-rd-mode') === 'books' ? 'books' : 'manga';
+        if (m === state.mode) return;
+        state.mode = m;
+        state.view = 'browse';
+        state.bookDetail = null;
+        paint();
+        if (m === 'books') {
+          if (!state.bookItems.length) booksLoad(false);
+        } else if (!state.items.length) reload();
+      };
+    });
+    $$('[data-bk-source]', root).forEach(function (b) {
+      b.onclick = function () {
+        var s = b.getAttribute('data-bk-source');
+        if (!s || s === state.bookSource) return;
+        state.bookSource = s;
+        state.bookCat = 'all';
+        state.bookQ = '';
+        state.bookPage = 1;
+        state.bookItems = [];
+        state.bookDetail = null;
+        paint();
+        booksLoad(false);
+      };
+    });
+    $$('[data-bk-cat]', root).forEach(function (b) {
+      b.onclick = function () {
+        var c = b.getAttribute('data-bk-cat') || 'all';
+        state.bookCat = c;
+        state.bookQ = '';
+        state.bookPage = 1;
+        state.bookItems = [];
+        state.bookDetail = null;
+        paint();
+        booksLoad(false);
+      };
+    });
+    var bkForm = $('#bkForm', root);
+    if (bkForm) bkForm.onsubmit = function (e) {
+      e.preventDefault();
+      state.bookQ = String(($('#bkSearch', root) && $('#bkSearch', root).value) || '').trim();
+      state.bookPage = 1;
+      state.bookDetail = null;
+      booksLoad(false);
+    };
     $$('[data-rd-source]', root).forEach(function (b) {
       b.onclick = function () {
         var s = b.getAttribute('data-rd-source');
@@ -3330,9 +3469,354 @@
         if (item) openDetail(item);
         return;
       }
+      var bkOpen = e.target.closest('[data-bk-open]');
+      if (bkOpen) {
+        var idx = Number(bkOpen.getAttribute('data-bk-open'));
+        var bk = state.bookItems[idx];
+        if (bk) openBookDetail(bk);
+        return;
+      }
+      if (e.target.closest('#bkVerifyBtn')) { verifyBookSource(); return; }
+      if (e.target.closest('#bkMoreBtn')) { booksLoad(true); return; }
+      if (e.target.closest('#bkBackBtn')) { state.bookDetail = null; paintBody(); return; }
+      if (e.target.closest('#bkReadBtn') && state.bookDetail) { prepareAndReadBook(state.bookDetail); return; }
+      if (e.target.closest('#bkDlBtn') && state.bookDetail) { downloadBookOffline(state.bookDetail); return; }
       var hist = e.target.closest('[data-rd-hist]');
       if (hist) { openFromHistory(hist.getAttribute('data-rd-hist')); return; }
     };
+  }
+
+  /* ------------------------------------------------ Books & PDF.js/EPUB + Offline */
+  var bookViewerEl = null;
+  var pdfModuleCache = null;
+
+  async function loadPdfJsLib() {
+    if (pdfModuleCache) return pdfModuleCache;
+    try {
+      var m = await import('/vendor/pdfjs/pdf.min.mjs');
+      if (m && m.GlobalWorkerOptions) m.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.min.mjs';
+      pdfModuleCache = m;
+      return m;
+    } catch (e1) {
+      var leg = await import('/vendor/pdfjs/pdf.legacy.min.mjs');
+      if (leg && leg.GlobalWorkerOptions) leg.GlobalWorkerOptions.workerSrc = '/vendor/pdfjs/pdf.worker.legacy.min.mjs';
+      pdfModuleCache = leg;
+      return leg;
+    }
+  }
+
+  function closeBookViewer() {
+    if (bookViewerEl) {
+      try { bookViewerEl.remove(); } catch (e) {}
+      bookViewerEl = null;
+    }
+  }
+
+  async function downloadReadingChapter(detail, kind, chObj, btnEl) {
+    if (!detail || !chObj) return;
+    var origTxt = btnEl ? btnEl.textContent : '';
+    if (btnEl) btnEl.textContent = '…';
+    try {
+      var urls = [];
+      var chId = '';
+      var chTitle = '';
+      var ref = detail.ref || sourceRef(detail.source);
+      if (kind === 'md') {
+        chId = chObj.id;
+        chTitle = (chObj.chapter ? 'Ch. ' + chObj.chapter : 'Chapter') + (chObj.title ? ' · ' + chObj.title : '');
+        var j = await api('https://api.mangadex.org/at-home/server/' + chObj.id, 30000);
+        var host = j.baseUrl || '';
+        var hash = (j.chapter && j.chapter.hash) || '';
+        var files = (j.chapter && (j.chapter.data || j.chapter.dataSaver)) || [];
+        urls = files.map(function (f) { return host + '/data/' + hash + '/' + f; });
+        ref = 'https://mangadex.org/';
+      } else if (kind === 'wt') {
+        chId = 'ep' + chObj.no;
+        chTitle = 'Episode ' + chObj.no;
+        if (!chObj.url) chObj.url = wtSeriesUrlFrom(detail.url, chObj.no);
+        var html = await page(chObj.url, 30000);
+        var doc = new DOMParser().parseFromString(html, 'text/html');
+        urls = $$('#_imageList img[data-url], .viewer_img img[data-url], img[data-url]', doc)
+          .map(function (im) { return im.getAttribute('data-url'); }).filter(Boolean);
+        ref = 'https://www.webtoons.com/';
+      } else {
+        chId = chObj.url;
+        chTitle = chObj.title || ('Ch. ' + (chObj.no || 1));
+        var p = providerById(detail.source);
+        if (p && p.chapter) { try { urls = await p.chapter(detail, chObj); } catch (e0) { urls = null; } }
+        if (!urls || !urls.length) {
+          var snap = await nativeSnap(p, chObj.url, 'chapter');
+          urls = parseNativeChapter(snap, p, chObj.url);
+        }
+        ref = p ? p.ref : ref;
+      }
+      if (!urls || !urls.length) throw new Error('No pages found');
+      var res = await fetch(rdWithToken('/api/dl/reading'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: detail.title + ' — ' + chTitle,
+          seriesTitle: detail.title,
+          seriesId: detail.id || detail.url,
+          chapterId: String(chId),
+          chapterTitle: chTitle,
+          source: detail.source,
+          ref: ref,
+          poster: detail.cover || '',
+          pages: urls,
+          adult: !!state.adultMode || !!detail.adult
+        })
+      });
+      var out = await res.json();
+      if (!res.ok || !out.ok) throw new Error((out && out.error) || 'Failed to queue');
+      if (btnEl) btnEl.textContent = '✓';
+      toast('Downloading ' + chTitle);
+    } catch (e) {
+      if (btnEl) btnEl.textContent = origTxt || '↓';
+      toast('Download failed: ' + String((e && e.message) || e));
+    }
+  }
+
+  async function booksLoad(append) {
+    state.bookLoading = true;
+    state.bookNeedsVerify = false;
+    state.bookVerifyMsg = '';
+    if (!append) state.bookPage = 1;
+    else state.bookPage++;
+    paintBody();
+    try {
+      var u = rdWithToken('/api/books/browse?source=' + enc(state.bookSource) +
+        '&cat=' + enc(state.bookCat || 'all') +
+        '&q=' + enc(state.bookQ || '') +
+        '&page=' + state.bookPage +
+        '&adult=' + (state.adultMode ? '1' : '0'));
+      var r = await fetch(u, { cache: 'no-store' });
+      var j = await r.json();
+      var list = Array.isArray(j.items) ? j.items : [];
+      if (!state.adultMode) list = list.filter(function (it) { return !isAdultBookEntry(it); });
+      state.bookItems = append ? state.bookItems.concat(list) : list;
+      state.bookNeedsVerify = !!j.needsVerify;
+      state.bookVerifyMsg = j.error || '';
+    } catch (e) {
+      state.bookVerifyMsg = String((e && e.message) || e);
+    } finally {
+      state.bookLoading = false;
+      if (state.mode === 'books') paintBody();
+    }
+  }
+
+  async function verifyBookSource() {
+    toast('Opening verification check…');
+    try {
+      var r = await fetch(rdWithToken('/api/books/verify'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: state.bookSource, adult: !!state.adultMode })
+      });
+      var j = await r.json();
+      if (j && j.ok && Array.isArray(j.items) && j.items.length) {
+        var list = j.items;
+        if (!state.adultMode) list = list.filter(function (it) { return !isAdultBookEntry(it); });
+        state.bookItems = list;
+        state.bookNeedsVerify = false;
+        state.bookVerifyMsg = '';
+        paintBody();
+        toast('Verified ' + list.length + ' books');
+        return;
+      }
+      toast((j && j.error) || 'Verification incomplete — try again');
+    } catch (e) {
+      toast('Verify error: ' + String((e && e.message) || e));
+    }
+  }
+
+  async function openBookDetail(book) {
+    state.bookDetail = Object.assign({}, book);
+    paintBody();
+    try {
+      var r = await fetch(rdWithToken('/api/books/detail?source=' + enc(book.source || state.bookSource) +
+        '&url=' + enc(book.url || '') + '&adult=' + (state.adultMode ? '1' : '0')));
+      var j = await r.json();
+      if (r.ok && j && j.ok && state.bookDetail && state.bookDetail.url === book.url) {
+        state.bookDetail = Object.assign({}, book, j);
+        paintBody();
+      }
+    } catch (e) {}
+  }
+
+  function paintBooksBody(body) {
+    if (state.bookDetail) {
+      var b = state.bookDetail;
+      var cover = b.cover ? img(b.cover, b.url) : '';
+      body.innerHTML = '<div class="rd-detail" style="padding:8px 0">' +
+        '<button type="button" class="rd-btn ghost" id="bkBackBtn">‹ Back to Books</button>' +
+        '<div style="display:flex;gap:16px;flex-wrap:wrap;margin-top:14px">' +
+        (cover ? '<img src="' + esc(cover) + '" alt="' + esc(b.title) + '" style="width:140px;aspect-ratio:2/3;object-fit:cover;border-radius:14px">' : '') +
+        '<div style="flex:1 1 240px">' +
+        '<h2 style="margin:0 0 6px">' + esc(b.title || 'Book') + '</h2>' +
+        '<div class="muted" style="margin-bottom:10px">' + esc([b.author, b.format ? String(b.format).toUpperCase() : 'PDF / EPUB', b.size || ''].filter(Boolean).join(' · ')) + '</div>' +
+        (b.desc ? '<p style="opacity:.86;line-height:1.5;max-width:640px">' + esc(b.desc) + '</p>' : '') +
+        '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:14px">' +
+        '<button type="button" class="rd-btn gold" id="bkReadBtn">Read Now</button>' +
+        '<button type="button" class="rd-btn" id="bkDlBtn">↓ Download Offline</button>' +
+        '</div></div></div></div>';
+      return;
+    }
+    var banner = state.bookNeedsVerify
+      ? '<div class="tor-card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin:10px 0">' +
+        '<span>Verification required to load ' + esc(state.bookSource) + ' directly (no VPN cooldown).</span>' +
+        '<button type="button" class="rd-btn gold" id="bkVerifyBtn">Verify Source</button></div>'
+      : (state.bookVerifyMsg && !state.bookItems.length ? '<div class="rd-empty">' + esc(state.bookVerifyMsg) + '</div>' : '');
+    if (state.bookLoading && !state.bookItems.length) {
+      body.innerHTML = banner + '<div class="rd-grid">' + skeletonHtml(10) + '</div>';
+      return;
+    }
+    if (!state.bookItems.length) {
+      body.innerHTML = banner || '<div class="rd-empty">No books found for this filter yet. Try another source or search.</div>';
+      return;
+    }
+    body.innerHTML = banner +
+      '<div class="rd-grid">' + state.bookItems.map(function (b, i) {
+        var cover = b.cover ? img(b.cover, b.url) : '';
+        return '<button class="rd-card" type="button" data-bk-open="' + i + '">' +
+          '<span class="rd-cover">' + (cover ? '<img loading="lazy" decoding="async" src="' + esc(cover) + '" alt="' + esc(b.title) + '" onerror="this.style.display=\'none\'">' : '') +
+          '<span class="rd-badge">' + esc(String(b.format || 'PDF').toUpperCase()) + '</span></span>' +
+          '<b>' + esc(b.title) + '</b><span>' + esc(b.author || b.source || 'Book') + '</span></button>';
+      }).join('') + '</div>' +
+      '<div class="rd-more"><button type="button" class="rd-btn" id="bkMoreBtn">Load more</button></div>';
+  }
+
+  async function downloadBookOffline(book) {
+    toast('Queueing book download…');
+    try {
+      var r = await fetch(rdWithToken('/api/dl/book'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: book.title || 'Book',
+          url: book.url || '',
+          source: book.source || state.bookSource,
+          format: book.format || 'pdf',
+          poster: book.cover || '',
+          adult: !!state.adultMode || !!book.adult
+        })
+      });
+      var j = await r.json();
+      if (!r.ok || !j.ok) throw new Error((j && j.error) || 'Failed');
+      toast('Downloading · ' + (book.title || 'Book'));
+    } catch (e) {
+      toast('Download failed: ' + String((e && e.message) || e));
+    }
+  }
+
+  async function prepareAndReadBook(book) {
+    toast('Preparing book stream…');
+    try {
+      var r = await fetch(rdWithToken('/api/books/prepare'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          source: book.source || state.bookSource,
+          url: book.url || '',
+          format: book.format || 'pdf',
+          title: book.title || 'Book',
+          adult: !!state.adultMode || !!book.adult
+        })
+      });
+      var j = await r.json();
+      if (!j || !j.jobId) throw new Error((j && j.error) || 'Prepare failed');
+      for (var n = 0; n < 45; n++) {
+        await new Promise(function (res) { setTimeout(res, 700); });
+        var stRes = await fetch(rdWithToken('/api/books/job/' + enc(j.jobId)));
+        var st = await stRes.json();
+        if (st.stage === 'ready') {
+          if (st.format === 'epub') {
+            var ep = await (await fetch(rdWithToken('/api/books/epub-chapters?cacheId=' + enc(j.jobId)))).json();
+            openEpubViewer(book.title || 'EPUB', (ep && ep.chapters) || []);
+          } else {
+            openPdfViewer(book.title || 'PDF', rdWithToken('/api/books/stream/' + enc(j.jobId)));
+          }
+          return;
+        }
+        if (st.stage === 'error') throw new Error(st.error || 'Could not load book');
+      }
+      throw new Error('Timed out preparing book');
+    } catch (e) {
+      toast('Open book failed: ' + String((e && e.message) || e));
+    }
+  }
+
+  async function openPdfViewer(title, pdfUrl) {
+    closeBookViewer();
+    bookViewerEl = document.createElement('div');
+    bookViewerEl.className = 'rd-book-viewer';
+    bookViewerEl.innerHTML =
+      '<div class="rd-bv-bar"><button type="button" class="rd-btn ghost" id="bvClose">← Back</button>' +
+      '<strong id="bvTitle" style="flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(title) + '</strong>' +
+      '<span id="bvPageInfo" style="font-size:12px">Loading…</span></div>' +
+      '<div class="rd-bv-stage"><canvas id="bvCanvas" class="rd-bv-canvas"></canvas></div>' +
+      '<div class="rd-bv-foot"><button type="button" class="rd-btn" id="bvPrev">‹ Prev</button>' +
+      '<button type="button" class="rd-btn" id="bvZoomOut">−</button>' +
+      '<button type="button" class="rd-btn" id="bvZoomIn">+</button>' +
+      '<button type="button" class="rd-btn" id="bvNext">Next ›</button></div>';
+    document.body.appendChild(bookViewerEl);
+    $('#bvClose', bookViewerEl).onclick = closeBookViewer;
+    try {
+      var pdfjsLib = await loadPdfJsLib();
+      var doc = await pdfjsLib.getDocument({
+        url: pdfUrl,
+        cMapUrl: '/vendor/pdfjs/cmaps/',
+        cMapPacked: true,
+        standardFontDataUrl: '/vendor/pdfjs/standard_fonts/'
+      }).promise;
+      var pageNum = 1;
+      var scale = Math.min(2.0, Math.max(1.0, (window.innerWidth || 720) / 560));
+      var canvas = $('#bvCanvas', bookViewerEl);
+      var ctx = canvas.getContext('2d');
+      async function draw() {
+        var pg = await doc.getPage(pageNum);
+        var vp = pg.getViewport({ scale: scale });
+        canvas.width = vp.width;
+        canvas.height = vp.height;
+        await pg.render({ canvasContext: ctx, viewport: vp }).promise;
+        $('#bvPageInfo', bookViewerEl).textContent = 'Page ' + pageNum + ' / ' + doc.numPages;
+      }
+      $('#bvPrev', bookViewerEl).onclick = function () { if (pageNum > 1) { pageNum--; draw(); } };
+      $('#bvNext', bookViewerEl).onclick = function () { if (pageNum < doc.numPages) { pageNum++; draw(); } };
+      $('#bvZoomIn', bookViewerEl).onclick = function () { scale = Math.min(3.0, scale + 0.25); draw(); };
+      $('#bvZoomOut', bookViewerEl).onclick = function () { scale = Math.max(0.7, scale - 0.25); draw(); };
+      await draw();
+    } catch (e) {
+      $('#bvPageInfo', bookViewerEl).textContent = 'PDF error';
+      toast('PDF viewer error: ' + String((e && e.message) || e));
+    }
+  }
+
+  function openEpubViewer(title, chapters) {
+    closeBookViewer();
+    var list = Array.isArray(chapters) && chapters.length ? chapters : [{ title: 'Book', html: '<p>No readable text chapters found.</p>' }];
+    var idx = 0;
+    bookViewerEl = document.createElement('div');
+    bookViewerEl.className = 'rd-book-viewer';
+    bookViewerEl.innerHTML =
+      '<div class="rd-bv-bar"><button type="button" class="rd-btn ghost" id="bvClose">← Back</button>' +
+      '<strong style="flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(title) + '</strong>' +
+      '<span id="bvPageInfo" style="font-size:12px">1 / ' + list.length + '</span></div>' +
+      '<div class="rd-bv-stage"><article id="bvEpubBody" class="rd-epub-prose"></article></div>' +
+      '<div class="rd-bv-foot"><button type="button" class="rd-btn" id="bvPrev">‹ Prev</button>' +
+      '<button type="button" class="rd-btn" id="bvNext">Next ›</button></div>';
+    document.body.appendChild(bookViewerEl);
+    function draw() {
+      var ch = list[idx] || {};
+      $('#bvPageInfo', bookViewerEl).textContent = (idx + 1) + ' / ' + list.length + (ch.title ? ' · ' + ch.title : '');
+      var art = $('#bvEpubBody', bookViewerEl);
+      art.innerHTML = String(ch.html || '').replace(/<script\b[\s\S]*?<\/script>/gi, '');
+      art.parentElement.scrollTop = 0;
+    }
+    $('#bvClose', bookViewerEl).onclick = closeBookViewer;
+    $('#bvPrev', bookViewerEl).onclick = function () { if (idx > 0) { idx--; draw(); } };
+    $('#bvNext', bookViewerEl).onclick = function () { if (idx < list.length - 1) { idx++; draw(); } };
+    draw();
   }
 
   /* ---------------------------------------------------------------- public */
@@ -3342,7 +3826,9 @@
       var wantAdult = !!(opts && opts.adult);
       var modeChanged = wantAdult !== state.adultMode;
       state.adultMode = wantAdult;
-      if (modeChanged) { state.items = []; state.q = ''; state.genre = ''; }
+      if (modeChanged) { state.items = []; state.bookItems = []; state.bookDetail = null; state.q = ''; state.genre = ''; }
+      if (opts && opts.mode === 'books') state.mode = 'books';
+      else if (modeChanged) state.mode = 'manga';
       if (wantAdult) {
         var wantSrc = opts && opts.source && isAdultProviderId(opts.source)
           ? opts.source : (isAdultProviderId(state.source) ? state.source : 'hentai20');
@@ -3410,12 +3896,20 @@
       if (readerEl) renderReaderViewport();
     },
     close: function () {
+      if (bookViewerEl) { closeBookViewer(); }
       if (readerEl) { closeReader(); return; }
       state.view = 'browse';
       state.detail = null;
+      state.bookDetail = null;
     },
     back: function () {
+      if (bookViewerEl) { closeBookViewer(); return true; }
       if (readerEl) return closeReader();
+      if (state.mode === 'books' && state.bookDetail) {
+        state.bookDetail = null;
+        paint();
+        return true;
+      }
       if (state.view === 'detail') {
         state.view = 'browse';
         state.detail = null;
@@ -3425,6 +3919,29 @@
       return false;
     },
     open: openDetail,
+    openOfflinePages: async function (manifestUrl, item) {
+      try {
+        var base = String(manifestUrl || '').replace(/manifest\.json$/i, '');
+        var mf = await (await fetch(manifestUrl)).json();
+        var urls = (mf.pages || []).map(function (fn) { return base + fn; });
+        if (!urls.length) throw new Error('Empty offline chapter');
+        openChapterPages(mf.seriesTitle || (item && item.title) || 'Offline Reading', mf.chapterTitle || '', urls, { key: 'offline:' + (mf.id || Date.now()) });
+      } catch (e) {
+        toast('Could not open offline chapter');
+      }
+    },
+    openOfflineBook: async function (item) {
+      if (!item || !item.playUrl) return;
+      if (/\.epub(?:[?#]|$)/i.test(item.playUrl) || item.format === 'epub') {
+        try {
+          var base = String(item.playUrl).replace(/[^/]+$/, '');
+          var j = await (await fetch(base + 'chapters.json')).json();
+          openEpubViewer(item.title || 'Offline Book', (j && j.chapters) || []);
+          return;
+        } catch (e) {}
+      }
+      openPdfViewer(item.title || 'Offline Book', item.playUrl);
+    },
     source: function () { return state.source; },
     isContinueHidden: isContinueHidden,
     setContinueHidden: setContinueHidden,

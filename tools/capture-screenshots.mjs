@@ -111,29 +111,26 @@ try {
     width: 1440, height: 900, deviceScaleFactor: 1, mobile: false
   });
 
-  // Wait for family-safe Home hero + cards + posters ready
+  // Wait for family-safe borderless 2:3 Home cards + posters + WebGL2 backdrop ready
   const desktopBase = await cdp.evalAsync(`
     const t0 = Date.now();
     while (Date.now() - t0 < 28000) {
       const cards = Array.from(document.querySelectorAll('#content .card'));
       const imgs = cards.slice(0, 14).map(c => c.querySelector('img')).filter(Boolean);
       const ready = imgs.filter(im => im.complete && im.naturalWidth > 20).length;
-      const hero = document.querySelector('#content .hero-stage img, #content .hero-slide img, #content .hero');
-      if (window.SuperBoxUI && window.SC && cards.length >= 12 && ready >= 8 && hero) break;
+      if (window.SuperBoxUI && window.SC && cards.length >= 12 && ready >= 8) break;
       await new Promise(r => setTimeout(r, 300));
     }
     if (!window.SuperBoxUI) throw new Error('Desktop UI did not boot');
-    // Force dark theme cleanly and wait images settle
-    window.SuperBoxUI.setTheme('dark');
-    document.getElementById('content').scrollTop = 0;
-    await new Promise(r => setTimeout(r, 700));
-    const posters = Array.from(document.querySelectorAll('#content .card img.poster')).slice(0, 8).map(im => ({
+    const sc = document.getElementById('content');
+    if (sc) sc.scrollTop = 0;
+    await new Promise(r => setTimeout(r, 900));
+    const posters = Array.from(document.querySelectorAll('#content .card img')).slice(0, 8).map(im => ({
       src: im.currentSrc || im.src,
       title: im.alt || 'Featured Title'
     })).filter(x => x.src);
     return {
       base: await window.SC.base(),
-      theme: document.documentElement.getAttribute('data-theme'),
       sec: document.body.getAttribute('data-sec'),
       cards: document.querySelectorAll('#content .card').length,
       posters
@@ -142,20 +139,29 @@ try {
   console.log('DESKTOP_READY:', JSON.stringify({ sec: desktopBase.sec, cards: desktopBase.cards, posters: desktopBase.posters.length }));
   if (desktopBase.sec !== 'home') throw new Error('Desktop did not stay on family-safe Home');
 
-  await cdp.snap('desktop-home-dark.png');
+  await cdp.snap('desktop-home.png');
 
-  // Switch to Light frosted-porcelain theme
+  // Open Detail view showing Split-Pane Unified Direct + Torrent Streams
   await cdp.evalAsync(`
-    window.SuperBoxUI.setTheme('light');
-    document.getElementById('content').scrollTop = 0;
-    await new Promise(r => setTimeout(r, 700));
-    return document.documentElement.getAttribute('data-theme');
+    const firstCard = document.querySelector('#content .card');
+    if (firstCard) firstCard.click();
+    const t0 = Date.now();
+    let clickedEp = false;
+    while (Date.now() - t0 < 14000) {
+      const gp = document.querySelector('#content .detail-glass-pane');
+      if (gp) {
+        const sc = gp.querySelector('.dgp-scroll');
+        if (sc && sc.querySelectorAll('button, .st-item, .stream-row, .st-row').length >= 1) break;
+        const epBtn = gp.querySelector('.ep-card');
+        if (epBtn && !clickedEp) { clickedEp = true; epBtn.click(); }
+      }
+      await new Promise(r => setTimeout(r, 350));
+    }
+    await new Promise(r => setTimeout(r, 1500));
   `);
-  await cdp.snap('desktop-home-light.png');
-
-  // Switch back to Dark for Player + Downloads shots
+  await cdp.snap('desktop-detail-streams.png');
   await cdp.evalAsync(`
-    window.SuperBoxUI.setTheme('dark');
+    window.SuperBoxUI.renderSection('home');
     await new Promise(r => setTimeout(r, 500));
   `);
 
@@ -462,9 +468,6 @@ try {
           });
         }
         function forceEagerVisible() {
-          document.querySelectorAll('#view .hero-bg-img').forEach(im => {
-            try { im.loading = 'eager'; } catch {}
-          });
           visibleCards().forEach(c => {
             const im = c.querySelector('img');
             if (im) try { im.loading = 'eager'; } catch {}
@@ -476,25 +479,13 @@ try {
           const vis = visibleCards();
           const visImgs = vis.map(c => c.querySelector('img')).filter(Boolean);
           const visLoaded = visImgs.filter(im => im.complete && im.naturalWidth > 20).length;
-          const activeHero = document.querySelector('#view .hero-slide.active');
-          const activeHeroImg = activeHero && activeHero.querySelector('.hero-bg-img');
-          const heroLoaded = !!(activeHeroImg && activeHeroImg.complete && activeHeroImg.naturalWidth > 20);
-          if (!heroLoaded) {
-            const loadedSlideIdx = Array.from(document.querySelectorAll('#view .hero-slide')).findIndex(sl => {
-              const im = sl.querySelector('.hero-bg-img');
-              return im && im.complete && im.naturalWidth > 20;
-            });
-            if (loadedSlideIdx >= 0) {
-              document.querySelectorAll('#view [data-hero-dot]')[loadedSlideIdx]?.click();
-            }
-          }
-          if (vis.length >= 3 && visLoaded >= vis.length && heroLoaded) break;
+          if (vis.length >= 4 && visLoaded >= Math.min(vis.length, 6)) break;
           await new Promise(r => setTimeout(r, 350));
         }
         document.getElementById('boot')?.classList.add('hidden');
         if (${isTv ? 'true' : 'false'}) {
           document.documentElement.classList.add('tv-mode');
-          const firstFocus = document.querySelector('#view .hero-slide.active .btn-primary, #view .hero .btn-primary, #view .card');
+          const firstFocus = document.querySelector('#view .card');
           if (firstFocus) {
             try {
               firstFocus.focus({ preventScroll: true });
@@ -507,15 +498,13 @@ try {
         await new Promise(r => setTimeout(r, 800));
         const visAfter = visibleCards();
         const loadedAfter = visAfter.filter(c => { const im = c.querySelector('img'); return im && im.complete && im.naturalWidth > 20; }).length;
-        const heroOk = !!(document.querySelector('#view .hero-slide.active .hero-bg-img')?.naturalWidth > 20);
-        if (loadedAfter < 3 || !heroOk) {
-          throw new Error('Mobile/TV artwork incomplete: loaded=' + loadedAfter + '/' + visAfter.length + ' heroOk=' + heroOk);
+        if (loadedAfter < 4) {
+          throw new Error('Mobile/TV artwork incomplete: loaded=' + loadedAfter + '/' + visAfter.length);
         }
         return {
           tvClass: document.documentElement.classList.contains('tv-mode'),
           visCards: visAfter.length,
-          visLoaded: loadedAfter,
-          heroLoaded: heroOk
+          visLoaded: loadedAfter
         };
       `);
       console.log(`ANDROID_${isTv ? 'TV' : 'MOBILE'}_READY:`, JSON.stringify(st));

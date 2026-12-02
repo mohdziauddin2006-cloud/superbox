@@ -25,7 +25,7 @@ const path = require('path');
 const { Agent, ProxyAgent, fetch: ufetch } = require('undici');
 
 const TRACE = 'https://www.cloudflare.com/cdn-cgi/trace';
-const UA = 'SuperBox/1.5.0 (+https://github.com/mohdziauddin2006-cloud/superbox)';
+const UA = 'SuperBox/2.0.0 (+https://github.com/mohdziauddin2006-cloud/superbox)';
 
 /* ISO codes for every region the UI can request. */
 const COUNTRY = {

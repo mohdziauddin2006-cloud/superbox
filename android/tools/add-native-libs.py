@@ -12,7 +12,7 @@ files are injected the same way. usque is the open-source WARP/MASQUE client
 that powers SuperBox Shield; it must live in the native library directory so
 Android allows the app to execute it.
 
-Usage: add-native-libs.py <base.apk> <ffmpeg.aar> [vpn-libs-dir]
+Usage: add-native-libs.py <base.apk> <ffmpeg.aar> [vpn-libs-dir] [torrent-libs-dir]
 """
 import os
 import struct
@@ -61,12 +61,13 @@ def add_so(zout: zipfile.ZipFile, abi: str, soname: str, data: bytes, date_time)
 
 
 def main() -> int:
-    if len(sys.argv) not in (3, 4):
-        print("usage: add-native-libs.py <base.apk> <ffmpeg.aar> [vpn-libs-dir]",
+    if len(sys.argv) not in (3, 4, 5):
+        print("usage: add-native-libs.py <base.apk> <ffmpeg.aar> [vpn-libs-dir] [torrent-libs-dir]",
               file=sys.stderr)
         return 2
     base, aar = sys.argv[1], sys.argv[2]
-    vpn_dir = sys.argv[3] if len(sys.argv) == 4 else ""
+    vpn_dir = sys.argv[3] if len(sys.argv) >= 4 else ""
+    torrent_dir = sys.argv[4] if len(sys.argv) >= 5 else ""
     if not os.path.isfile(base):
         print("missing APK: " + base, file=sys.stderr)
         return 2
@@ -104,17 +105,19 @@ def main() -> int:
                 libs += 1
                 print("bundled Shield core for " + abi)
 
-        # Keep the complete decoder package on device as a fallback asset.
-        archive_name = "assets/ffmpeg/" + os.path.basename(aar)
-        zi = zipfile.ZipInfo(archive_name, date_time=(2024, 1, 1, 0, 0, 0))
-        zi.compress_type = zipfile.ZIP_STORED
-        zi.external_attr = 0o644 << 16
-        with open(aar, "rb") as fh:
-            zout.writestr(zi, fh.read())
+        if torrent_dir and os.path.isdir(torrent_dir):
+            for abi in sorted(os.listdir(torrent_dir)):
+                soname = os.path.join(torrent_dir, abi, "libtorrent4j.so")
+                if not os.path.isfile(soname):
+                    continue
+                with open(soname, "rb") as fh:
+                    add_so(zout, abi, "libtorrent4j.so", fh.read(), (2024, 1, 1, 0, 0, 0))
+                libs += 1
+                print("bundled libtorrent4j for " + abi)
 
     os.replace(tmp, base)
     total = os.path.getsize(base)
-    print("added %d native libraries + decoder archive (%.1f MB total)"
+    print("added %d native libraries (%.1f MB total)"
           % (libs, total / (1024.0 * 1024.0)))
     return 0
 

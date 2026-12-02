@@ -4,6 +4,10 @@ import android.content.Context;
 import android.content.res.AssetManager;
 import android.util.Log;
 
+import com.superbox.mobile.torrent.TorrentConfig;
+import com.superbox.mobile.torrent.TorrentEngine;
+import com.superbox.mobile.torrent.TorrentSearch;
+
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
@@ -96,6 +100,11 @@ public class LocalServer {
     private final Context context;
     private final VpnManager vpn;
     private final DownloadManager downloads;
+    private final TorrentConfig torrentConfig;
+    private final TorrentSearch torrentSearch;
+    private final TorrentEngine torrentEngine;
+    private final BooksBridge booksBridge;
+    private final LiveTvAggregator liveTv;
     private volatile EmbedExtractor embedExtractor = null;
     private final LinkedHashMap<String, CacheEntry> sessionStreamCache = new LinkedHashMap<>(64, 0.75f, true);
     private volatile JSONObject activeMediaContext = null;
@@ -146,10 +155,21 @@ public class LocalServer {
                 return resolveFreshStream(it);
             }
         });
+        this.torrentConfig = new TorrentConfig(this.context);
+        this.torrentSearch = new TorrentSearch(this.torrentConfig);
+        this.torrentEngine = new TorrentEngine(this.context, this.torrentConfig);
+        this.booksBridge = new BooksBridge(this.context);
+        this.liveTv = new LiveTvAggregator(this.context);
+        this.downloads.setTorrentEngine(this.torrentEngine);
+        this.downloads.setBooksBridge(this.booksBridge);
     }
 
     public void setEmbedExtractor(EmbedExtractor extractor) {
         this.embedExtractor = extractor;
+    }
+
+    public void setBooksVerifyLauncher(BooksBridge.VerifyLauncher launcher) {
+        this.booksBridge.setVerifyLauncher(launcher);
     }
 
     /** Session token injected into index.html; every privileged route needs it. */
@@ -184,6 +204,7 @@ public class LocalServer {
         }
         socket = ss;
         running = true;
+        torrentEngine.setServerPort(ss.getLocalPort());
         Thread accept = new Thread(new Runnable() {
             @Override public void run() { acceptLoop(); }
         }, "superbox-http");
@@ -194,6 +215,7 @@ public class LocalServer {
         }, "superbox-warm");
         warm.setDaemon(true);
         warm.start();
+        liveTv.warmAsync();
         return ss.getLocalPort();
     }
 
@@ -216,6 +238,7 @@ public class LocalServer {
 
     public void stop() {
         running = false;
+        try { torrentEngine.shutdown(); } catch (Throwable ignored) {}
         try {
             if (socket != null) socket.close();
         } catch (IOException ignored) {
@@ -245,6 +268,10 @@ public class LocalServer {
         if (target != null && target.startsWith("http://")) return true;
         if (path == null) return true;
         return path.startsWith("/offline/")
+                || path.startsWith("/api/torrent/stream/")
+                || path.startsWith("/api/torrent/raw/")
+                || path.startsWith("/api/torrent/status/")
+                || path.startsWith("/api/books/stream/")
                 || "/stream".equals(path)
                 || "/raw".equals(path)
                 || "/hlsseg".equals(path)
@@ -301,7 +328,10 @@ public class LocalServer {
                         || ("POST".equalsIgnoreCase(method) && (
                                 "/reading/net".equals(path)
                                 || path.startsWith("/api/dl/")
-                                || path.startsWith("/api/sniff/")));
+                                || path.startsWith("/api/sniff/")
+                                || path.startsWith("/api/torrent/")
+                                || "/api/settings/torrents".equals(path)
+                                || path.startsWith("/api/books/")));
                 boolean allowKeepAlive = "HTTP/1.1".equalsIgnoreCase(httpVer)
                         && (connHdr == null || !"close".equalsIgnoreCase(connHdr.trim()))
                         && headers.get("transfer-encoding") == null
@@ -360,6 +390,23 @@ public class LocalServer {
                 } else if (path.startsWith("/api/dl") || path.startsWith("/api/sniff")) {
                     /* Downloads + Soul-style sniffer control plane. */
                     handleDownloads(out, in, headers, path);
+                } else if (path.startsWith("/api/torrent/") || "/api/settings/torrents".equals(path)) {
+                    handleTorrent(out, in, headers, method, path, qs);
+                    return;
+                } else if (path.startsWith("/api/books/")) {
+                    handleBooks(out, in, headers, method, path, qs);
+                    return;
+                } else if ("/api/livetv/channels".equals(path)) {
+                    int page = 1;
+                    int limit = 240;
+                    try { page = Integer.parseInt(cleanParam(qs.get("page"))); } catch (Exception ignored) {}
+                    try { limit = Integer.parseInt(cleanParam(qs.get("limit"))); } catch (Exception ignored) {}
+                    JSONObject res = liveTv.queryChannels(
+                            cleanParam(qs.get("country")),
+                            cleanParam(qs.get("category")),
+                            cleanParam(qs.get("q")),
+                            page, limit);
+                    sendJson(out, 200, res.toString());
                 } else if (path.startsWith("/api/vpn/")) {
                     /* Shield control plane. Must stay reachable while the tunnel is
                        offline - this is what the gate UI polls. */
@@ -481,7 +528,7 @@ public class LocalServer {
                 c.setRequestMethod(method);
                 boolean mangadex = "api.mangadex.org".equalsIgnoreCase(host);
                 c.setRequestProperty("User-Agent", mangadex
-                        ? "SuperBox/1.3 (+https://github.com/mohdziauddin2006-cloud/superbox)" : UA);
+                        ? "SuperBox/2.0.0 (+https://github.com/mohdziauddin2006-cloud/superbox)" : UA);
                 c.setRequestProperty("Accept", "application/json,text/plain;q=0.9,*/*;q=0.8");
                 c.setRequestProperty("Accept-Language", "en-US,en;q=0.9");
                 c.setRequestProperty("Accept-Encoding", "gzip, identity");
@@ -594,6 +641,21 @@ public class LocalServer {
                         .put("item", downloads.start(p)).toString());
                 return;
             }
+            if ("/api/dl/reading".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("item", downloads.startReading(p)).toString());
+                return;
+            }
+            if ("/api/dl/book".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("item", downloads.startBook(p)).toString());
+                return;
+            }
+            if ("/api/dl/torrent".equals(path)) {
+                sendJson(out, 200, new JSONObject().put("ok", true)
+                        .put("item", downloads.startTorrentDownload(p)).toString());
+                return;
+            }
             if ("/api/dl/probe".equals(path)) {
                 sendJson(out, 200, downloads.probeForPicker(p).toString());
                 return;
@@ -653,6 +715,181 @@ public class LocalServer {
         } catch (Exception e) {
             sendJson(out, 500, "{\"ok\":false,\"error\":"
                     + JSONObject.quote(String.valueOf(e.getMessage())) + "}");
+        }
+    }
+
+    private static JSONObject parseJsonBody(InputStream in, Map<String, String> headers) throws IOException {
+        byte[] body = readRequestBody(in, headers);
+        String raw = new String(body, "UTF-8").trim();
+        if (raw.startsWith("{")) {
+            try { return new JSONObject(raw); } catch (Exception ignored) {}
+        }
+        return new JSONObject();
+    }
+
+    private void handleTorrent(OutputStream out, InputStream in, Map<String, String> headers,
+                               String method, String path, Map<String, String> qs) throws IOException {
+        try {
+            if ("/api/settings/torrents".equals(path)) {
+                if ("POST".equalsIgnoreCase(method)) {
+                    JSONObject p = parseJsonBody(in, headers);
+                    sendJson(out, 200, new JSONObject().put("ok", true)
+                            .put("config", torrentConfig.updateConfig(p)).toString());
+                } else {
+                    sendJson(out, 200, new JSONObject().put("ok", true)
+                            .put("config", torrentConfig.getPublicSummary()).toString());
+                }
+                out.flush();
+                return;
+            }
+            if ("/api/torrent/search".equals(path)) {
+                int se = 0, ep = 0;
+                try { se = Integer.parseInt(cleanParam(qs.get("season"))); } catch (Exception ignored) {}
+                try { ep = Integer.parseInt(cleanParam(qs.get("episode"))); } catch (Exception ignored) {}
+                boolean bypass = "1".equals(qs.get("refresh")) || "true".equalsIgnoreCase(qs.get("refresh"));
+                JSONObject res = torrentSearch.search(
+                        cleanParam(qs.get("q")),
+                        cleanParam(qs.get("type")),
+                        cleanParam(qs.get("year")),
+                        cleanParam(qs.get("imdb")),
+                        cleanParam(qs.get("tmdbId")),
+                        se, ep,
+                        cleanParam(qs.get("sort")),
+                        cleanParam(qs.get("source")),
+                        bypass);
+                sendJson(out, 200, res.toString());
+                out.flush();
+                return;
+            }
+            if ("/api/torrent/play".equals(path)) {
+                JSONObject p = parseJsonBody(in, headers);
+                JSONObject res = torrentEngine.startPlay(p);
+                sendJson(out, res.optBoolean("ok", false) ? 200 : 400, res.toString());
+                out.flush();
+                return;
+            }
+            if (path.startsWith("/api/torrent/status/")) {
+                String tok = path.substring("/api/torrent/status/".length());
+                String acc = headers.get("accept");
+                boolean wantsSse = "1".equals(qs.get("sse"))
+                        || (acc != null && acc.toLowerCase(Locale.US).contains("text/event-stream"));
+                if (wantsSse) {
+                    torrentEngine.serveStatusSse(tok, out);
+                } else {
+                    sendJson(out, 200, torrentEngine.getStatus(tok).toString());
+                }
+                out.flush();
+                return;
+            }
+            if (path.startsWith("/api/torrent/stream/") || path.startsWith("/api/torrent/raw/")) {
+                boolean forceRaw = path.startsWith("/api/torrent/raw/");
+                String tok = path.substring((forceRaw ? "/api/torrent/raw/" : "/api/torrent/stream/").length());
+                torrentEngine.serveStream(tok, out, headers, method, forceRaw);
+                out.flush();
+                return;
+            }
+            if (path.startsWith("/api/torrent/stop")) {
+                JSONObject p = "POST".equalsIgnoreCase(method) ? parseJsonBody(in, headers) : new JSONObject();
+                String key = path.length() > "/api/torrent/stop/".length()
+                        ? path.substring("/api/torrent/stop/".length())
+                        : firstNonEmpty(p.optString("token", ""), firstNonEmpty(p.optString("infohash", ""), cleanParam(qs.get("infohash"))));
+                boolean stopped = torrentEngine.stopByInfohash(key);
+                sendJson(out, 200, new JSONObject().put("ok", stopped).toString());
+                out.flush();
+                return;
+            }
+            sendJson(out, 404, "{\"ok\":false,\"error\":\"unknown torrent route\"}");
+            out.flush();
+        } catch (Exception e) {
+            sendJson(out, 500, "{\"ok\":false,\"error\":" + JSONObject.quote(String.valueOf(e.getMessage())) + "}");
+            out.flush();
+        }
+    }
+
+    private void handleBooks(OutputStream out, InputStream in, Map<String, String> headers,
+                             String method, String path, Map<String, String> qs) throws IOException {
+        try {
+            if ("/api/books/browse".equals(path)) {
+                int page = 1;
+                try { page = Math.max(1, Integer.parseInt(cleanParam(qs.get("page")))); } catch (Exception ignored) {}
+                boolean adult = "1".equals(qs.get("adult")) || "true".equalsIgnoreCase(qs.get("adult"));
+                JSONObject res = booksBridge.browse(
+                        firstNonEmpty(cleanParam(qs.get("source")), "pdfroom"),
+                        cleanParam(qs.get("cat")),
+                        cleanParam(qs.get("q")),
+                        page, adult);
+                sendJson(out, 200, res.toString());
+                out.flush();
+                return;
+            }
+            if ("/api/books/verify".equals(path)) {
+                JSONObject p = "POST".equalsIgnoreCase(method) ? parseJsonBody(in, headers) : new JSONObject();
+                String src = firstNonEmpty(p.optString("source", ""), firstNonEmpty(cleanParam(qs.get("source")), "pdfroom"));
+                boolean adult = p.optBoolean("adult", "1".equals(qs.get("adult")));
+                String html = p.optString("html", "");
+                JSONObject res;
+                if (!html.isEmpty()) {
+                    res = booksBridge.ingestVerifiedHtml(src, html, p.optString("finalUrl", ""), p.optString("cat", "all"), adult);
+                } else {
+                    res = booksBridge.verifySource(src, adult);
+                }
+                sendJson(out, res.optBoolean("ok", false) ? 200 : 502, res.toString());
+                out.flush();
+                return;
+            }
+            if ("/api/books/detail".equals(path)) {
+                boolean adult = "1".equals(qs.get("adult")) || "true".equalsIgnoreCase(qs.get("adult"));
+                JSONObject res = booksBridge.detail(
+                        firstNonEmpty(cleanParam(qs.get("source")), "pdfroom"),
+                        cleanParam(qs.get("url")),
+                        adult);
+                sendJson(out, 200, res.toString());
+                out.flush();
+                return;
+            }
+            if ("/api/books/prepare".equals(path)) {
+                JSONObject p = "POST".equalsIgnoreCase(method) ? parseJsonBody(in, headers) : new JSONObject();
+                JSONObject res = booksBridge.prepareBook(p);
+                sendJson(out, 200, res.toString());
+                out.flush();
+                return;
+            }
+            if (path.startsWith("/api/books/job/")) {
+                String jobId = path.substring("/api/books/job/".length());
+                JSONObject res = booksBridge.getJobStatus(jobId);
+                sendJson(out, res.optBoolean("ok", false) ? 200 : 404, res.toString());
+                out.flush();
+                return;
+            }
+            if (path.startsWith("/api/books/stream/")) {
+                String jobId = path.substring("/api/books/stream/".length());
+                boolean served = booksBridge.serveStream(jobId, out, headers.get("range"), method);
+                if (!served) {
+                    sendJson(out, 404, "{\"ok\":false,\"error\":\"book stream not found\"}");
+                }
+                out.flush();
+                return;
+            }
+            if ("/api/books/epub-chapters".equals(path)) {
+                boolean adult = "1".equals(qs.get("adult")) || "true".equalsIgnoreCase(qs.get("adult"));
+                JSONObject res = booksBridge.getEpubChapters(
+                        cleanParam(qs.get("cacheId")),
+                        firstNonEmpty(cleanParam(qs.get("source")), firstNonEmpty(cleanParam(qs.get("src")), "oceanofpdf")),
+                        cleanParam(qs.get("url")),
+                        cleanParam(qs.get("title")),
+                        adult);
+                sendJson(out, 200, res.toString());
+                out.flush();
+                return;
+            }
+            sendJson(out, 404, "{\"ok\":false,\"error\":\"unknown books route\"}");
+            out.flush();
+        } catch (SecurityException se) {
+            sendJson(out, 403, "{\"ok\":false,\"error\":" + JSONObject.quote(String.valueOf(se.getMessage())) + "}");
+            out.flush();
+        } catch (Exception e) {
+            sendJson(out, 500, "{\"ok\":false,\"error\":" + JSONObject.quote(String.valueOf(e.getMessage())) + "}");
+            out.flush();
         }
     }
 

@@ -94,13 +94,57 @@ $linkArgs += (Join-Path $build "res.zip")
 & $aapt2 @linkArgs
 if ($LASTEXITCODE -ne 0) { throw "aapt2 link failed" }
 
+Write-Host "== ensure native Java/JNI dependencies =="
+$ltDir = Join-Path $root "libs\torrent"
+$ltJar = Join-Path $ltDir "libtorrent4j-2.1.0-39.jar"
+$ffDepsDir = Join-Path $root "libs\ffmpeg-deps"
+$ffCommonJar = Join-Path $ffDepsDir "smart-exception-common-0.2.1.jar"
+$ffJavaJar = Join-Path $ffDepsDir "smart-exception-java-0.2.1.jar"
+New-Item -ItemType Directory -Force -Path $ltDir, $ffDepsDir | Out-Null
+$ltMvn = "https://repo1.maven.org/maven2/org/libtorrent4j"
+if (-not (Test-Path $ltJar)) {
+    & curl.exe -4 -fL -sS --max-time 45 -o $ltJar "$ltMvn/libtorrent4j/2.1.0-39/libtorrent4j-2.1.0-39.jar"
+    if ($LASTEXITCODE -ne 0) { throw "Failed to download libtorrent4j-2.1.0-39.jar" }
+}
+$abiMap = @(
+    @{ artifact = "libtorrent4j-android-arm64"; abi = "arm64-v8a" },
+    @{ artifact = "libtorrent4j-android-arm"; abi = "armeabi-v7a" },
+    @{ artifact = "libtorrent4j-android-x86"; abi = "x86" },
+    @{ artifact = "libtorrent4j-android-x86_64"; abi = "x86_64" }
+)
+foreach ($entry in $abiMap) {
+    $abiSo = Join-Path $ltDir ($entry.abi + "\libtorrent4j.so")
+    $abiJar = Join-Path $ltDir ($entry.artifact + "-2.1.0-39.jar")
+    if (-not (Test-Path $abiSo)) {
+        if (-not (Test-Path $abiJar)) {
+            & curl.exe -4 -fL -sS --max-time 60 -o $abiJar "$ltMvn/$($entry.artifact)/2.1.0-39/$($entry.artifact)-2.1.0-39.jar"
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download $($entry.artifact)" }
+        }
+        & $python -c "import zipfile, os; z=zipfile.ZipFile(r'$abiJar'); os.makedirs(r'$(Join-Path $ltDir $entry.abi)', exist_ok=True); open(r'$abiSo','wb').write(z.read('lib/$($entry.abi)/libtorrent4j.so'))"
+        if ($LASTEXITCODE -ne 0) { throw "Failed extracting libtorrent4j.so for $($entry.abi)" }
+    }
+}
+if (-not (Test-Path $ffCommonJar)) {
+    & curl.exe -4 -fL -sS --max-time 30 -o $ffCommonJar "https://repo1.maven.org/maven2/com/arthenica/smart-exception-common/0.2.1/smart-exception-common-0.2.1.jar"
+}
+if (-not (Test-Path $ffJavaJar)) {
+    & curl.exe -4 -fL -sS --max-time 30 -o $ffJavaJar "https://repo1.maven.org/maven2/com/arthenica/smart-exception-java/0.2.1/smart-exception-java-0.2.1.jar"
+}
+
+$ffAar = Join-Path $root "libs\ffmpeg-kit-full-gpl-6.0.LTS.aar"
+if (-not (Test-Path $ffAar)) { throw "FFmpeg decoder pack missing: $ffAar" }
+$ffClassesJar = Join-Path $build "ffmpeg-kit-classes.jar"
+& $python -c "import zipfile; z=zipfile.ZipFile(r'$ffAar'); open(r'$ffClassesJar','wb').write(z.read('classes.jar'))"
+if ($LASTEXITCODE -ne 0) { throw "Failed extracting ffmpeg-kit classes.jar" }
+
 Write-Host "== javac =="
 $sources = @()
 $sources += (Get-ChildItem (Join-Path $root "src") -Recurse -Filter *.java).FullName
 $sources += (Get-ChildItem $gen -Recurse -Filter *.java).FullName
 $webkitJar = Join-Path $root "libs\androidx-webkit-1.12.1.jar"
 if (-not (Test-Path $webkitJar)) { throw "androidx.webkit jar missing: $webkitJar" }
-& javac -source 8 -target 8 -Xlint:-options -encoding UTF-8 -bootclasspath $androidJar -cp $webkitJar -d $classes $sources
+$cp = "$webkitJar;$ltJar;$ffClassesJar;$ffCommonJar;$ffJavaJar"
+& javac -source 8 -target 8 -Xlint:-options -encoding UTF-8 -bootclasspath $androidJar -cp $cp -d $classes $sources
 if ($LASTEXITCODE -ne 0) { throw "javac failed" }
 
 Write-Host "== R8 (shrink + optimize + obfuscate) =="
@@ -108,21 +152,16 @@ $classFiles = (Get-ChildItem $classes -Recurse -Filter *.class).FullName
 $r8Jar = Join-Path $bt "lib\d8.jar"
 & java -cp $r8Jar com.android.tools.r8.R8 --release --min-api 23 `
     --lib $androidJar --output $dexDir `
-    --pg-conf (Join-Path $root "proguard-rules.pro") $classFiles $webkitJar
+    --pg-conf (Join-Path $root "proguard-rules.pro") $classFiles $webkitJar $ltJar $ffClassesJar $ffCommonJar $ffJavaJar
 if ($LASTEXITCODE -ne 0) { throw "R8 failed" }
 
 Write-Host "== add classes.dex =="
 & $python (Join-Path $root "tools\add-dex.py") (Join-Path $build "base.apk") (Join-Path $dexDir "classes.dex")
 if ($LASTEXITCODE -ne 0) { throw "adding classes.dex failed" }
 
-# Universal decoder pack: every ABI's FFmpeg libraries ride in the APK
-# uncompressed, and the complete AAR stays on device as a fallback asset.
-# This is what makes the universal build a genuinely self-contained fat APK.
-Write-Host "== bundle FFmpeg native decoders =="
-$ffAar = Join-Path $root "libs\ffmpeg-kit-full-gpl-6.0.LTS.aar"
-if (-not (Test-Path $ffAar)) { throw "FFmpeg decoder pack missing: $ffAar" }
-& $python (Join-Path $root "tools\add-native-libs.py") (Join-Path $build "base.apk") $ffAar (Join-Path $root "libs\vpn")
-if ($LASTEXITCODE -ne 0) { throw "bundling FFmpeg native libraries failed" }
+Write-Host "== bundle FFmpeg, Shield VPN, and libtorrent4j native libs =="
+& $python (Join-Path $root "tools\add-native-libs.py") (Join-Path $build "base.apk") $ffAar (Join-Path $root "libs\vpn") $ltDir
+if ($LASTEXITCODE -ne 0) { throw "bundling native libraries failed" }
 
 Write-Host "== zipalign =="
 & $zipalign -f -p -v 4 (Join-Path $build "base.apk") (Join-Path $build "aligned.apk")

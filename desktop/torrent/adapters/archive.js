@@ -11,18 +11,32 @@ module.exports = {
     const o = ctx || {};
     const query = String(q || '').trim();
     if (!query) return [];
-    const searchQ = `(${query}) AND mediatype:(movies)`;
-    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(searchQ)}&fl[]=identifier,title,year,item_size&sort[]=downloads+desc&rows=12&output=json`;
-    const data = await adapterFetchJson(url, { timeoutMs: Math.min(4500, o.timeoutMs || 4500), fetchImpl: o.fetchImpl });
+    const safeQ = query.replace(/"/g, '').trim();
+    const searchQ = `title:("${safeQ}") AND mediatype:(movies)`;
+    const url = `https://archive.org/advancedsearch.php?q=${encodeURIComponent(searchQ)}&fl[]=identifier,title,year,item_size,btih&sort[]=downloads+desc&rows=12&output=json`;
+    const data = await adapterFetchJson(url, { timeoutMs: Math.min(5500, o.timeoutMs || 5500), fetchImpl: o.fetchImpl });
     const docs = (data && data.response && Array.isArray(data.response.docs)) ? data.response.docs : [];
     if (!docs.length) return [];
 
-    // Resolve up to 5 top archive.org identifiers concurrently for btih / .torrent files
-    const top = docs.slice(0, 5);
+    // Fast path when Archive.org search already includes `btih` directly; only fetch /metadata/ when missing
+    const top = docs.slice(0, 6);
     const resolved = await Promise.allSettled(top.map(async (doc) => {
       if (!doc || !doc.identifier) return null;
+      const directBtih = normalizeInfohash(Array.isArray(doc.btih) ? doc.btih[0] : (doc.btih || ''));
+      if (directBtih) {
+        const title = `${doc.title || doc.identifier}${doc.year ? ' (' + doc.year + ')' : ''} [Archive.org]`;
+        return normalizeResult({
+          infohash: directBtih,
+          title,
+          sizeBytes: Number(doc.item_size) || 0,
+          seeders: 15,
+          leechers: 1,
+          torrentUrl: `https://archive.org/download/${encodeURIComponent(doc.identifier)}/${encodeURIComponent(doc.identifier)}_archive.torrent`,
+          source: 'Archive.org'
+        });
+      }
       const metaUrl = `https://archive.org/metadata/${encodeURIComponent(doc.identifier)}`;
-      const meta = await adapterFetchJson(metaUrl, { timeoutMs: 3500, fetchImpl: o.fetchImpl });
+      const meta = await adapterFetchJson(metaUrl, { timeoutMs: 3000, fetchImpl: o.fetchImpl });
       const files = Array.isArray(meta && meta.files) ? meta.files : [];
       const torrentFile = files.find((f) => f && /\.torrent$/i.test(String(f.name || '')));
       if (!torrentFile) return null;
