@@ -2599,5 +2599,5 @@ module.exports = {
   inspectStream, probeStreamForPicker, isSegmentUrl,
   isVirtualOrLanName, isDisallowedIp,
   getConfig, setConfig, probeInternetInterfaces, setStreamResolver,
-  serve, events, bus, ROOT, humanBytes, guessKind
+  serve, events, bus, ROOT, humanBytes, guessKind, extFor
 };

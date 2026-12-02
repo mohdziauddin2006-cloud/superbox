@@ -44,6 +44,8 @@ const gotLock = app.requestSingleInstanceLock();
 /* Headless verification mode: the UI still renders (and CDP works) but no
    window is ever shown. Used by CI and by the agent's background tests. */
 const HEADLESS = process.env.SB_HEADLESS === '1';
+/* Strip Chromium AutomationControlled blink flag so persist:sb-books matches clean desktop Chrome. */
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
 /* Headless verification must be completely silent: Chromium's audio output is
    disabled at the process level, and the window is additionally muted below.
    This applies only to SB_HEADLESS runs - a normal user launch keeps sound. */
@@ -644,19 +646,33 @@ global.__superboxFetchHtml = fetchHtmlViaElectron;
 /* ---------------------------------------------------------------------------
    DEDICATED BOOKS SESSION & OFFSCREEN RESOLVER (persist:sb-books)
    --------------------------------------------------------------------------- */
-const BOOKS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const BOOKS_CHROME_VER = (process.versions && process.versions.chrome) ? process.versions.chrome : '134.0.0.0';
+const BOOKS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + BOOKS_CHROME_VER + ' Safari/537.36';
+const BOOKS_PRELOAD = path.join(__dirname, 'books-preload.js');
 const BOOKS_BAD_EXT_RE = /\.(?:exe|bat|cmd|msi|scr|vbs|vbe|ps1|js|jse|wsf|com|pif|jar|dll|sys|lnk|hta)(?:[?#"]|$)/i;
+const BOOK_VERIFY_URLS = {
+  oceanofpdf: 'https://oceanofpdf.com/',
+  readanybook: 'https://lib.readanybook.com/en/'
+};
 let booksSession = null;
 let booksProxyCfg = { mode: 'direct' };
+let activeVerifyWin = null;
 const bookCaptureJobs = new Map();
 const bookDownloadHandlers = new Map();
+
+function cleanChromeUa(rawUa) {
+  return String(rawUa || BOOKS_UA)
+    .replace(/\s*Electron\/[^\s]+/gi, '')
+    .replace(/\s*SuperBox\/[^\s]+/gi, '')
+    .trim() || BOOKS_UA;
+}
 
 function getBooksSession() {
   if (booksSession) return booksSession;
   booksSession = session.fromPartition('persist:sb-books');
   try { booksSession.setCertificateVerifyProc(function (_req, cb) { cb(0); }); } catch (e) {}
   try { booksSession.setPermissionRequestHandler(function (_wc, _perm, cb) { cb(true); }); } catch (e) {}
-  try { booksSession.setUserAgent(BOOKS_UA); } catch (e) {}
+  try { booksSession.setUserAgent(BOOKS_UA, 'en-US,en;q=0.9'); } catch (e) {}
   try { booksSession.setProxy(booksProxyCfg).catch(function () {}); } catch (e) {}
 
   booksSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, function (d, cb) {
@@ -671,6 +687,19 @@ function getBooksSession() {
       }
     } catch (e) {}
     cb({ cancel: false });
+  });
+
+  booksSession.webRequest.onBeforeSendHeaders({ urls: ['<all_urls>'] }, function (d, cb) {
+    try {
+      const hh = d.requestHeaders || {};
+      const uaKey = Object.keys(hh).find(function (k) { return k.toLowerCase() === 'user-agent'; }) || 'User-Agent';
+      hh[uaKey] = cleanChromeUa(hh[uaKey]);
+      if (!hh['Accept-Language'] && !hh['accept-language']) {
+        hh['Accept-Language'] = 'en-US,en;q=0.9';
+      }
+      return cb({ requestHeaders: hh });
+    } catch (e) {}
+    cb({});
   });
 
   booksSession.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, function (d, cb) {
@@ -787,6 +816,7 @@ async function electronFetchHtml(targetUrl, opts) {
         width: 1280, height: 820, show: false, skipTaskbar: true,
         webPreferences: {
           session: ses,
+          preload: BOOKS_PRELOAD,
           contextIsolation: true,
           nodeIntegration: false,
           sandbox: true,
@@ -882,6 +912,7 @@ async function electronCaptureFile(pageUrl, opts) {
         width: 1280, height: 820, show: false, skipTaskbar: true,
         webPreferences: {
           session: ses,
+          preload: BOOKS_PRELOAD,
           contextIsolation: true,
           nodeIntegration: false,
           sandbox: true,
@@ -980,9 +1011,280 @@ async function electronCaptureFile(pageUrl, opts) {
   });
 }
 
+async function booksStreamToFile(targetUrl, destPath, opts) {
+  opts = opts || {};
+  await app.whenReady();
+  const ses = getBooksSession();
+  const timeoutMs = Math.max(5000, Math.min(120000, Number(opts.timeoutMs) || 60000));
+  const stallMs = Math.max(4000, Math.min(25000, Number(opts.stallMs) || 12000));
+  const ac = new AbortController();
+  const totalTimer = setTimeout(function () { ac.abort(new Error('Book stream timeout')); }, timeoutMs);
+  let stallTimer = null;
+  const resetStall = function () {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(function () { ac.abort(new Error('Book stream stalled (0 bytes for ' + Math.round(stallMs / 1000) + 's)')); }, stallMs);
+  };
+  const hdrs = Object.assign({ 'User-Agent': BOOKS_UA }, opts.headers || {});
+  if (opts.referer && !hdrs.Referer && !hdrs.referer) hdrs.Referer = String(opts.referer);
+  let ws = null;
+  try {
+    resetStall();
+    const init = {
+      method: opts.method || 'GET',
+      headers: hdrs,
+      redirect: 'follow',
+      signal: ac.signal
+    };
+    if (opts.body !== undefined) init.body = opts.body;
+    const res = await ses.fetch(targetUrl, init);
+    if (!res.ok) {
+      throw Object.assign(new Error('HTTP ' + res.status), { status: res.status });
+    }
+    const ct = String(res.headers.get('content-type') || '');
+    const cd = String(res.headers.get('content-disposition') || '');
+    const totalBytes = Number(res.headers.get('content-length') || 0) || 0;
+    const finalUrl = res.url || targetUrl;
+    if (/text\/html/i.test(ct) && !/\.(?:pdf|epub)(?:[?#]|$)/i.test(finalUrl)) {
+      return { ok: false, isHtml: true, status: res.status, url: finalUrl, ct: ct, cd: cd };
+    }
+    if (!res.body || typeof res.body.getReader !== 'function') {
+      const buf = Buffer.from(await res.arrayBuffer());
+      const magic = hasVerifiedBookMagic(buf, finalUrl, cd);
+      if (!magic) return { ok: false, isHtml: /text\/html/i.test(ct), status: res.status, url: finalUrl, ct: ct, cd: cd };
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      fs.writeFileSync(destPath, buf);
+      if (typeof opts.onProgress === 'function') opts.onProgress(buf.length, totalBytes || buf.length);
+      return { ok: true, url: finalUrl, ct: magic.mimeType, format: magic.format, cd: cd, bytes: buf.length };
+    }
+
+    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+    ws = fs.createWriteStream(destPath);
+    const reader = res.body.getReader();
+    let received = 0;
+    let headBuf = Buffer.alloc(0);
+    let checkedMagic = false;
+    let detectedFormat = null;
+    while (true) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      resetStall();
+      const val = Buffer.from(chunk.value);
+      received += val.length;
+      if (!checkedMagic) {
+        headBuf = Buffer.concat([headBuf, val]);
+        if (headBuf.length >= 16) {
+          checkedMagic = true;
+          let sOff = 0;
+          while (sOff < Math.min(16, headBuf.length) && (headBuf[sOff] === 32 || headBuf[sOff] === 9 || headBuf[sOff] === 10 || headBuf[sOff] === 13 || headBuf[sOff] === 239 || headBuf[sOff] === 187 || headBuf[sOff] === 191)) sOff++;
+          const hs = headBuf.subarray(sOff, sOff + 8).toString('latin1');
+          if (hs.startsWith('%PDF-')) detectedFormat = { format: 'pdf', mimeType: 'application/pdf' };
+          else if (headBuf[0] === 0x50 && headBuf[1] === 0x4b && headBuf[2] === 0x03 && headBuf[3] === 0x04) detectedFormat = { format: 'epub', mimeType: 'application/epub+zip' };
+          else {
+            try { await reader.cancel(); } catch (e) {}
+            try { ws.destroy(); fs.unlinkSync(destPath); } catch (e) {}
+            return { ok: false, isHtml: /<!doctype|<html|\{/i.test(hs), status: res.status, url: finalUrl, ct: ct, cd: cd };
+          }
+        }
+      }
+      if (!ws.write(val)) {
+        await new Promise(function (r) { ws.once('drain', r); });
+      }
+      if (typeof opts.onProgress === 'function') {
+        try { opts.onProgress(received, totalBytes); } catch (e) {}
+      }
+    }
+    await new Promise(function (resEnd, rejEnd) {
+      ws.on('finish', resEnd);
+      ws.on('error', rejEnd);
+      ws.end();
+    });
+    if (!detectedFormat || received < 8192) {
+      try { fs.unlinkSync(destPath); } catch (e) {}
+      return { ok: false, status: res.status, url: finalUrl, ct: ct, cd: cd };
+    }
+    return {
+      ok: true,
+      url: finalUrl,
+      ct: detectedFormat.mimeType,
+      format: detectedFormat.format,
+      cd: cd,
+      bytes: received
+    };
+  } finally {
+    clearTimeout(totalTimer);
+    if (stallTimer) clearTimeout(stallTimer);
+    try { if (ws && !ws.writableEnded) ws.destroy(); } catch (e) {}
+  }
+}
+
+async function openBookVerifyWindow(sourceId) {
+  const src = String(sourceId || 'oceanofpdf').toLowerCase().trim();
+  const verifyUrl = BOOK_VERIFY_URLS[src] || BOOK_VERIFY_URLS.oceanofpdf;
+  await app.whenReady();
+  const ses = getBooksSession();
+
+  if (HEADLESS) {
+    return {
+      ok: true,
+      headless: true,
+      verified: false,
+      blocked: true,
+      source: src,
+      verifyUrl: verifyUrl,
+      message: 'Interactive verification window suppressed in SB_HEADLESS=1 mode'
+    };
+  }
+
+  if (activeVerifyWin && !activeVerifyWin.isDestroyed()) {
+    try { activeVerifyWin.focus(); } catch (e) {}
+    return { ok: false, busy: true, source: src, verifyUrl: verifyUrl };
+  }
+
+  return new Promise(function (resolve) {
+    let settled = false;
+    let pollTimer = null;
+    let safetyTimer = null;
+    let cookieListener = null;
+
+    const finish = function (res) {
+      if (settled) return;
+      settled = true;
+      if (pollTimer) clearInterval(pollTimer);
+      if (safetyTimer) clearTimeout(safetyTimer);
+      if (cookieListener) {
+        try { ses.cookies.removeListener('changed', cookieListener); } catch (e) {}
+      }
+      if (activeVerifyWin && !activeVerifyWin.isDestroyed()) {
+        try { activeVerifyWin.close(); } catch (e) {}
+      }
+      activeVerifyWin = null;
+      resolve(res);
+    };
+
+    try {
+      const parentWin = (win && !win.isDestroyed()) ? win : undefined;
+      activeVerifyWin = new BrowserWindow({
+        parent: parentWin,
+        modal: false,
+        show: true,
+        width: 520,
+        height: 640,
+        center: true,
+        autoHideMenuBar: true,
+        backgroundColor: '#0b0e16',
+        title: 'SuperBox Source Verification \u2014 Complete Check to Continue',
+        webPreferences: {
+          session: ses,
+          preload: BOOKS_PRELOAD,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          spellcheck: false
+        }
+      });
+      activeVerifyWin.webContents.setWindowOpenHandler(function () { return { action: 'deny' }; });
+
+      const checkReady = async function () {
+        if (settled || !activeVerifyWin || activeVerifyWin.isDestroyed()) return;
+        try {
+          const curUrl = activeVerifyWin.webContents.getURL() || '';
+          if (!/^https?:/i.test(curUrl)) return;
+          const html = await activeVerifyWin.webContents.executeJavaScript('document.documentElement ? document.documentElement.outerHTML : ""').catch(function () { return ''; });
+          const txt = String(html || '');
+          const isGate = /just a moment|cf-chl|verify you are human|performing security verification|challenge-platform\/h\/|attention required/i.test(txt.slice(0, 5000));
+          if (!isGate && txt.length > 1000) {
+            const cks = await ses.cookies.get({ url: curUrl }).catch(function () { return []; });
+            const hasCf = cks.some(function (c) { return c && c.name === 'cf_clearance'; });
+            finish({ ok: true, verified: true, hasCfClearance: hasCf, source: src, verifyUrl: verifyUrl, finalUrl: curUrl });
+          }
+        } catch (e) {}
+      };
+
+      cookieListener = function (_ev, cookie, _cause, removed) {
+        if (!removed && cookie && cookie.name === 'cf_clearance') {
+          setTimeout(checkReady, 550);
+        }
+      };
+      ses.cookies.on('changed', cookieListener);
+      activeVerifyWin.webContents.on('did-finish-load', function () { setTimeout(checkReady, 350); });
+      activeVerifyWin.on('closed', function () {
+        activeVerifyWin = null;
+        finish({ ok: false, verified: false, cancelled: true, source: src, verifyUrl: verifyUrl });
+      });
+      safetyTimer = setTimeout(function () {
+        finish({ ok: false, verified: false, timeout: true, source: src, verifyUrl: verifyUrl });
+      }, 180000);
+      pollTimer = setInterval(checkReady, 1000);
+      activeVerifyWin.loadURL(verifyUrl).catch(function (e) {
+        finish({ ok: false, verified: false, source: src, verifyUrl: verifyUrl, error: String((e && e.message) || e) });
+      });
+    } catch (e) {
+      finish({ ok: false, verified: false, source: src, verifyUrl: verifyUrl, error: String((e && e.message) || e) });
+    }
+  });
+}
+
+async function getBooksSessionInfo(probeDom) {
+  await app.whenReady();
+  const ses = getBooksSession();
+  const ua = cleanChromeUa(ses.getUserAgent());
+  const out = {
+    partition: 'persist:sb-books',
+    userAgent: ua,
+    hasElectronInUa: /electron/i.test(ua),
+    chromeVersion: BOOKS_CHROME_VER,
+    preloadFile: fs.existsSync(BOOKS_PRELOAD) ? BOOKS_PRELOAD : '',
+    webdriver: undefined
+  };
+  if (probeDom) {
+    let w = null;
+    try {
+      w = new BrowserWindow({
+        width: 400, height: 300, show: false, skipTaskbar: true,
+        webPreferences: { session: ses, preload: BOOKS_PRELOAD, contextIsolation: true, nodeIntegration: false, sandbox: true }
+      });
+      try { w.setAudioMuted(true); } catch (e) {}
+      await w.loadURL('data:text/html,<html><body>ok</body></html>');
+      const domProps = await w.webContents.executeJavaScript('({ ua: navigator.userAgent, webdriverType: typeof navigator.webdriver, webdriverVal: navigator.webdriver === undefined ? "undefined" : String(navigator.webdriver), hasChrome: !!window.chrome, plugins: navigator.plugins ? navigator.plugins.length : 0 })');
+      Object.assign(out, domProps);
+    } catch (e) {
+      out.probeError = String((e && e.message) || e);
+    } finally {
+      if (w && !w.isDestroyed()) try { w.destroy(); } catch (e) {}
+    }
+  }
+  return out;
+}
+
 global.__superboxBooksFetch = booksFetch;
+global.__superboxBooksStream = booksStreamToFile;
+global.__superboxBooksOpenStream = async function (targetUrl, opts) {
+  opts = opts || {};
+  await app.whenReady();
+  const ses = getBooksSession();
+  const hdrs = Object.assign({ 'User-Agent': BOOKS_UA }, opts.headers || {});
+  if (opts.referer && !hdrs.Referer && !hdrs.referer) hdrs.Referer = String(opts.referer);
+  const res = await ses.fetch(targetUrl, {
+    method: opts.method || 'GET',
+    headers: hdrs,
+    redirect: 'follow',
+    signal: opts.signal
+  });
+  const outHdrs = {};
+  try { res.headers.forEach(function (v, k) { outHdrs[k.toLowerCase()] = v; }); } catch (e) {}
+  return { ok: res.ok, status: res.status, url: res.url || targetUrl, headers: outHdrs, body: res.body };
+};
 global.__superboxElectronFetchHtml = electronFetchHtml;
 global.__superboxElectronCaptureFile = electronCaptureFile;
+global.__superboxVerifyBookSource = openBookVerifyWindow;
+global.__superboxBooksSessionInfo = getBooksSessionInfo;
+global.__superboxBooksSetDirect = function (useDirect) {
+  booksProxyCfg = useDirect ? { mode: 'direct' } : { proxyRules: 'http=127.0.0.1:46950;https=127.0.0.1:46950;socks=127.0.0.1:46950' };
+  if (booksSession) {
+    try { return booksSession.setProxy(booksProxyCfg); } catch (e) {}
+  }
+  return Promise.resolve();
+};
 
 /* Cloudflare challenge sniff: Electron's own network stack sees every
    subframe response, so a challenged embed (403/503 + cf-mitigated, or a
@@ -1142,10 +1444,6 @@ app.whenReady().then(function () {
       const nextProxyCfg = direct
         ? { mode: 'direct' }
         : { proxyRules: rules, proxyBypassRules: SHIELD_BYPASS };
-      booksProxyCfg = nextProxyCfg;
-      if (booksSession) {
-        try { booksSession.setProxy(nextProxyCfg).catch(function () {}); } catch (e2) {}
-      }
       session.defaultSession.setProxy(nextProxyCfg).then(function () {
         logLine('INFO', direct ? 'Chromium session switched to direct routing'
           : (relayProxy ? 'Chromium session routed through regional exit ' + relayProxy
@@ -1171,7 +1469,6 @@ app.whenReady().then(function () {
     const bootProxyCfg = bootOn
       ? { proxyRules: bootRelay ? rulesForProxy(bootRelay) : SHIELD_PROXY_RULES, proxyBypassRules: SHIELD_BYPASS }
       : { mode: 'direct' };
-    booksProxyCfg = bootProxyCfg;
     session.defaultSession.setProxy(bootProxyCfg).then(function () {
       logLine('INFO', bootOn ? 'Chromium session routed through SuperBox Shield' : 'Chromium session booted direct until Shield is ready');
     }).catch(function (e) {

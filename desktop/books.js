@@ -1,12 +1,33 @@
 'use strict';
 
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
 const zlib = require('zlib');
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const FILE_CACHE_TTL_MS = 3 * 60 * 1000;
 const SOURCE_TIMEOUT_MS = 9500;
+const CF_SOURCE_TIMEOUT_MS = 4500;
 const HARD_BROWSE_DEADLINE_MS = 11000;
 const MIN_BOOK_BYTES = 8192;
+const TEMP_BOOK_CACHE_DIR = path.join(os.tmpdir(), 'superbox-book-cache');
+const MAX_TEMP_CACHE_BYTES = 300 * 1024 * 1024;
+const prepareJobs = new Map();
+
+const VERIFY_URLS = {
+  oceanofpdf: 'https://oceanofpdf.com/',
+  readanybook: 'https://lib.readanybook.com/en/'
+};
+function verifyUrlFor(id) {
+  return VERIFY_URLS[String(id || '').toLowerCase()] || '';
+}
+function isCfGuardedUrl(url) {
+  return /(?:^|\.)(?:oceanofpdf\.com|readanybook\.com)$/i.test((() => {
+    try { return new URL(String(url || '')).hostname; } catch (e) { return ''; }
+  })());
+}
 
 const USER_AGENTS = [
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36',
@@ -164,6 +185,9 @@ async function fetchBinaryViaSession(url, opts) {
     });
     return r;
   }
+  if (isCfGuardedUrl(url)) {
+    throw Object.assign(new Error('Cloudflare-guarded host requires Chromium books session'), { blocked: true });
+  }
   const res = await httpRequest(url, o);
   const buf = Buffer.from(await res.arrayBuffer());
   const hdrs = {};
@@ -173,11 +197,13 @@ async function fetchBinaryViaSession(url, opts) {
 
 async function fetchHtml(url, referer, opts) {
   const o = opts || {};
+  const cfGuarded = isCfGuardedUrl(url);
+  const effTimeout = o.timeoutMs || (cfGuarded ? CF_SOURCE_TIMEOUT_MS : SOURCE_TIMEOUT_MS);
   if (typeof global.__superboxBooksFetch === 'function' && !o.forceBrowser) {
     try {
       const r = await global.__superboxBooksFetch(url, {
         referer,
-        timeoutMs: o.timeoutMs || SOURCE_TIMEOUT_MS,
+        timeoutMs: effTimeout,
         headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }
       });
       if (r && r.ok && r.buf && r.buf.length > 200) {
@@ -187,9 +213,10 @@ async function fetchHtml(url, referer, opts) {
     } catch (e) {}
   }
 
-  if (!o.forceBrowser) {
+  /* NEVER mix Node fetch/undici with cf_clearance cookies on Cloudflare-guarded hosts. */
+  if (!o.forceBrowser && !cfGuarded) {
     try {
-      const res = await httpRequest(url, { referer, timeoutMs: o.timeoutMs || SOURCE_TIMEOUT_MS });
+      const res = await httpRequest(url, { referer, timeoutMs: effTimeout });
       if (res.ok) {
         const text = await res.text();
         if (!isCfGate(text) && text.length > 200) return text;
@@ -200,7 +227,7 @@ async function fetchHtml(url, referer, opts) {
   if (typeof global.__superboxElectronFetchHtml === 'function') {
     const off = await global.__superboxElectronFetchHtml(url, {
       referer,
-      timeoutMs: o.timeoutMs || SOURCE_TIMEOUT_MS,
+      timeoutMs: effTimeout,
       waitSelector: o.waitSelector,
       waitMs: o.waitMs,
       clickSelector: o.clickSelector
@@ -211,8 +238,8 @@ async function fetchHtml(url, referer, opts) {
     if (off && off.blocked) {
       throw Object.assign(new Error('Cloudflare anti-bot challenge active'), { blocked: true });
     }
-  } else if (typeof global.__superboxFetchHtml === 'function') {
-    const off = await global.__superboxFetchHtml(url, { referer, timeoutMs: o.timeoutMs || SOURCE_TIMEOUT_MS });
+  } else if (!cfGuarded && typeof global.__superboxFetchHtml === 'function') {
+    const off = await global.__superboxFetchHtml(url, { referer, timeoutMs: effTimeout });
     if (off && off.ok && off.html && !off.blocked && !isCfGate(off.html)) {
       return off.html;
     }
@@ -220,7 +247,7 @@ async function fetchHtml(url, referer, opts) {
       throw Object.assign(new Error('Cloudflare anti-bot challenge active'), { blocked: true });
     }
   }
-  throw new Error('Source returned HTTP 403 or unreachable');
+  throw Object.assign(new Error(cfGuarded ? 'Cloudflare verification required' : 'Source returned HTTP 403 or unreachable'), { blocked: cfGuarded });
 }
 
 function attrOf(tag, name) {
@@ -662,28 +689,30 @@ function parseReadAnyBookCards(html, base) {
 
 async function browseReadAnyBook(q, page, adult) {
   const p = Math.max(1, Number(page) || 1);
-  const bases = ['https://lib.readanybook.com/en/', 'https://www.readanybook.com/'];
   const queryText = q || (adult ? 'erotica' : '');
-  let lastErr = null;
-  for (const base of bases) {
-    const origin = new URL(base).origin;
-    const urls = queryText
-      ? [
-          origin + '/en/search?q=' + encodeURIComponent(queryText) + (p > 1 ? ('&page=' + p) : ''),
-          origin + '/search?q=' + encodeURIComponent(queryText) + (p > 1 ? ('&page=' + p) : '')
-        ]
-      : [base + (p > 1 ? ('?page=' + p) : '')];
-    for (const u of urls) {
-      try {
-        const html = await fetchHtml(u, base);
-        const list = parseReadAnyBookCards(html, origin);
-        if (list.length > 0) return list;
-      } catch (err) {
-        lastErr = err;
-      }
-    }
+  const targets = queryText
+    ? [
+        { base: 'https://lib.readanybook.com/en/', url: 'https://lib.readanybook.com/en/search?q=' + encodeURIComponent(queryText) + (p > 1 ? ('&page=' + p) : '') },
+        { base: 'https://www.readanybook.com/en/', url: 'https://www.readanybook.com/en/search?q=' + encodeURIComponent(queryText) + (p > 1 ? ('&page=' + p) : '') }
+      ]
+    : [
+        { base: 'https://lib.readanybook.com/en/', url: 'https://lib.readanybook.com/en/' + (p > 1 ? ('?page=' + p) : '') },
+        { base: 'https://www.readanybook.com/en/', url: 'https://www.readanybook.com/en/' + (p > 1 ? ('?page=' + p) : '') }
+      ];
+
+  const settled = await Promise.allSettled(targets.map(async (t) => {
+    const html = await fetchHtml(t.url, t.base, { timeoutMs: CF_SOURCE_TIMEOUT_MS });
+    const list = parseReadAnyBookCards(html, new URL(t.base).origin);
+    if (!list.length) throw new Error('ReadAnyBook returned 0 cards');
+    return list;
+  }));
+  for (const s of settled) {
+    if (s.status === 'fulfilled' && Array.isArray(s.value) && s.value.length) return s.value;
   }
-  if (lastErr) throw lastErr;
+  const blockedErr = settled.find((s) => s.status === 'rejected' && s.reason && s.reason.blocked);
+  if (blockedErr) throw blockedErr.reason;
+  const firstErr = settled.find((s) => s.status === 'rejected');
+  if (firstErr) throw firstErr.reason;
   return [];
 }
 
@@ -828,10 +857,18 @@ async function browse(opts) {
   for (const id of targetList) {
     const entry = resultsById.get(id);
     if (entry) {
-      sources.push({ id: entry.id, ok: entry.ok, blocked: !!entry.blocked, count: entry.count, error: entry.error || '' });
+      sources.push({
+        id: entry.id,
+        ok: entry.ok,
+        blocked: !!entry.blocked,
+        verifyUrl: entry.blocked ? verifyUrlFor(entry.id) : '',
+        count: entry.count,
+        error: entry.error || ''
+      });
       if (Array.isArray(entry.items) && entry.items.length) listsById.push(entry.items);
     } else {
-      sources.push({ id, ok: false, blocked: false, count: 0, error: 'timeout' });
+      const vUrl = verifyUrlFor(id);
+      sources.push({ id, ok: false, blocked: !!vUrl, verifyUrl: vUrl, count: 0, error: 'timeout' });
     }
   }
 
@@ -854,10 +891,38 @@ async function browse(opts) {
     items.push(Object.assign({}, it, { adult: !!adult }));
   }
 
+  const blockedEntry = sources.find((s) => s.blocked && s.verifyUrl);
   const hasMore = items.length >= 6;
-  const data = { ok: true, source: src, category, q, page, adult, hasMore, items, sources };
+  const data = {
+    ok: true,
+    source: src,
+    category,
+    q,
+    page,
+    adult,
+    hasMore,
+    blocked: !!(src !== 'all' && blockedEntry),
+    verifyUrl: (src !== 'all' && blockedEntry) ? blockedEntry.verifyUrl : '',
+    items,
+    sources
+  };
   if (items.length > 0) browseCache.set(key, { ts: Date.now(), data });
   return data;
+}
+
+function clearCache(sourceId) {
+  const s = String(sourceId || '').toLowerCase().trim();
+  if (!s) {
+    browseCache.clear();
+    detailCache.clear();
+    return;
+  }
+  for (const k of Array.from(browseCache.keys())) {
+    if (k.startsWith(s + '|') || k.startsWith('all|')) browseCache.delete(k);
+  }
+  for (const k of Array.from(detailCache.keys())) {
+    if (k.startsWith(s + '|')) detailCache.delete(k);
+  }
 }
 
 async function detail(opts) {
@@ -1169,15 +1234,500 @@ function parseEpubChapters(buf) {
   return chapters;
 }
 
+function makeBookCacheId(src, fmt, url) {
+  return crypto.createHash('sha1').update(String(src || '') + '|' + String(fmt || '').toLowerCase() + '|' + String(url || '')).digest('hex').slice(0, 16);
+}
+
+function ensureTempCacheDir() {
+  fs.mkdirSync(TEMP_BOOK_CACHE_DIR, { recursive: true });
+}
+
+function pruneTempCache() {
+  try {
+    ensureTempCacheDir();
+    const names = fs.readdirSync(TEMP_BOOK_CACHE_DIR);
+    const entries = [];
+    let total = 0;
+    for (const n of names) {
+      if (n.endsWith('.part')) continue;
+      const fp = path.join(TEMP_BOOK_CACHE_DIR, n);
+      try {
+        const st = fs.statSync(fp);
+        if (!st.isFile()) continue;
+        total += st.size;
+        entries.push({ name: n, fp, size: st.size, mtime: st.mtimeMs });
+      } catch (e) {}
+    }
+    if (total <= MAX_TEMP_CACHE_BYTES) return;
+    entries.sort((a, b) => a.mtime - b.mtime);
+    for (const e of entries) {
+      if (total <= MAX_TEMP_CACHE_BYTES) break;
+      try {
+        fs.unlinkSync(e.fp);
+        total -= e.size;
+      } catch (err) {}
+    }
+  } catch (e) {}
+}
+
+function getCachedFileInfo(id) {
+  const safeId = String(id || '').replace(/[^a-f0-9]/gi, '');
+  if (!safeId) return null;
+  ensureTempCacheDir();
+  const metaPath = path.join(TEMP_BOOK_CACHE_DIR, safeId + '.meta.json');
+  let meta = null;
+  try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')); } catch (e) {}
+  for (const ext of ['pdf', 'epub']) {
+    const fp = path.join(TEMP_BOOK_CACHE_DIR, safeId + '.' + ext);
+    try {
+      const st = fs.statSync(fp);
+      if (st.isFile() && st.size >= MIN_BOOK_BYTES) {
+        const fd = fs.openSync(fp, 'r');
+        const head = Buffer.alloc(64);
+        fs.readSync(fd, head, 0, 64, 0);
+        fs.closeSync(fd);
+        const magic = validateFileBufferHeader(head, fp, '', '');
+        if (magic.ok) {
+          try { const now = new Date(); fs.utimesSync(fp, now, now); } catch (e) {}
+          return {
+            ok: true,
+            id: safeId,
+            filePath: fp,
+            bytes: st.size,
+            format: magic.format,
+            mimeType: magic.mime,
+            title: (meta && meta.title) || 'Book'
+          };
+        }
+      }
+    } catch (e) {}
+  }
+  const chapFp = path.join(TEMP_BOOK_CACHE_DIR, safeId + '.chapters.json');
+  try {
+    if (fs.existsSync(chapFp)) {
+      return {
+        ok: true,
+        id: safeId,
+        chaptersPath: chapFp,
+        format: 'html',
+        mimeType: 'text/html; charset=utf-8',
+        title: (meta && meta.title) || 'Book'
+      };
+    }
+  } catch (e) {}
+  const remoteFp = path.join(TEMP_BOOK_CACHE_DIR, safeId + '.remote.json');
+  try {
+    if (fs.existsSync(remoteFp)) {
+      const rm = JSON.parse(fs.readFileSync(remoteFp, 'utf8'));
+      if (rm && rm.remoteUrl && rm.totalBytes >= MIN_BOOK_BYTES) {
+        return {
+          ok: true,
+          id: safeId,
+          remoteUrl: rm.remoteUrl,
+          referer: rm.referer || rm.remoteUrl,
+          bytes: rm.totalBytes,
+          format: rm.format || 'pdf',
+          mimeType: rm.mimeType || 'application/pdf',
+          title: rm.title || 'Book'
+        };
+      }
+    }
+  } catch (e) {}
+  return null;
+}
+
+function publicJob(job) {
+  if (!job) return null;
+  return {
+    ok: true,
+    ready: job.stage === 'ready',
+    jobId: job.id,
+    id: job.id,
+    stage: job.stage,
+    receivedBytes: job.receivedBytes || 0,
+    totalBytes: job.totalBytes || 0,
+    percent: job.percent || 0,
+    bytes: job.bytes || job.receivedBytes || 0,
+    format: job.format || 'pdf',
+    mimeType: job.mimeType || 'application/pdf',
+    streamUrl: job.streamUrl || ('/api/books/stream/' + job.id),
+    chaptersUrl: job.chaptersUrl || '',
+    title: job.title || 'Book',
+    error: job.error || ''
+  };
+}
+
+function getBookJobStatus(jobId) {
+  const safeId = String(jobId || '').replace(/[^a-f0-9]/gi, '');
+  if (!safeId) return null;
+  const cached = getCachedFileInfo(safeId);
+  if (cached) {
+    return {
+      ok: true,
+      ready: true,
+      jobId: safeId,
+      id: safeId,
+      stage: 'ready',
+      receivedBytes: cached.bytes || 0,
+      totalBytes: cached.bytes || 0,
+      percent: 100,
+      bytes: cached.bytes || 0,
+      format: cached.format,
+      mimeType: cached.mimeType,
+      streamUrl: '/api/books/stream/' + safeId,
+      chaptersUrl: cached.chaptersPath ? ('/api/books/epub?cacheId=' + safeId) : '',
+      title: cached.title || 'Book',
+      error: ''
+    };
+  }
+  const job = prepareJobs.get(safeId);
+  return job ? publicJob(job) : null;
+}
+
+async function runPrepareJob(job, opts) {
+  const src = opts.source;
+  const targetUrl = opts.url;
+  const wantFmt = String(opts.format || 'pdf').toUpperCase();
+  const candidates = [];
+  if (/\.(?:pdf|epub)(?:[?#]|$)/i.test(targetUrl) || /Fetching_Resource\.php|openpdfs\.org/i.test(targetUrl)) {
+    candidates.push({ url: targetUrl, method: 'GET', format: /\.epub/i.test(targetUrl) ? 'EPUB' : 'PDF', referer: targetUrl });
+  }
+
+  let info = null;
+  try {
+    info = await Promise.race([
+      detail({ source: src, url: targetUrl }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('Link resolution timed out (15s)')), 15000))
+    ]);
+    if (info && info.title) job.title = info.title;
+    if (info && Array.isArray(info.files)) {
+      const sorted = info.files.slice().sort((a, b) => {
+        if (!wantFmt) return 0;
+        return (a.format === wantFmt ? 0 : 1) - (b.format === wantFmt ? 0 : 1);
+      });
+      sorted.forEach((f) => candidates.push(f));
+    }
+  } catch (e) {}
+
+  ensureTempCacheDir();
+  const partPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.part');
+  let lastErr = '';
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (!c || !c.url || BAD_EXT_RE.test(c.url)) continue;
+    try { fs.unlinkSync(partPath); } catch (e) {}
+    try {
+      if (c.method === 'SCRAPE' && src === 'readanybook') {
+        const html = await fetchHtml(c.url, c.referer || targetUrl, { timeoutMs: 12000 });
+        const chapters = extractReadAnyBookChapters(html, c.url);
+        if (chapters.length) {
+          const chapPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.chapters.json');
+          const metaPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.meta.json');
+          fs.writeFileSync(chapPath, JSON.stringify(chapters));
+          fs.writeFileSync(metaPath, JSON.stringify({ id: job.id, format: 'html', mimeType: 'text/html; charset=utf-8', title: job.title, url: targetUrl, ts: Date.now() }));
+          job.format = 'html';
+          job.mimeType = 'text/html; charset=utf-8';
+          job.chaptersUrl = '/api/books/epub?cacheId=' + job.id;
+          job.percent = 100;
+          job.stage = 'ready';
+          pruneTempCache();
+          return;
+        }
+        continue;
+      }
+
+      if (c.method === 'CAPTURE') {
+        if (typeof global.__superboxElectronCaptureFile !== 'function') continue;
+        job.stage = 'resolving';
+        const cap = await global.__superboxElectronCaptureFile(c.url, {
+          referer: c.referer || targetUrl,
+          triggerJs: c.triggerJs,
+          timeoutMs: 15000
+        });
+        if (!cap || !cap.ok || !cap.buffer || cap.buffer.length < MIN_BOOK_BYTES) continue;
+        const check = validateFileBufferHeader(cap.buffer, cap.directUrl || c.url, cap.mimeType, cap.fileName);
+        if (!check.ok) continue;
+        const finalPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.' + check.format);
+        const metaPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.meta.json');
+        fs.writeFileSync(finalPath, cap.buffer);
+        fs.writeFileSync(metaPath, JSON.stringify({ id: job.id, format: check.format, mimeType: check.mime, bytes: cap.buffer.length, title: job.title, url: targetUrl, ts: Date.now() }));
+        job.format = check.format;
+        job.mimeType = check.mime;
+        job.bytes = cap.buffer.length;
+        job.receivedBytes = cap.buffer.length;
+        job.totalBytes = cap.buffer.length;
+        job.percent = 100;
+        job.stage = 'ready';
+        pruneTempCache();
+        return;
+      }
+
+      job.stage = 'downloading';
+      job.receivedBytes = 0;
+      job.totalBytes = 0;
+      job.percent = 0;
+
+      // Fast HTTP 206 range probe for large GET PDFs (> 6 MB) so Page 1 streams in < 3s
+      if ((c.method || 'GET') === 'GET' && typeof global.__superboxBooksFetch === 'function') {
+        try {
+          const probe = await global.__superboxBooksFetch(c.url, {
+            method: 'GET',
+            referer: c.referer || targetUrl,
+            headers: { 'Range': 'bytes=0-1023', 'Accept': 'application/pdf,*/*' },
+            timeoutMs: 9000
+          });
+          if (probe && probe.status === 206 && probe.buf && probe.buf.length >= 16) {
+            const cr = String((probe.headers && probe.headers['content-range']) || '');
+            const crM = /\/(\d+)$/.exec(cr);
+            const fullBytes = crM ? (Number(crM[1]) || 0) : 0;
+            const checkHead = validateFileBufferHeader(probe.buf, probe.url || c.url, probe.headers && probe.headers['content-type'], '');
+            if (checkHead.ok && checkHead.format === 'pdf' && fullBytes > 6 * 1024 * 1024) {
+              const remoteFp = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.remote.json');
+              fs.writeFileSync(remoteFp, JSON.stringify({
+                id: job.id,
+                remoteUrl: probe.url || c.url,
+                referer: c.referer || targetUrl,
+                totalBytes: fullBytes,
+                format: 'pdf',
+                mimeType: 'application/pdf',
+                title: job.title,
+                ts: Date.now()
+              }));
+              job.format = 'pdf';
+              job.mimeType = 'application/pdf';
+              job.bytes = fullBytes;
+              job.receivedBytes = fullBytes;
+              job.totalBytes = fullBytes;
+              job.percent = 100;
+              job.stage = 'ready';
+              return;
+            }
+          }
+        } catch (e) {}
+      }
+
+      if (typeof global.__superboxBooksStream === 'function') {
+        const hdrs = { 'Accept': 'application/pdf,application/epub+zip,application/octet-stream,*/*' };
+        let body;
+        if (c.method === 'POST' && c.formFields) {
+          body = new URLSearchParams(c.formFields).toString();
+          hdrs['Content-Type'] = 'application/x-www-form-urlencoded';
+        }
+        const sr = await global.__superboxBooksStream(c.url, partPath, {
+          method: c.method || 'GET',
+          referer: c.referer || targetUrl,
+          headers: hdrs,
+          body,
+          timeoutMs: 90000,
+          stallMs: 12000,
+          onProgress: (rec, tot) => {
+            job.stage = 'downloading';
+            job.receivedBytes = rec || 0;
+            job.totalBytes = tot || 0;
+            job.percent = tot > 0 ? Math.min(99, Math.round((rec / tot) * 100)) : 0;
+          }
+        });
+        if (sr && sr.ok) {
+          const bufHead = Buffer.alloc(64);
+          const fd = fs.openSync(partPath, 'r');
+          fs.readSync(fd, bufHead, 0, 64, 0);
+          fs.closeSync(fd);
+          const check = validateFileBufferHeader(bufHead, sr.url || c.url, sr.ct, sr.cd);
+          if (check.ok) {
+            const finalPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.' + check.format);
+            const metaPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.meta.json');
+            try { fs.unlinkSync(finalPath); } catch (e) {}
+            fs.renameSync(partPath, finalPath);
+            fs.writeFileSync(metaPath, JSON.stringify({ id: job.id, format: check.format, mimeType: check.mime, bytes: sr.bytes, title: job.title, url: targetUrl, ts: Date.now() }));
+            job.format = check.format;
+            job.mimeType = check.mime;
+            job.bytes = sr.bytes;
+            job.receivedBytes = sr.bytes;
+            job.totalBytes = sr.bytes;
+            job.percent = 100;
+            job.stage = 'ready';
+            pruneTempCache();
+            return;
+          }
+        }
+        if (sr && sr.isHtml && typeof global.__superboxElectronCaptureFile === 'function') {
+          job.stage = 'resolving';
+          const cap = await global.__superboxElectronCaptureFile(sr.url || c.url, {
+            referer: c.referer || targetUrl,
+            triggerJs: '(function(){try{var a=document.querySelector("a.downloadAPK,a[href*=\\".pdf\\"],a[href*=\\".epub\\"],a[download],button[id*=\\"download\\"]");if(a)a.click();}catch(e){}})()',
+            timeoutMs: 15000
+          });
+          if (cap && cap.ok && cap.buffer && cap.buffer.length >= MIN_BOOK_BYTES) {
+            const c2 = validateFileBufferHeader(cap.buffer, cap.directUrl || c.url, cap.mimeType, cap.fileName);
+            if (c2.ok) {
+              const finalPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.' + c2.format);
+              const metaPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.meta.json');
+              fs.writeFileSync(finalPath, cap.buffer);
+              fs.writeFileSync(metaPath, JSON.stringify({ id: job.id, format: c2.format, mimeType: c2.mime, bytes: cap.buffer.length, title: job.title, url: targetUrl, ts: Date.now() }));
+              job.format = c2.format;
+              job.mimeType = c2.mime;
+              job.bytes = cap.buffer.length;
+              job.receivedBytes = cap.buffer.length;
+              job.totalBytes = cap.buffer.length;
+              job.percent = 100;
+              job.stage = 'ready';
+              pruneTempCache();
+              return;
+            }
+          }
+        }
+      } else {
+        const res = await fetchBinaryViaSession(c.url, {
+          method: c.method || 'GET',
+          referer: c.referer || targetUrl,
+          timeoutMs: 45000,
+          headers: { 'Accept': 'application/pdf,application/epub+zip,application/octet-stream,*/*' }
+        });
+        if (res && res.ok && res.buf && res.buf.length >= MIN_BOOK_BYTES) {
+          const ct = (res.headers && res.headers['content-type']) || '';
+          const cd = (res.headers && res.headers['content-disposition']) || '';
+          const check = validateFileBufferHeader(res.buf, res.url || c.url, ct, cd);
+          if (check.ok) {
+            const finalPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.' + check.format);
+            const metaPath = path.join(TEMP_BOOK_CACHE_DIR, job.id + '.meta.json');
+            fs.writeFileSync(finalPath, res.buf);
+            fs.writeFileSync(metaPath, JSON.stringify({ id: job.id, format: check.format, mimeType: check.mime, bytes: res.buf.length, title: job.title, url: targetUrl, ts: Date.now() }));
+            job.format = check.format;
+            job.mimeType = check.mime;
+            job.bytes = res.buf.length;
+            job.receivedBytes = res.buf.length;
+            job.totalBytes = res.buf.length;
+            job.percent = 100;
+            job.stage = 'ready';
+            pruneTempCache();
+            return;
+          }
+        }
+      }
+    } catch (e) {
+      lastErr = String((e && e.message) || e);
+      try { fs.unlinkSync(partPath); } catch (e2) {}
+    }
+  }
+
+  job.stage = 'error';
+  job.error = lastErr || ('Could not retrieve a verified PDF or EPUB file (size >= 8 KB) from ' + src);
+}
+
+async function prepareBook(opts) {
+  const o = opts || {};
+  const mapped = resolveSourceAndCategory(o.source, o.category);
+  const src = mapped.src === 'all' ? 'pdfroom' : mapped.src;
+  const targetUrl = String(o.url || '').trim();
+  const wantFmt = String(o.format || 'pdf').toLowerCase();
+  if (!/^https?:\/\//i.test(targetUrl)) throw new Error('Book URL is required');
+
+  // 1. Check permanent offline downloads first
+  try {
+    const dl = require('./downloads');
+    const items = dl.list();
+    const hit = items.find((x) => x.kind === 'book' && x.status === 'completed' && String(x.url || '') === targetUrl && x.playUrl);
+    if (hit) {
+      const fp = path.join(dl.ROOT, hit.id, 'media' + dl.extFor(hit));
+      if (fs.existsSync(fp)) {
+        const st = fs.statSync(fp);
+        if (st.size >= MIN_BOOK_BYTES) {
+          return {
+            ok: true,
+            ready: true,
+            jobId: hit.id,
+            id: hit.id,
+            stage: 'ready',
+            streamUrl: hit.playUrl,
+            mimeType: hit.format === 'epub' ? 'application/epub+zip' : 'application/pdf',
+            format: hit.format || 'pdf',
+            bytes: st.size,
+            receivedBytes: st.size,
+            totalBytes: st.size,
+            percent: 100,
+            title: hit.title || o.title || 'Book',
+            cached: 'offline'
+          };
+        }
+      }
+    }
+  } catch (e) {}
+
+  const jobId = makeBookCacheId(src, wantFmt, targetUrl);
+  // 2. Check temp reader cache
+  const cached = getCachedFileInfo(jobId);
+  if (cached) {
+    return {
+      ok: true,
+      ready: true,
+      jobId,
+      id: jobId,
+      stage: 'ready',
+      streamUrl: '/api/books/stream/' + jobId,
+      chaptersUrl: cached.chaptersPath ? ('/api/books/epub?cacheId=' + jobId) : '',
+      mimeType: cached.mimeType,
+      format: cached.format,
+      bytes: cached.bytes || 0,
+      receivedBytes: cached.bytes || 0,
+      totalBytes: cached.bytes || 0,
+      percent: 100,
+      title: cached.title || o.title || 'Book',
+      cached: 'temp'
+    };
+  }
+
+  // 3. Reuse active prepare job if already running
+  const existing = prepareJobs.get(jobId);
+  if (existing && (existing.stage === 'resolving' || existing.stage === 'downloading')) {
+    return publicJob(existing);
+  }
+
+  // Prune stale finished jobs from memory
+  const nowTs = Date.now();
+  for (const [k, v] of prepareJobs.entries()) {
+    if ((v.stage === 'ready' || v.stage === 'error') && nowTs - v.createdAt > 5 * 60 * 1000) {
+      prepareJobs.delete(k);
+    }
+  }
+
+  const job = {
+    id: jobId,
+    stage: 'resolving',
+    receivedBytes: 0,
+    totalBytes: 0,
+    percent: 0,
+    bytes: 0,
+    format: wantFmt === 'epub' ? 'epub' : 'pdf',
+    mimeType: wantFmt === 'epub' ? 'application/epub+zip' : 'application/pdf',
+    streamUrl: '/api/books/stream/' + jobId,
+    chaptersUrl: '',
+    title: String(o.title || 'Book'),
+    error: '',
+    createdAt: nowTs
+  };
+  prepareJobs.set(jobId, job);
+  runPrepareJob(job, { source: src, url: targetUrl, format: wantFmt, title: job.title }).catch((err) => {
+    job.stage = 'error';
+    job.error = String((err && err.message) || err);
+  });
+  return publicJob(job);
+}
+
 module.exports = {
   PROVIDERS,
   PDFROOM_NORMAL_CATS,
   PDFROOM_ADULT_CATS,
   MIN_BOOK_BYTES,
+  verifyUrlFor,
+  clearCache,
   browse,
   detail,
   isAdultEntry,
   validateFileBufferHeader,
   resolveAndFetchBook,
+  prepareBook,
+  getBookJobStatus,
+  getCachedFileInfo,
   parseEpubChapters
 };

@@ -3808,10 +3808,201 @@ async function handle(req, res){
       return sendJSON(res, 422, { ok: false, error: String((e && e.message) || e) });
     }
   }
+  if (path === '/api/books/verify' && req.method === 'POST') {
+    try {
+      const books = require('./books');
+      let p = {};
+      try {
+        const raw = await reqBody(req, 32 * 1024, 5000);
+        p = JSON.parse(raw.toString('utf8') || '{}');
+      } catch (e) {}
+      const src = String(u.searchParams.get('source') || p.source || 'oceanofpdf').toLowerCase().trim();
+      const verifyUrl = books.verifyUrlFor(src);
+      if (typeof global.__superboxVerifyBookSource !== 'function') {
+        return sendJSON(res, 200, { ok: false, verified: false, source: src, verifyUrl, error: 'Verification window unavailable' });
+      }
+      const out = await global.__superboxVerifyBookSource(src);
+      if (out && out.verified) {
+        books.clearCache(src);
+      }
+      return sendJSON(res, 200, Object.assign({ source: src, verifyUrl }, out || {}));
+    } catch (e) {
+      return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+  if (path === '/api/books/session-info' && req.method === 'GET') {
+    try {
+      if (typeof global.__superboxBooksSessionInfo !== 'function') {
+        return sendJSON(res, 200, { ok: false, error: 'Books session info unavailable' });
+      }
+      const info = await global.__superboxBooksSessionInfo(u.searchParams.get('probe') === '1');
+      return sendJSON(res, 200, Object.assign({ ok: true }, info || {}));
+    } catch (e) {
+      return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+  if (path === '/api/books/prepare' && req.method === 'POST') {
+    try {
+      const books = require('./books');
+      const raw = await reqBody(req, 128 * 1024, 8000);
+      let p = {};
+      try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) {}
+      const out = await books.prepareBook({
+        source: p.source || u.searchParams.get('source') || 'pdfroom',
+        url: p.url || u.searchParams.get('url') || '',
+        title: p.title || '',
+        format: p.format || 'pdf',
+        adult: !!p.adult
+      });
+      return sendJSON(res, 200, out);
+    } catch (e) {
+      return sendJSON(res, 400, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+  if (path.startsWith('/api/books/status/') && req.method === 'GET') {
+    try {
+      const books = require('./books');
+      const jobId = path.slice('/api/books/status/'.length);
+      const st = books.getBookJobStatus(jobId);
+      if (!st) return sendJSON(res, 404, { ok: false, error: 'Book prepare job not found' });
+      return sendJSON(res, 200, st);
+    } catch (e) {
+      return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+  if (path.startsWith('/api/books/stream/') && (req.method === 'GET' || req.method === 'HEAD')) {
+    try {
+      const books = require('./books');
+      const fsMod = require('fs');
+      const streamId = path.slice('/api/books/stream/'.length);
+      const info = books.getCachedFileInfo(streamId);
+      if (!info || (!info.filePath && !info.remoteUrl)) {
+        return sendJSON(res, 404, { ok: false, error: 'Cached book stream not found' });
+      }
+      const mimeType = info.mimeType || 'application/pdf';
+      const range = req.headers.range;
+
+      if (info.filePath) {
+        const st = fsMod.statSync(info.filePath);
+        const total = st.size;
+        if (range) {
+          const rm = String(range).match(/bytes=(\d*)-(\d*)/i);
+          if (rm) {
+            let start = rm[1] === '' ? Math.max(0, total - Number(rm[2] || 0)) : Number(rm[1]);
+            let end = rm[1] === '' ? total - 1 : (rm[2] === '' ? total - 1 : Number(rm[2]));
+            start = Math.max(0, Math.min(total - 1, start));
+            end = Math.max(start, Math.min(total - 1, end));
+            res.writeHead(206, {
+              'Content-Type': mimeType,
+              'Content-Length': (end - start) + 1,
+              'Content-Range': 'bytes ' + start + '-' + end + '/' + total,
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'no-store',
+              'Access-Control-Allow-Origin': '*',
+              'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type'
+            });
+            if (req.method === 'HEAD') return res.end();
+            const rs = fsMod.createReadStream(info.filePath, { start, end });
+            rs.on('error', () => { try { res.destroy(); } catch (e) {} });
+            rs.pipe(res);
+            return;
+          }
+        }
+        res.writeHead(200, {
+          'Content-Type': mimeType,
+          'Content-Length': total,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type'
+        });
+        if (req.method === 'HEAD') return res.end();
+        const rs = fsMod.createReadStream(info.filePath);
+        rs.on('error', () => { try { res.destroy(); } catch (e) {} });
+        rs.pipe(res);
+        return;
+      }
+
+      // Remote HTTP 206 byte-range proxy for large PDFs (> 6 MB)
+      const total = Number(info.bytes) || 0;
+      if (req.method === 'HEAD') {
+        res.writeHead(200, {
+          'Content-Type': mimeType,
+          'Content-Length': total,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type'
+        });
+        return res.end();
+      }
+      if (range && total > 0 && typeof global.__superboxBooksFetch === 'function') {
+        const rm = String(range).match(/bytes=(\d*)-(\d*)/i);
+        if (rm) {
+          let start = rm[1] === '' ? Math.max(0, total - Number(rm[2] || 0)) : Number(rm[1]);
+          let end = rm[1] === '' ? total - 1 : (rm[2] === '' ? Math.min(total - 1, start + 524287) : Number(rm[2]));
+          start = Math.max(0, Math.min(total - 1, start));
+          end = Math.max(start, Math.min(total - 1, end));
+          const got = await global.__superboxBooksFetch(info.remoteUrl, {
+            referer: info.referer || info.remoteUrl,
+            headers: { 'Range': 'bytes=' + start + '-' + end },
+            timeoutMs: 25000
+          });
+          if (!got || !got.ok || !got.buf) return sendJSON(res, 502, { ok: false, error: 'Upstream range failed' });
+          const outBuf = got.status === 206 ? got.buf : got.buf.subarray(start, end + 1);
+          const actualEnd = start + outBuf.length - 1;
+          res.writeHead(206, {
+            'Content-Type': mimeType,
+            'Content-Length': outBuf.length,
+            'Content-Range': 'bytes ' + start + '-' + actualEnd + '/' + total,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'no-store',
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type'
+          });
+          return res.end(outBuf);
+        }
+      }
+      if (typeof global.__superboxBooksOpenStream === 'function') {
+        const ac = new AbortController();
+        const onClose = () => { try { ac.abort(); } catch (e) {} };
+        req.on('close', onClose);
+        const up = await global.__superboxBooksOpenStream(info.remoteUrl, { referer: info.referer || info.remoteUrl, signal: ac.signal });
+        if (!up || !up.ok || !up.body) return sendJSON(res, 502, { ok: false, error: 'Upstream stream failed' });
+        res.writeHead(200, {
+          'Content-Type': mimeType,
+          'Content-Length': total || Number(up.headers['content-length'] || 0) || 0,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'no-store',
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Accept-Ranges, Content-Type'
+        });
+        const reader = up.body.getReader();
+        try {
+          while (!res.writableEnded && !res.destroyed) {
+            const ch = await reader.read();
+            if (ch.done) break;
+            if (!res.write(Buffer.from(ch.value))) {
+              await new Promise((r) => res.once('drain', r));
+            }
+          }
+        } catch (e) {} finally {
+          req.removeListener('close', onClose);
+          try { await reader.cancel(); } catch (e) {}
+          if (!res.writableEnded) res.end();
+        }
+        return;
+      }
+      return sendJSON(res, 502, { ok: false, error: 'Stream helper unavailable' });
+    } catch (e) {
+      return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
   if (path === '/api/books/epub' && req.method === 'GET') {
     try {
       const books = require('./books');
       const offlineId = String(u.searchParams.get('offlineId') || '').replace(/[^a-f0-9]/gi, '');
+      const cacheId = String(u.searchParams.get('cacheId') || '').replace(/[^a-f0-9]/gi, '');
       let buf = null, title = 'EPUB Book', chapters = [];
       if (offlineId) {
         const it = dl().get(offlineId);
@@ -3829,6 +4020,16 @@ async function handle(req, res){
           const ext = dl().extFor(it);
           const fpath = pth.join(dl().ROOT, it.id, 'media' + (ext === '.epub' ? '.epub' : ext === '.html' ? '.html' : '.pdf'));
           buf = await fsp.readFile(fpath);
+        }
+      } else if (cacheId) {
+        const cInfo = books.getCachedFileInfo(cacheId);
+        if (!cInfo) return sendJSON(res, 404, { ok: false, error: 'Cached EPUB not found' });
+        title = cInfo.title || title;
+        if (cInfo.chaptersPath) {
+          const parsed = JSON.parse(await require('fs').promises.readFile(cInfo.chaptersPath, 'utf8'));
+          if (Array.isArray(parsed)) chapters = parsed;
+        } else if (cInfo.filePath) {
+          buf = await require('fs').promises.readFile(cInfo.filePath);
         }
       } else {
         const got = await books.resolveAndFetchBook({

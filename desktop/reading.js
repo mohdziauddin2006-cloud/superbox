@@ -300,6 +300,9 @@
     bookSource: 'all',
     bookCategory: '',
     bookSources: [],
+    bookBlockedSource: '',
+    bookVerifyUrl: '',
+    autoVerifyPrompted: {},
     bookPage: 1,
     source: 'md',
     q: '',
@@ -394,9 +397,17 @@
         return Object.assign({}, it, { _isBook: true });
       });
       state.bookSources = (j && Array.isArray(j.sources)) ? j.sources : [];
+      state.bookBlockedSource = (j && j.blocked && state.bookSource !== 'all') ? state.bookSource : '';
+      state.bookVerifyUrl = (j && j.verifyUrl) ? j.verifyUrl : '';
       state.items = append ? state.items.concat(list) : list;
       state.total = state.items.length;
       state.more = !!(j && j.hasMore) && list.length > 0;
+      if (!append && !list.length && state.bookBlockedSource && !state.autoVerifyPrompted[state.bookBlockedSource]) {
+        state.autoVerifyPrompted[state.bookBlockedSource] = true;
+        if (!navigator.webdriver) {
+          setTimeout(function () { verifyBookSource(state.bookBlockedSource, true); }, 60);
+        }
+      }
     } catch (e) {
       if (req !== state.req) return;
       if (!append) state.items = [];
@@ -2537,9 +2548,15 @@
       '.rd-pdf-page-slot{position:relative;display:flex;align-items:center;justify-content:center;background:rgba(16,20,30,.72);border:1px solid rgba(255,255,255,.10);border-radius:10px;box-shadow:0 20px 54px rgba(0,0,0,.62);overflow:hidden;min-height:240px}',
       '.rd-pdf-canvas{display:block;background:#fff;border-radius:8px}',
       '.rd-pdf-page-num{position:absolute;right:10px;bottom:8px;padding:3px 8px;border-radius:999px;font-size:10.5px;font-weight:750;color:#e2e8f0;background:rgba(8,10,16,.76);border:1px solid rgba(255,255,255,.12);pointer-events:none}',
-      '.rd-book-loading{margin:110px auto;max-width:440px;padding:26px 28px;border-radius:20px;background:rgba(15,19,30,.86);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(22px);box-shadow:0 22px 60px rgba(0,0,0,.55);display:flex;align-items:center;gap:16px;color:#eef2fa}',
+      '.rd-book-loading{margin:110px auto;max-width:460px;padding:24px 26px;border-radius:20px;background:rgba(15,19,30,.90);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(22px);box-shadow:0 22px 60px rgba(0,0,0,.55);display:flex;flex-direction:column;gap:14px;color:#eef2fa}',
+      '.rd-book-load-top{display:flex;align-items:center;gap:14px}',
       '.rd-book-loading b{display:block;font-size:14.5px;font-weight:800;margin-bottom:4px}',
-      '.rd-book-loading span{display:block;font-size:12px;color:#94a3b8}',
+      '.rd-book-loading span{display:block;font-size:12px;color:#94a3b8;font-variant-numeric:tabular-nums}',
+      '.rd-book-prog-track{width:100%;height:6px;border-radius:999px;background:rgba(255,255,255,.10);overflow:hidden}',
+      '.rd-book-prog-bar{display:block;height:100%;width:12%;border-radius:999px;background:linear-gradient(90deg,#f5c518,#ff9f1c);transition:width .2s ease}',
+      '.rd-book-load-actions{display:flex;justify-content:flex-end}',
+      '.rd-book-verify-btn{border:1px solid rgba(245,197,24,.45);background:linear-gradient(135deg,#f5c518,#ff9f1c);color:#0b0c0f;border-radius:999px;padding:4px 12px;font-size:11px;font-weight:800;cursor:pointer;margin-left:6px}',
+      '.rd-book-verify-btn:hover{filter:brightness(1.06)}',
       '.rd-book-err-card{margin:96px auto;max-width:540px;padding:28px;border-radius:22px;background:linear-gradient(155deg,rgba(20,24,38,.92),rgba(10,12,20,.95));border:1px solid rgba(255,255,255,.15);backdrop-filter:blur(24px);box-shadow:0 26px 70px rgba(0,0,0,.66);text-align:center;color:#eef2fa}',
       '.rd-book-err-card h3{margin:0 0 8px;font-size:18px;font-weight:850}',
       '.rd-book-err-card p{margin:0 0 18px;font-size:13px;color:#94a3b8;line-height:1.55}',
@@ -3028,20 +3045,29 @@
       return;
     }
     if (!state.items.length) {
+      var blockedSrcObj = isBooks && (state.bookSources || []).filter(function (s) { return s && s.blocked; })[0];
+      var blockedId = (isBooks && (state.bookBlockedSource || (blockedSrcObj && blockedSrcObj.id))) || '';
       var filtered = !!(state.q || state.genre || state.type || (!isBooks && !native && state.lang !== 'en'));
-      var why = isBooks
-        ? (state.q ? ('No books matched "' + esc(state.q) + '" right now.') : 'No books returned from ' + esc(label) + ' right now.')
-        : (state.q
-          ? 'Nothing matched that search' + (native ? ' on ' + esc(label) : ' in ' + esc(langLabel(state.lang))) + '.'
-          : native
-            ? 'No titles are visible on ' + esc(label) + ' right now.'
-            : 'No ' + esc(langLabel(state.lang)) + ' titles for this filter yet.');
-      var subHint = isBooks
-        ? 'Try All Books, PDF Room, PDF Drive, or search a title (some mirrors apply Cloudflare checks).'
-        : (native ? 'Try the search above or pick another provider.' : 'Try another language, type or genre.');
+      var why = blockedId
+        ? (esc(sourceName(blockedId)) + ' needs a quick in-app Cloudflare check')
+        : isBooks
+          ? (state.q ? ('No books matched "' + esc(state.q) + '" right now.') : 'No books returned from ' + esc(label) + ' right now.')
+          : (state.q
+            ? 'Nothing matched that search' + (native ? ' on ' + esc(label) : ' in ' + esc(langLabel(state.lang))) + '.'
+            : native
+              ? 'No titles are visible on ' + esc(label) + ' right now.'
+              : 'No ' + esc(langLabel(state.lang)) + ' titles for this filter yet.');
+      var subHint = blockedId
+        ? 'Click Verify Source in App to complete the 1-tap check, then your catalog will load automatically.'
+        : isBooks
+          ? 'Try All Books, PDF Room, PDF Drive, or search a title (some mirrors apply Cloudflare checks).'
+          : (native ? 'Try the search above or pick another provider.' : 'Try another language, type or genre.');
       body.innerHTML = head + '<div class="rd-empty">' + why +
         '<br><span class="rd-empty-sub">' + subHint + '</span>' +
-        '<div class="rd-more" style="gap:8px"><button class="rd-btn gold" type="button" data-rd-retry="1">Retry</button>' +
+        '<div class="rd-more" style="gap:8px">' +
+        (blockedId ? '<button class="rd-btn gold" type="button" data-rd-verify-book="' + esc(blockedId) + '">Verify Source in App</button>' : '') +
+        '<button class="rd-btn' + (blockedId ? '' : ' gold') + '" type="button" data-rd-retry="1">Retry</button>' +
+        (isBooks && state.bookSource !== 'all' ? '<button class="rd-btn" type="button" data-rd-book-fallback-all="1">Show All Books</button>' : '') +
         (filtered ? '<button class="rd-btn" type="button" data-rd-reset="1">Reset filters</button>' : '') + '</div>' +
         '</div>';
       return;
@@ -3077,9 +3103,12 @@
     if (isBooks && Array.isArray(state.bookSources) && state.bookSources.length) {
       var badSrcs = state.bookSources.filter(function (s) { return s && !s.ok; });
       if (badSrcs.length && state.items.length) {
+        var verifyBtns = badSrcs.filter(function (s) { return s.blocked && s.verifyUrl; }).map(function (s) {
+          return '<button type="button" class="rd-book-verify-btn" data-rd-verify-book="' + esc(s.id) + '">Verify ' + esc(sourceName(s.id)) + ' in App</button>';
+        }).join('');
         var badNames = badSrcs.map(function (s) { return sourceName(s.id); }).join(', ');
         statusHtml = '<div class="rd-book-status-row"><span class="rd-book-status-pill">' +
-          esc(badNames) + ' temporarily unreachable — showing other sources</span></div>';
+          esc(badNames) + ' temporarily unreachable — showing other sources</span>' + verifyBtns + '</div>';
       }
     }
     body.innerHTML = head +
@@ -3305,6 +3334,40 @@
     showEpubChapter(0);
   }
 
+  var verifyingBookSource = false;
+  async function verifyBookSource(srcId, isAuto) {
+    if (verifyingBookSource) return;
+    verifyingBookSource = true;
+    var src = String(srcId || state.bookSource || 'oceanofpdf').toLowerCase();
+    try {
+      toast('Complete the quick check in the verification window to unlock ' + sourceName(src) + '.');
+      var B = await base();
+      var r = await fetch(withToken(B + '/api/books/verify?source=' + enc(src)), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ source: src })
+      });
+      var j = await r.json();
+      if (j && j.verified) {
+        toast(sourceName(src) + ' verified! Loading books…');
+        booksLoad(false);
+      } else if (j && j.headless) {
+        if (!isAuto) toast(sourceName(src) + ' requires verification.');
+      } else if (j && j.cancelled) {
+        if (!isAuto) toast('Verification cancelled.');
+      }
+    } catch (e) {
+      if (!isAuto) toast('Verification failed: ' + String((e && e.message) || e));
+    } finally {
+      verifyingBookSource = false;
+    }
+  }
+
+  function formatMb(bytes) {
+    var mb = (Number(bytes) || 0) / 1048576;
+    return mb.toFixed(1) + ' MB';
+  }
+
   async function openBookInApp(d, fmt, offlineInfo) {
     var chosen = String(fmt || d.format || 'PDF').toLowerCase();
     if (chosen !== 'epub' && chosen !== 'html') chosen = 'pdf';
@@ -3347,56 +3410,122 @@
     if (!body) return;
 
     body.innerHTML =
-      '<div class="rd-book-loading" id="rdBookLoading">' +
-      '<span class="rd-spin"></span>' +
-      '<div><b>Fetching book pages…</b><span>Loading ' + esc(d.title || 'book') + ' from ' + esc(sourceName(d.source)) + '</span></div>' +
+      '<div class="rd-book-loading" id="bookReaderLoading">' +
+      '<div class="rd-book-load-top"><span class="rd-spin"></span>' +
+      '<div><b id="rdBookStatusTitle">Fetching book pages…</b>' +
+      '<span id="rdBookStatusText">Resolving PDF link…</span></div></div>' +
+      '<div class="rd-book-prog-track"><i class="rd-book-prog-bar" id="rdBookLoadBar"></i></div>' +
+      '<div class="rd-book-load-actions"><button type="button" class="rd-btn ghost" id="rdBookCancel">Cancel</button></div>' +
       '</div>';
+    var cancelBtn = $('#rdBookCancel', body);
+    if (cancelBtn) cancelBtn.onclick = function () { closeReader(); };
+    var setLoadStatus = function (msg, pct) {
+      if (!sess.active || !readerEl) return;
+      var stEl = $('#rdBookStatusText', body);
+      if (stEl) stEl.textContent = msg;
+      var barEl = $('#rdBookLoadBar', body);
+      if (barEl && typeof pct === 'number' && isFinite(pct)) {
+        barEl.style.width = Math.max(5, Math.min(100, Math.round(pct))) + '%';
+      }
+    };
 
     if (chosen === 'pdf') {
       try {
-        var pdfUrl = (offlineInfo && offlineInfo.playUrl)
-          ? (B + offlineInfo.playUrl)
-          : withToken(B + '/api/books/file?source=' + enc(d.source || 'pdfroom') +
-            '&url=' + enc(d.url || '') + '&format=pdf&title=' + enc(d.title || '') +
-            '&adult=' + ((state.adultMode || d.adult) ? '1' : '0'));
-        var resp = await withTimeout(fetch(pdfUrl, { cache: 'no-store', signal: sess.ctl.signal }), 48000);
-        if (!sess.active || !readerEl) return;
-        var respCt = String(resp.headers.get('content-type') || '').toLowerCase();
-        if (respCt.indexOf('application/json') >= 0) {
-          var jsonPayload = await resp.json();
-          if (jsonPayload && jsonPayload.ok && jsonPayload.format === 'html' && Array.isArray(jsonPayload.chapters) && jsonPayload.chapters.length) {
-            renderChaptersBook(body, d, 'html', offlineInfo, jsonPayload.chapters);
+        var streamUrl = '';
+        if (offlineInfo && offlineInfo.playUrl) {
+          streamUrl = B + offlineInfo.playUrl;
+          setLoadStatus('Opening offline PDF…', 65);
+        } else {
+          setLoadStatus('Resolving PDF link…', 10);
+          var prepRes = await withTimeout(fetch(withToken(B + '/api/books/prepare'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            signal: sess.ctl.signal,
+            body: JSON.stringify({
+              source: d.source || 'pdfroom',
+              url: d.url || '',
+              title: d.title || 'Book',
+              format: 'pdf',
+              adult: !!(state.adultMode || d.adult)
+            })
+          }), 16000);
+          var prep = await prepRes.json();
+          if (!sess.active || !readerEl) return;
+          if (!prep || !prep.ok) throw new Error((prep && prep.error) || 'Failed to prepare book');
+
+          if (!prep.ready) {
+            var pollStart = Date.now();
+            while (sess.active && readerEl && (Date.now() - pollStart) < 95000) {
+              await new Promise(function (r) { setTimeout(r, 250); });
+              if (!sess.active || !readerEl) return;
+              var stRes = await withTimeout(fetch(withToken(B + '/api/books/status/' + enc(prep.jobId)), {
+                cache: 'no-store',
+                signal: sess.ctl.signal
+              }), 8000);
+              var st = await stRes.json();
+              if (!sess.active || !readerEl) return;
+              if (!st || !st.ok) throw new Error((st && st.error) || 'Book preparation failed');
+              if (st.stage === 'error') throw new Error(st.error || 'Could not retrieve verified PDF');
+              if (st.stage === 'resolving') {
+                setLoadStatus('Resolving PDF link…', 15);
+              } else if (st.stage === 'downloading') {
+                if (st.totalBytes > 0) {
+                  setLoadStatus('Downloading book: ' + formatMb(st.receivedBytes) + ' / ' + formatMb(st.totalBytes) + ' (' + st.percent + '%)', Math.max(18, st.percent * 0.9));
+                } else if (st.receivedBytes > 0) {
+                  setLoadStatus('Downloading book: ' + formatMb(st.receivedBytes) + '…', 45);
+                } else {
+                  setLoadStatus('Connecting to book mirror…', 20);
+                }
+              }
+              if (st.ready || st.stage === 'ready') {
+                prep = st;
+                break;
+              }
+            }
+            if (!prep.ready && prep.stage !== 'ready') {
+              throw new Error('Book preparation timed out');
+            }
+          }
+
+          if (prep.format === 'html' || prep.format === 'epub') {
+            var chapApiUrl = prep.chaptersUrl
+              ? withToken(B + prep.chaptersUrl)
+              : withToken(B + '/api/books/epub?cacheId=' + enc(prep.jobId || prep.id));
+            var chRes = await withTimeout(fetch(chapApiUrl, { cache: 'no-store', signal: sess.ctl.signal }), 20000);
+            var chJson = await chRes.json();
+            if (!sess.active || !readerEl) return;
+            if (!chJson || !chJson.ok || !Array.isArray(chJson.chapters) || !chJson.chapters.length) {
+              throw new Error((chJson && chJson.error) || 'Could not extract book chapters');
+            }
+            renderChaptersBook(body, d, prep.format, offlineInfo, chJson.chapters);
             return;
           }
-          throw new Error((jsonPayload && jsonPayload.error) || ('HTTP ' + resp.status));
-        }
-        if (!resp.ok) throw new Error('HTTP ' + resp.status + ' loading book file');
-        var ab = await resp.arrayBuffer();
-        if (!sess.active || !readerEl) return;
-        var bytes = new Uint8Array(ab);
-        if (bytes.length < 64) throw new Error('Empty book payload');
-        var hOff = 0;
-        while (hOff < 16 && (bytes[hOff] === 32 || bytes[hOff] === 9 || bytes[hOff] === 10 || bytes[hOff] === 13 || bytes[hOff] === 239 || bytes[hOff] === 187 || bytes[hOff] === 191)) hOff++;
-        var headStr = String.fromCharCode.apply(null, Array.from(bytes.slice(hOff, hOff + 8)));
-        if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
-          // Switch to EPUB chapter reader when upstream returned an EPUB ZIP
-          openBookInApp(d, 'epub', offlineInfo);
-          return;
-        }
-        if (headStr.indexOf('%PDF-') !== 0) {
-          throw new Error('Upstream returned non-PDF content instead of a verified PDF file');
+          streamUrl = withToken(B + prep.streamUrl);
+          setLoadStatus('Streaming PDF pages…', 92);
         }
 
         var pdfjs = await loadPdfJs();
         if (!sess.active || !readerEl) return;
         var cMapUrl = new URL('./vendor/pdfjs/cmaps/', window.location.href).href;
         var standardFontDataUrl = new URL('./vendor/pdfjs/standard_fonts/', window.location.href).href;
+        var isLargeRange = !!(prep && Number(prep.bytes) > 6 * 1024 * 1024);
         var loadTask = pdfjs.getDocument({
-          data: bytes,
+          url: streamUrl,
+          length: (prep && prep.bytes > 0) ? prep.bytes : undefined,
+          rangeChunkSize: 524288,
+          disableAutoFetch: isLargeRange,
+          disableStream: isLargeRange,
           cMapUrl: cMapUrl,
           cMapPacked: true,
           standardFontDataUrl: standardFontDataUrl
         });
+        loadTask.onProgress = function (prog) {
+          if (!sess.active || !prog) return;
+          if (prog.total > 0) {
+            var p = Math.min(99, Math.round((prog.loaded / prog.total) * 100));
+            setLoadStatus('Streaming PDF: ' + formatMb(prog.loaded) + ' / ' + formatMb(prog.total) + ' (' + p + '%)', Math.max(92, p));
+          }
+        };
         var pdfDoc = await loadTask.promise;
         if (!sess.active || !readerEl) { try { pdfDoc.destroy(); } catch (e) {} return; }
         sess.pdfDoc = pdfDoc;
@@ -4669,6 +4798,19 @@
       }
       if (e.target.closest('[data-rd-reset]')) { resetFilters(); return; }
       if (e.target.closest('[data-rd-retry]')) { reload(); return; }
+      var verifyBtn = e.target.closest('[data-rd-verify-book]');
+      if (verifyBtn) {
+        verifyBookSource(verifyBtn.getAttribute('data-rd-verify-book'), false);
+        return;
+      }
+      if (e.target.closest('[data-rd-book-fallback-all]')) {
+        state.bookSource = 'all';
+        state.bookCategory = '';
+        state.bookPage = 1;
+        paint();
+        reload();
+        return;
+      }
       var dlCard = e.target.closest('[data-rd-dl-card]');
       if (dlCard) {
         e.preventDefault();
