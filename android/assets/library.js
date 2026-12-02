@@ -1059,6 +1059,7 @@
     detailEl.classList.add('hidden');
     detailEl.setAttribute('aria-hidden', 'true');
     document.body.classList.remove('wa-modal');
+    if (App && App.setAmbientArtwork) App.setAmbientArtwork('');
     if (!silent) st.current = null;
   }
 

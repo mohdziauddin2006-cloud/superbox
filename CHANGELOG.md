@@ -19,7 +19,7 @@ All notable changes to SuperBox are recorded here. The format follows
 
 ### Added
 
-- **Unified Vivid Obsidian + Warm Gold Glass UI Across Desktop, Android Phone & Android TV**: Borderless `2:3` poster shelves (`Continue Watching`, `My Library`, `See All ›`), slim D-pad focusable left icon rail + centered top omnibox (paste `magnet:?`, `.torrent`, or video URL directly), split/stacked Detail view with TMDB graphic logos & `1–100` episode chunks, Full-Page 7-Tab Settings (Interface Zoom `80%–140%`, Live Subtitle Preview, Torrents & Debrid, Shield VPN, Downloads, Shortcuts, About), and translucent glass VPN control drawer.
+- **Unified Vivid Color Shader + Liquid Glass UI Across Desktop, Android Phone & Android TV**: Alive animated WebGL2 `Vivid Color Shader` backdrop (`#liquidGlassCanvas` with GPU Canvas2D silk-mesh fallback) + stationary Fresnel-rimmed Liquid Glass chrome across Windows, macOS, Linux, Android Phone/Tablet, and Android TV, including Settings -> `Interface & Glass` (`Full Liquid Glass` / `Balanced` presets + interactive Live Liquid Glass Lab), borderless `2:3` poster shelves, slim D-pad focusable left icon rail, centered top omnibox, split/stacked Detail view, and luminous glass VPN control drawer.
 - **Native Multi-Source Torrent Streaming + Live Remux Across All Platforms**: Desktop (`webtorrent` + `ffmpeg-static`) and Android Phone / TV (`org.libtorrent4j:libtorrent4j:2.1.0-39` across `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` + `FFmpegKit` fMP4 live remux + Real-Debrid / AllDebrid / TorBox / custom Torznab support) with in-player live swarm HUD (`#pTorrentHud`), instant source switcher (`#pSourceSheet`), and automatic 60s idle cleanup.
 - **4-Source Reading Room Books & Native `PDF.js` / EPUB Reader**: Integrated `PDF Room`, `PDF Drive`, `OceanOfPDF`, and `ReadAnyBook` alongside MangaDex & WEBTOON on Desktop and Android (`BooksBridge.java` + bundled `PDF.js` v4 + pure Java ZIP EPUB chapter parser) with universal offline chapter/book downloads (`manifest.json`, `.pdf`, `.epub`) and Reading Room `18+` adult comic isolation (`NSFW_BOOK_RE`).
 - **Multi-Source Free Live TV Aggregator (`LiveTvAggregator`)**: Unified `Free-TV`, `iptv-org`, and `Shovo` streams filterable by country, category, and search query across Desktop and Android (download controls disabled for live channels).
@@ -27,7 +27,7 @@ All notable changes to SuperBox are recorded here. The format follows
 ### Fixed
 
 - **Cloudflare Turnstile Verification Hang Eliminated**: Forced direct routing (`setProxy({ mode: 'direct' })`) during Turnstile checks on `persist:sb-books` (Desktop) and `MainActivity` verification WebView (Android), serialized per-host checks, and hydrated parsed catalogs directly from cleared HTML (`ingestVerifiedHtml`) in `< 500 ms` with zero duplicate fetches.
-- **Per-Device GPU & Memory Optimization**: Desktop WebGL2 Liquid Glass capped at `maxDpr: 1.25` and auto-paused on `#playerView` open/blur; Android Phone replaces continuous shader loops with GPU radial gradients and limits `backdrop-filter` strictly to stationary chrome; Android TV disables `backdrop-filter` completely with `transform`-only `<= 180 ms` D-pad focus transitions and `STRICT_ON_DEMAND` (`30s` idle cleanup) AI.
+- **Per-Device GPU & Memory Optimization**: Unified WebGL2 Vivid Color Shader (`maxDpr: 1.25`) + GPU Canvas2D fallback across Desktop, Android Phone/Tablet, and Android TV with auto-pause on player open/blur; `Full Liquid Glass` and `Balanced` presets restrict `backdrop-filter` away from scrolling poster cards (`<= 180 ms` `transform`-only TV D-pad focus rings) while preserving luminous stationary glass chrome and `STRICT_ON_DEMAND` (`30s` idle cleanup) AI.
 - **Cross-Platform Packaging & Archive.org Query Precision**: Added `ffmpeg.exe` x64 emulation staging for Windows ARM64 (`desktop/torrent/remux.js` fallback), `x64ArchFiles` `ffmpeg-static` exemption for macOS Universal, direct CI release asset upload normalization, and Archive.org exact Lucene title matching + direct `btih` fast path.
 
 ### Artifacts (SHA-256)
@@ -46,8 +46,8 @@ All notable changes to SuperBox are recorded here. The format follows
 | `SuperBox-2.0.0-linux-arm64.deb` | 219,722,000 | `aca827904dbeaf60c14688979615f726cd0fc859cf37738f21698931ee689f72` |
 | `SuperBox-2.0.0-linux-aarch64.rpm` | 186,848,645 | `5e8bd8e3ac3e874cc3a8d1a69c9ad53db8013de06da41b5f1b340cc87657539f` |
 | `SuperBox-2.0.0-linux-arm64.tar.gz` | 279,476,890 | `490808d56ad8b226f524a88ec0c4c0835a06d63bb9e0220580a632e59b02d65b` |
-| `SuperBox-2.0.0.apk` | 294,813,163 | `e990b67b137f41f627b6a5951332295fbdabb7ceeba594cf208cb09bef0a307b` |
-| `SuperBox-TV-2.0.0.apk` | 294,874,603 | `85dcb7ac12cba31b226f3fe6c59df7ab3c9a8ca8c27217234e05b0c472fbc5b0` |
+| `SuperBox-2.0.0.apk` | 295,001,720 | `3f379f5d04724ff8b014d349bd7f760c80bf01b503a05856539868e124ba025a` |
+| `SuperBox-TV-2.0.0.apk` | 294,952,568 | `5cae150b7b8470c1d199e60a269b304591669d52cfed8c526be8117e888c0ea1` |
 
 ## [1.5.1] - 2026-12-01
 

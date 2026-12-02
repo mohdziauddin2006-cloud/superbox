@@ -414,7 +414,7 @@ try {
     if (u.pathname === '/api/dl' || u.pathname === '/api/sniff' || u.pathname === '/api/vpn/status') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       if (u.pathname === '/api/vpn/status') {
-        return res.end(JSON.stringify({ ok: true, connected: true, running: true, mode: 'shield', country: 'US', egress: 'Shield · US' }));
+        return res.end(JSON.stringify({ ok: true, connected: true, running: true, mode: 'shield', country: 'US', region: 'us', egress: 'Shield · US', ping: 48 }));
       }
       return res.end(JSON.stringify({ ok: true, items: [], config: {} }));
     }
@@ -435,7 +435,10 @@ try {
   async function captureAndroid(port, isTv, width, height, dpr, fileName) {
     const proc = spawn(CHROME, [
       '--headless=new',
-      '--disable-gpu',
+      '--enable-webgl',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--ignore-gpu-blocklist',
       '--mute-audio',
       `--window-size=${width},${height}`,
       `--remote-debugging-port=${port}`,
@@ -452,10 +455,9 @@ try {
           window.SBAndroid = {
             isTv: () => ${isTv ? 'true' : 'false'},
             isVpnConnected: () => true,
-            getVpnStatus: () => JSON.stringify({ ok: true, running: true, mode: 'shield', country: 'US', label: 'Shield ON' }),
+            getVpnStatus: () => JSON.stringify({ ok: true, connected: true, running: true, mode: 'shield', country: 'US', region: 'us', ping: 48, label: 'Shield ON' }),
             getDeviceName: () => '${isTv ? 'Android TV' : 'Pixel'}'
           };
-          localStorage.setItem('sb.theme', 'dark');
         `
       });
       await aCdp.call('Page.navigate', { url: `http://127.0.0.1:${aPort}/` });
@@ -479,7 +481,7 @@ try {
           const vis = visibleCards();
           const visImgs = vis.map(c => c.querySelector('img')).filter(Boolean);
           const visLoaded = visImgs.filter(im => im.complete && im.naturalWidth > 20).length;
-          if (vis.length >= 4 && visLoaded >= Math.min(vis.length, 6)) break;
+          if (vis.length >= 4 && visLoaded >= Math.min(visImgs.length, 16)) break;
           await new Promise(r => setTimeout(r, 350));
         }
         document.getElementById('boot')?.classList.add('hidden');
@@ -489,7 +491,7 @@ try {
           if (firstFocus) {
             try {
               firstFocus.focus({ preventScroll: true });
-              firstFocus.style.outline = '3px solid #ffc105';
+              firstFocus.style.outline = '3px solid #f5c518';
               firstFocus.style.outlineOffset = '4px';
             } catch {}
           }

@@ -67,8 +67,8 @@ Pick the installer for your device below, or view every package on the [**v2.0.0
 | **macOS (Apple Silicon &amp; Intel)** | [`SuperBox-2.0.0-mac-universal.dmg`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-mac-universal.dmg) | 373.8 MB | M-series &amp; Intel Macs |
 | **Linux (Universal)** | [`SuperBox-2.0.0-linux-x86_64.AppImage`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-x86_64.AppImage) | 486.7 MB | Any 64-bit Linux distro |
 | **Ubuntu / Debian** | [`SuperBox-2.0.0-linux-amd64.deb`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0-linux-amd64.deb) | 393.2 MB | Native `.deb` system install |
-| **Android Phone / Tablet / Chromebook** | [`SuperBox-2.0.0.apk`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0.apk) | 281.2 MB | Touchscreens, foldables &amp; ChromeOS |
-| **Android TV / Google TV / Fire TV** | [`SuperBox-TV-2.0.0.apk`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-TV-2.0.0.apk) | 281.2 MB | D-pad remotes &amp; living room TVs |
+| **Android Phone / Tablet / Chromebook** | [`SuperBox-2.0.0.apk`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-2.0.0.apk) | 281.3 MB | Touchscreens, foldables &amp; ChromeOS |
+| **Android TV / Google TV / Fire TV** | [`SuperBox-TV-2.0.0.apk`](https://github.com/mohdziauddin2006-cloud/superbox/releases/download/v2.0.0/SuperBox-TV-2.0.0.apk) | 281.3 MB | D-pad remotes &amp; living room TVs |
 
 <details id="more-downloads">
 <summary><b>More macOS, Linux &amp; ARM64 Downloads</b></summary>
@@ -91,7 +91,7 @@ Pick the installer for your device below, or view every package on the [**v2.0.0
 
 ## What's new in 2.0.0
 
-- **Vivid Obsidian &amp; Warm Gold UI Everywhere:** Borderless `2:3` poster shelves (`Continue Watching`, `My Library`, `See All ›`), centered top omnibox (search titles OR paste `magnet:?` / `.torrent` / video URLs directly), Split/Stacked Detail View with TMDB title logos and `1–100` episode chunks, and Full-Page 7-Tab Settings featuring Interface Zoom (`80%–140%`) and Live Subtitle Preview.
+- **Unified Vivid Color Shader &amp; Liquid Glass UI Everywhere:** Alive animated multi-stop Vivid Color Shader background (`WebGL2` silk-mesh + GPU `Canvas2D` fallback) and translucent Fresnel-rimmed Liquid Glass chrome (`Interface &amp; Glass` + Live Liquid Glass Lab) across Windows, macOS, Linux, Android Phone/Tablet, and Android TV — paired with borderless `2:3` poster shelves (`Continue Watching`, `My Library`, `See All ›`), centered top omnibox, Split/Stacked Detail View, and warm gold active accents.
 - **Native Torrent Streaming &amp; Debrid on Desktop, Phone &amp; TV:** Unified Direct Instant + Ranked 10-source Torrent Streams (`webtorrent` + `ffmpeg-static` on Desktop; `libtorrent4j:2.1.0-39` across all 4 ABIs + `FFmpegKit` fMP4 remux on Android) with optional Real-Debrid, AllDebrid, TorBox, and custom Torznab indexers.
 - **4-Source Books, Native `PDF.js`/EPUB Reader &amp; Universal Downloads:** Browse `PDF Room`, `PDF Drive`, `OceanOfPDF`, and `ReadAnyBook` alongside MangaDex &amp; WEBTOON, read PDFs/EPUBs offline, download video, manga, books, and torrents seamlessly (Live TV excluded), and enjoy Multi-Source Free Live TV (`Free-TV`, `iptv-org`, `Shovo`).
 
@@ -129,8 +129,8 @@ Compare any download against [`SHA256SUMS.txt`](https://github.com/mohdziauddin2
 | `SuperBox-2.0.0-linux-arm64.deb` | `aca827904dbeaf60c14688979615f726cd0fc859cf37738f21698931ee689f72` |
 | `SuperBox-2.0.0-linux-aarch64.rpm` | `5e8bd8e3ac3e874cc3a8d1a69c9ad53db8013de06da41b5f1b340cc87657539f` |
 | `SuperBox-2.0.0-linux-arm64.tar.gz` | `490808d56ad8b226f524a88ec0c4c0835a06d63bb9e0220580a632e59b02d65b` |
-| `SuperBox-2.0.0.apk` | `e990b67b137f41f627b6a5951332295fbdabb7ceeba594cf208cb09bef0a307b` |
-| `SuperBox-TV-2.0.0.apk` | `85dcb7ac12cba31b226f3fe6c59df7ab3c9a8ca8c27217234e05b0c472fbc5b0` |
+| `SuperBox-2.0.0.apk` | `3f379f5d04724ff8b014d349bd7f760c80bf01b503a05856539868e124ba025a` |
+| `SuperBox-TV-2.0.0.apk` | `5cae150b7b8470c1d199e60a269b304591669d52cfed8c526be8117e888c0ea1` |
 
 Windows PowerShell:
 

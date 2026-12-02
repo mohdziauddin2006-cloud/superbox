@@ -1,21 +1,13 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<meta name="theme-color" content="#0a0b0f">
+<meta name="theme-color" content="#060812">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>SuperBox</title>
 <script>
-(function () {
-  try {
-    var t = localStorage.getItem("sb.theme") === "light" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", t);
-    var m = document.querySelector('meta[name="theme-color"]');
-    if (m) m.setAttribute("content", t === "light" ? "#f3f5fa" : "#0a0b0f");
-  } catch (e) {}
-})();
 window.__SB_TOKEN__ = "__SB_TOKEN_VALUE__";
 try {
   if (window.SBAndroid && window.SBAndroid.isTv && window.SBAndroid.isTv()) {
@@ -50,7 +42,7 @@ try {
 <link rel="stylesheet" href="/style.css">
 <link rel="stylesheet" href="/tv-mode.css">
 </head>
-<body data-theme="dark">
+<body data-sec="home">
 <div id="appBg" aria-hidden="true"></div>
 
 <div id="boot" class="boot">
@@ -61,7 +53,7 @@ try {
 </div>
 
 <div id="app" class="app">
-  <header id="topbar" class="topbar">
+  <header id="topbar" class="topbar" data-glass>
     <div class="top-left">
       <button id="drawerBtn" class="icon-btn drawer-btn" type="button" aria-label="All sections" aria-controls="navDrawer" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M4 7h16M4 12h12M4 17h16"></path></svg>
@@ -79,11 +71,9 @@ try {
     <div class="top-actions">
       <button id="vpnChip" class="vpn-chip wait" type="button" aria-haspopup="dialog" aria-label="VPN control">
         <span class="vpn-chip-dot wait" id="vpnChipDot"></span>
-        <span class="vpn-chip-code" id="vpnChipLabel">…</span>
-      </button>
-      <button id="themeToggleBtn" class="icon-btn theme-toggle" type="button" aria-label="Switch light or dark theme" aria-pressed="false" title="Switch Theme">
-        <svg class="ico-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="4.5"></circle><path d="M12 2.5v2.2M12 19.3v2.2M4.9 4.9l1.6 1.6M17.5 17.5l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.9 19.1l1.6-1.6M17.5 6.5l1.6-1.6"></path></svg>
-        <svg class="ico-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 14.8A8.5 8.5 0 1 1 9.2 3.8a7 7 0 0 0 11 11Z"></path></svg>
+        <span class="vpn-chip-code" id="vpnChipCode">…</span>
+        <span class="vpn-chip-text"><b id="vpnChipLabel">Connecting…</b><i id="vpnChipSub">Shield</i></span>
+        <span class="vpn-chip-ping" id="vpnChipPing">Syncing</span>
       </button>
       <button id="dlBtn" class="icon-btn dl-top-btn" type="button" aria-label="Downloads and detected streams" aria-haspopup="dialog" aria-expanded="false">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4.2-4.2M12 14 7.8 9.8M4.5 17.5v1.6A1.9 1.9 0 0 0 6.4 21h11.2a1.9 1.9 0 0 0 1.9-1.9v-1.6"></path></svg>
@@ -96,7 +86,7 @@ try {
     </div>
   </header>
 
-  <aside id="v2Rail" class="v2-rail" aria-label="Sidebar navigation">
+  <aside id="v2Rail" class="v2-rail" data-glass aria-label="Sidebar navigation">
     <button type="button" class="v2-rail-btn active" data-rail="home" aria-label="Home" title="Home">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.7 12 3l9 7.7"></path><path d="M5.5 9.5V21h13V9.5"></path><path d="M9.5 21v-6h5v6"></path></svg>
       <span>Home</span>
@@ -137,7 +127,7 @@ try {
 
   <main id="view" class="view" aria-live="polite"></main>
 
-  <nav id="tabbar" class="tabbar" aria-label="Main navigation">
+  <nav id="tabbar" class="tabbar" data-glass aria-label="Main navigation">
     <span id="tabIndicator" class="tab-indicator" aria-hidden="true"></span>
     <button class="tab active" data-tab="home" aria-label="Home">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.7 12 3l9 7.7"></path><path d="M5.5 9.5V21h13V9.5"></path><path d="M9.5 21v-6h5v6"></path></svg>
@@ -424,6 +414,8 @@ try {
 <script src="/reading.js"></script>
 <script src="/dl-pickers.js"></script>
 <script src="/player-playit.js"></script>
+<script src="/liquid-glass.js"></script>
+<script src="/glass-lab.js"></script>
 <script src="/app.js"></script>
 <script src="/library.js"></script>
 <script src="/tv-mode.js"></script>

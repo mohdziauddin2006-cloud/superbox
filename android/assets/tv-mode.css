@@ -473,13 +473,15 @@ html.tv-mode .dl-gear-btn:focus,
 html.tv-mode .dl-ctrl-btn:focus,
 html.tv-mode .dl-tab:focus,
 html.tv-mode .dl-act:focus,
+html.tv-mode .v2-rail-btn:focus,
+html.tv-mode .set-nav-tab:focus,
 html.tv-mode .pi-edge-btn:focus,
 html.tv-mode .pi-chip:focus,
 html.tv-mode .pi-tool:focus,
 html.tv-mode .pi-drawer-x:focus,
 html.tv-mode .p-center-skip:focus {
   outline-offset: 4px;
-  box-shadow: 0 0 0 7px rgba(255, 193, 5, 0.24);
+  box-shadow: 0 0 0 7px rgba(245, 197, 24, 0.28);
 }
 
 html.tv-mode .btn-primary:focus {
@@ -505,17 +507,25 @@ html.tv-mode .btn-ghost {
   html.tv-mode .grid {
     grid-template-columns: repeat(5, minmax(0, 1fr));
   }
-html.tv-mode .ep-grid {
+  html.tv-mode .ep-grid {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
 }
 
 /* ============================================================================
-   SUPERBOX v2.0.0 — ANDROID TV <=2GB RAM & 10-FOOT LEANBACK OPTIMIZATION
+   SUPERBOX v2.0.0 — ANDROID TV VIVID LIQUID GLASS + 10-FOOT GPU COMPOSITING
    ============================================================================ */
-html.tv-mode *,
-html.tv-mode *::before,
-html.tv-mode *::after {
+/* Disable backdrop-filter ONLY on high-volume scrolling/focusable grid items so
+   D-pad navigation never stutters; keep stationary chrome & drawers in true
+   translucent Liquid Glass over the Vivid Color Shader canvas. */
+html.tv-mode .card,
+html.tv-mode .card *,
+html.tv-mode .rd-card,
+html.tv-mode .tor-row,
+html.tv-mode .stream-row,
+html.tv-mode .wa-ch,
+html.tv-mode .chip,
+html.tv-mode .ep {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
@@ -531,24 +541,64 @@ html.tv-mode .p-similar-tray,
 html.tv-mode .p-torrent-hud,
 html.tv-mode .p-source-sheet,
 html.tv-mode .detail-streams-box,
-html.tv-mode .set-panel {
-  background: rgba(12, 15, 24, 0.92) !important;
-  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+html.tv-mode .set-panel,
+html.tv-mode .set-nav,
+html.tv-mode .glass-lab,
+html.tv-mode .rd-book-viewer .rd-rbar {
+  background: var(--glass-fill, linear-gradient(150deg, rgba(24, 30, 62, 0.56), rgba(11, 15, 34, 0.44)));
+  backdrop-filter: blur(22px) saturate(175%);
+  -webkit-backdrop-filter: blur(22px) saturate(175%);
+  border: 1px solid var(--glass-border, rgba(255, 255, 255, 0.22));
+  box-shadow:
+    0 20px 54px rgba(3, 6, 20, 0.46),
+    inset 0 1px 0 var(--glass-rim-top, rgba(255, 255, 255, 0.32)),
+    inset 0 -1px 0 rgba(130, 175, 255, 0.14);
+}
+
+/* When WebGL2 live SDF refraction is active, [data-glass] surfaces stay
+   clear over their sampled shader refraction with only a crisp specular rim. */
+html.tv-mode[data-glass-engine="webgl2"] [data-glass] {
+  background: transparent !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+html.tv-mode .sheet-panel.vpn-drawer-mode {
+  margin: auto 3.2vw auto auto !important;
+  max-width: 460px !important;
+  border-radius: 26px !important;
 }
 
 html.tv-mode .v2-rail {
   position: fixed !important;
-  top: calc(68px + var(--safe-top)) !important;
-  left: 12px !important;
-  bottom: 16px !important;
-  width: 78px !important;
+  top: calc(114px + var(--safe-top)) !important;
+  left: 3.2vw !important;
+  bottom: 24px !important;
+  width: 84px !important;
   z-index: 46 !important;
   display: flex !important;
   flex-direction: column !important;
   align-items: center !important;
-  gap: 6px !important;
-  padding: 12px 6px !important;
-  border-radius: 22px !important;
+  gap: 8px !important;
+  padding: 14px 8px !important;
+  border-radius: 24px !important;
+}
+
+html.tv-mode .v2-rail-btn {
+  width: 66px !important;
+  min-height: 58px !important;
+  border-radius: 16px !important;
+}
+
+html.tv-mode .v2-rail-btn.active {
+  background: linear-gradient(135deg, #f5c518 0%, #ff9f1c 100%) !important;
+  color: #0b0c0f !important;
+  box-shadow: 0 8px 24px rgba(245, 197, 24, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.48) !important;
+}
+
+html.tv-mode .v2-rail-btn.active svg,
+html.tv-mode .v2-rail-btn.active span {
+  color: #0b0c0f !important;
 }
 
 html.tv-mode .tabbar {
@@ -556,16 +606,33 @@ html.tv-mode .tabbar {
 }
 
 html.tv-mode .view {
-  padding-left: 106px !important;
-  padding-right: 28px !important;
-  padding-bottom: 36px !important;
+  padding-left: calc(3.2vw + 106px) !important;
+  padding-right: 3.2vw !important;
+  padding-bottom: 42px !important;
+}
+
+html.tv-mode .row-track {
+  padding: 12px 10px 18px !important;
 }
 
 html.tv-mode .v2-omni {
-  height: 44px !important;
+  height: 46px !important;
   max-width: 620px !important;
-  background: rgba(20, 24, 36, 0.94) !important;
-  border: 1px solid rgba(255, 255, 255, 0.18) !important;
+  background: rgba(16, 22, 48, 0.52) !important;
+  border: 1px solid rgba(190, 212, 255, 0.24) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20) !important;
+}
+
+html.tv-mode .chip {
+  background: rgba(20, 26, 54, 0.56) !important;
+  border: 1px solid rgba(255, 255, 255, 0.20) !important;
+}
+
+html.tv-mode .chip.on {
+  background: linear-gradient(135deg, #f5c518 0%, #ff9f1c 100%) !important;
+  color: #0b0c0f !important;
+  border-color: rgba(255, 232, 160, 0.65) !important;
+  box-shadow: 0 8px 22px rgba(245, 197, 24, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.45) !important;
 }
 
 html.tv-mode .card,
@@ -584,19 +651,24 @@ html.tv-mode .card:focus,
 html.tv-mode .card.tv-focus,
 html.tv-mode .rd-card:focus,
 html.tv-mode .rd-card.tv-focus {
-  transform: scale(1.06) !important;
-  outline: 2.5px solid #ffc105 !important;
+  transform: translateY(-4px) scale(1.055) !important;
+  outline: 3px solid #f5c518 !important;
   outline-offset: 3px !important;
+  box-shadow:
+    0 18px 40px rgba(0, 0, 0, 0.62),
+    0 0 26px rgba(245, 197, 24, 0.36) !important;
 }
 
 html.tv-mode .v2-rail-btn:focus,
 html.tv-mode .v2-rail-btn.tv-focus,
+html.tv-mode .chip:focus,
+html.tv-mode .stream-row:focus,
 html.tv-mode .stream-btn:focus,
 html.tv-mode .set-nav-tab:focus,
 html.tv-mode .tor-row:focus,
 html.tv-mode .wa-ch:focus {
-  transform: scale(1.03) !important;
-  outline: 2px solid #ffc105 !important;
+  transform: scale(1.035) !important;
+  outline: 2.5px solid #f5c518 !important;
   outline-offset: 2px !important;
 }
 

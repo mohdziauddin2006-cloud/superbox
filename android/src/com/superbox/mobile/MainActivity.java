@@ -90,26 +90,27 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        getWindow().setStatusBarColor(Color.BLACK);
-        getWindow().setNavigationBarColor(Color.BLACK);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        getWindow().setStatusBarColor(Color.parseColor("#060812"));
+        getWindow().setNavigationBarColor(Color.parseColor("#060812"));
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+                | WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED);
 
         root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
+        root.setBackgroundColor(Color.parseColor("#060812"));
 
         splash = new TextView(this);
         splash.setText("SUPERBOX");
-        splash.setTextColor(Color.parseColor("#FFC105"));
+        splash.setTextColor(Color.parseColor("#F5C518"));
         splash.setTextSize(26f);
         splash.setLetterSpacing(0.18f);
         splash.setGravity(android.view.Gravity.CENTER);
-        splash.setBackgroundColor(Color.BLACK);
+        splash.setBackgroundColor(Color.parseColor("#060812"));
         root.addView(splash, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         web = new WebView(this);
         web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        web.setBackgroundColor(Color.BLACK);
+        web.setBackgroundColor(Color.parseColor("#060812"));
         root.addView(web, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(root);

@@ -676,6 +676,7 @@
     var gold = it.stype === 1 ? "" : " gold";
     var meta = [];
     if (it.year) meta.push(it.year);
+    if (it.rating) meta.push("★ " + it.rating);
     if (it.genre) meta.push(String(it.genre).split(",")[0].trim());
     if (it.country) meta.push(it.country);
     var matchHtml = (opts.match || it.match) ? '<span class="card-match">' + esc(opts.match || it.match) + '</span>' : "";
@@ -773,10 +774,19 @@
     return s + "</div></section>";
   }
 
+  function refreshLiquidGlass() {
+    var lg = window.SBLiquidGlass || window.LiquidGlass;
+    if (lg && typeof lg.refresh === "function") {
+      try { lg.refresh(); } catch (e) {}
+    }
+  }
+
   function setAmbientArtwork(url) {
     try {
       var bg = document.getElementById("appBg");
+      var lg = window.SBLiquidGlass || window.LiquidGlass;
       if (url) {
+        var resolved = imgUrl(url);
         var val = cssUrl(url);
         if (bg) {
           bg.style.setProperty("--ambient-img", val);
@@ -784,6 +794,9 @@
         }
         document.documentElement.style.setProperty("--ambient-img", val);
         if (document.body) document.body.classList.add("has-ambient");
+        if (lg && typeof lg.setTransientBackground === "function" && S.detailOpen) {
+          lg.setTransientBackground(resolved);
+        }
       } else {
         if (bg) {
           bg.style.removeProperty("--ambient-img");
@@ -791,6 +804,9 @@
         }
         document.documentElement.style.removeProperty("--ambient-img");
         if (document.body) document.body.classList.remove("has-ambient");
+        if (lg && typeof lg.restoreBaseBackground === "function") {
+          lg.restoreBaseBackground();
+        }
       }
     } catch (e) {}
   }
@@ -1329,34 +1345,18 @@
   }
 
   function getTheme() {
-    try {
-      var t = localStorage.getItem("sb.theme");
-      if (t === "light" || t === "dark") return t;
-    } catch (e) {}
-    return "dark";
+    return "vivid";
   }
-  function applyTheme(theme) {
-    var next = theme === "light" ? "light" : "dark";
-    try { localStorage.setItem("sb.theme", next); } catch (e) {}
-    document.documentElement.setAttribute("data-theme", next);
-    if (document.body) document.body.setAttribute("data-theme", next);
+  function applyTheme() {
+    try { localStorage.removeItem("sb.theme"); } catch (e) {}
+    document.documentElement.removeAttribute("data-theme");
+    if (document.body) document.body.removeAttribute("data-theme");
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", next === "light" ? "#f3f5fa" : "#0a0b0f");
-    var btn = document.getElementById("themeToggleBtn");
-    if (btn) {
-      btn.setAttribute("data-theme-mode", next);
-      btn.setAttribute("aria-pressed", String(next === "light"));
-      btn.setAttribute("title", next === "light" ? "Switch to Dark Mode" : "Switch to Light Mode");
-    }
-    var meTheme = document.getElementById("meThemeState");
-    if (meTheme) meTheme.textContent = next === "light" ? "Light Frosted" : "Dark Obsidian";
-    try { window.dispatchEvent(new CustomEvent("sb:theme", { detail: { theme: next } })); } catch (e) {}
-    return next;
+    if (meta) meta.setAttribute("content", "#060812");
+    return "vivid";
   }
   function toggleTheme() {
-    var next = applyTheme(getTheme() === "light" ? "dark" : "light");
-    toast(next === "light" ? "Switched to Light Mode" : "Switched to Dark Mode");
-    return next;
+    return applyTheme();
   }
   function isContinueHidden() {
     try { return localStorage.getItem("sb.read.hideContinue") === "1"; } catch (e) { return false; }
@@ -1368,7 +1368,7 @@
     }
   }
 
-  var settingsTab = "general";
+  var settingsTab = "interface";
   function renderMe(tabName) {
     if (tabName) settingsTab = tabName;
     clearInterval(S.heroTimer);
@@ -1376,12 +1376,13 @@
     syncDrawerActive("me");
     var version = "2.0.0";
     try { if (window.SBAndroid && window.SBAndroid.version) version = window.SBAndroid.version(); } catch (e) {}
-    var curTheme = getTheme();
+    var lg = window.SBLiquidGlass || window.LiquidGlass;
+    var gCfg = (lg && lg.getConfig) ? lg.getConfig() : { preset: "full", shaderAnim: true, engine: "webgl2" };
     var hideCont = isContinueHidden();
     var zoomPct = getZoomPct();
     var subCfg = getSubStyle();
     var tabs = [
-      ["general", "General & Zoom"],
+      ["interface", "Interface & Glass"],
       ["subtitles", "Subtitles & Preview"],
       ["torrents", "Torrents & Debrid"],
       ["vpn", "Shield VPN"],
@@ -1392,7 +1393,8 @@
 
     function tabBody() {
       if (settingsTab === "subtitles") {
-        return '<div class="sub-preview-box"><span id="setSubPreview" class="sub-preview-cue" style="font-size:' + subCfg.size + '%;color:' + esc(subCfg.color) + ';background:' + esc(subCfg.bg) + ';text-shadow:' + esc(subCfg.edge) + '">SuperBox v2.0.0 · Clear subtitle preview across dark and bright scenes.</span></div>' +
+        return '<h2 class="set-panel-title">Subtitles &amp; Preview</h2>' +
+          '<div class="sub-preview-box"><span id="setSubPreview" class="sub-preview-cue" style="font-size:' + subCfg.size + '%;color:' + esc(subCfg.color) + ';background:' + esc(subCfg.bg) + ';text-shadow:' + esc(subCfg.edge) + '">SuperBox v2.0.0 · Clear subtitle preview across dark and bright scenes.</span></div>' +
           '<div class="set-row"><div class="set-row-copy"><b>Subtitle Size</b><span id="setSubSizeVal">' + subCfg.size + '%</span></div><input id="setSubSize" type="range" min="80" max="165" step="5" value="' + subCfg.size + '"></div>' +
           '<div class="set-row"><div class="set-row-copy"><b>Text Color</b><span>Applies immediately to video cues</span></div><div style="display:flex;gap:6px">' +
           [["#ffffff", "White"], ["#ffc105", "Warm Gold"], ["#38bdf8", "Cyan"], ["#4ade80", "Emerald"]].map(function (c) {
@@ -1404,7 +1406,7 @@
           }).join("") + '</div></div>';
       }
       if (settingsTab === "torrents") {
-        return '<div id="setTorForm">' +
+        return '<h2 class="set-panel-title">Torrents &amp; Debrid</h2><div id="setTorForm">' +
           '<div class="set-row"><div class="set-row-copy"><b>Real-Debrid API Key</b><span>Optional instant cached HTTPS resolution</span></div><input id="torRdKey" class="tor-input" type="password" placeholder="RD token" style="max-width:260px"></div>' +
           '<div class="set-row"><div class="set-row-copy"><b>AllDebrid API Key</b><span>Optional cached torrent unlocker</span></div><input id="torAdKey" class="tor-input" type="password" placeholder="AD apikey" style="max-width:260px"></div>' +
           '<div class="set-row"><div class="set-row-copy"><b>TorBox API Key</b><span>Optional TorBox cached token</span></div><input id="torTbKey" class="tor-input" type="password" placeholder="TorBox key" style="max-width:260px"></div>' +
@@ -1415,23 +1417,32 @@
       }
       if (settingsTab === "vpn") {
         var isUp = vpnOn(vpnState);
-        return '<div class="set-row"><div class="set-row-copy"><b>SuperBox Shield (WARP)</b><span>' + (isUp ? ("Connected · " + esc((vpnState && (vpnState.egress || vpnState.regionLabel)) || "Protected")) : "Disconnected / Checking") + '</span></div>' +
-          '<button type="button" class="btn-primary" data-setting="vpn">Open Region Drawer</button></div>' +
-          '<div class="set-row"><div class="set-row-copy"><b>Auto-Region Routing</b><span>Automatically match source optimal exit</span></div><button type="button" class="stream-btn dl" id="setVpnAutoBtn">' + (vpnAutoOn() ? "ON" : "OFF") + '</button></div>';
+        return '<h2 class="set-panel-title">SuperBox Shield VPN</h2>' +
+          '<div class="set-row"><div class="set-row-copy"><b>SuperBox Shield (WARP)</b><span>' + (isUp ? ("Connected · " + esc((vpnState && (vpnState.egress || vpnState.regionLabel)) || "Protected")) : "Disconnected / Checking") + '</span></div>' +
+          '<button type="button" class="btn-primary" data-setting="vpn">Open Shield Drawer</button></div>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Auto-Region Routing</b><span>Automatically match source optimal exit</span></div><button type="button" class="stream-btn ' + (vpnAutoOn() ? "go" : "dl") + '" id="setVpnAutoBtn">' + (vpnAutoOn() ? "ON" : "OFF") + '</button></div>';
       }
       if (settingsTab === "downloads") {
-        return '<div class="set-row"><div class="set-row-copy"><b>Concurrent Workers</b><span id="setDlConcVal">' + (DL.config.maxConnections || 4) + ' connections</span></div><input id="setDlConc" type="range" min="2" max="12" step="1" value="' + (DL.config.maxConnections || 4) + '"></div>' +
+        return '<h2 class="set-panel-title">Offline Downloads</h2>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Concurrent Workers</b><span id="setDlConcVal">' + (DL.config.maxConnections || 4) + ' connections</span></div><input id="setDlConc" type="range" min="2" max="12" step="1" value="' + (DL.config.maxConnections || 4) + '"></div>' +
           '<div class="set-row"><div class="set-row-copy"><b>Queue Actions</b><span>Manage all active video, manga, book &amp; torrent jobs</span></div><div style="display:flex;gap:8px"><button type="button" class="stream-btn dl" id="setDlPauseAll">Pause All</button><button type="button" class="stream-btn go" id="setDlResumeAll">Resume All</button></div></div>';
       }
       if (settingsTab === "shortcuts") {
-        return '<div class="set-row"><div class="set-row-copy"><b>Touch Player Gestures</b><span>Left vertical swipe: Brightness · Right vertical swipe: Volume · Double-tap: ±10s seek</span></div></div>' +
+        return '<h2 class="set-panel-title">Gestures &amp; Remote Shortcuts</h2>' +
+          '<div class="set-row"><div class="set-row-copy"><b>Touch Player Gestures</b><span>Left vertical swipe: Brightness · Right vertical swipe: Volume · Double-tap: ±10s seek</span></div></div>' +
           '<div class="set-row"><div class="set-row-copy"><b>Android TV D-Pad &amp; Keyboard</b><span>Left Rail / Up to Omnibox · Play/Pause Space/Center · Seek Left/Right · Back closes detail or reader</span></div></div>';
       }
       if (settingsTab === "about") {
-        return '<div class="set-row"><div class="set-row-copy"><b>SuperBox Universal v' + esc(version) + '</b><span>Zero Ads · Zero Account · Native Torrents · 4 Book Sources · Free Live TV</span></div><button type="button" class="stream-btn go" id="setCheckUpdBtn">Check Updates</button></div>' +
+        return '<h2 class="set-panel-title">About SuperBox</h2>' +
+          '<div class="set-row"><div class="set-row-copy"><b>SuperBox Universal v' + esc(version) + '</b><span>Zero Ads · Zero Account · Native Torrents · 4 Book Sources · Free Live TV</span></div><button type="button" class="stream-btn go" id="setCheckUpdBtn">Check Updates</button></div>' +
           '<div class="set-row"><div class="set-row-copy"><b>Temporary UI Cache</b><span>Reset quality, speed and local UI state</span></div><button type="button" class="stream-btn dl" data-setting="clear">Clear Cache</button></div>';
       }
-      return '<div class="set-row"><div class="set-row-copy"><b>Theme</b><span>Dark Obsidian or Light Frosted Porcelain</span></div><button type="button" class="stream-btn go" data-setting="theme">' + (curTheme === "light" ? "Light Frosted" : "Dark Obsidian") + '</button></div>' +
+      return '<h2 class="set-panel-title">Interface &amp; Live Liquid Glass</h2>' +
+        '<div class="set-row"><div class="set-row-copy"><b>Liquid Glass Quality Preset</b><span>Full Liquid Glass optical shader + blur, or Balanced for lighter GPU load (' + esc(String(gCfg.engine || "webgl2").toUpperCase()) + ')</span></div>' +
+        '<div class="set-seg"><button type="button" class="stream-btn ' + (gCfg.preset !== "balanced" ? "go" : "dl") + '" data-glass-preset="full">Full Liquid Glass</button>' +
+        '<button type="button" class="stream-btn ' + (gCfg.preset === "balanced" ? "go" : "dl") + '" data-glass-preset="balanced">Balanced</button></div></div>' +
+        '<div class="set-row"><div class="set-row-copy"><b>Vivid Color Shader Motion</b><span>Flowing sapphire, indigo, violet &amp; emerald silk-mesh backdrop</span></div>' +
+        '<button type="button" class="stream-btn ' + (gCfg.shaderAnim !== false ? "go" : "dl") + '" id="setShaderAnimBtn" data-glass-anim="' + (gCfg.shaderAnim !== false ? "1" : "0") + '">' + (gCfg.shaderAnim !== false ? "Animated" : "Still Vivid") + '</button></div>' +
         '<div class="set-row"><div class="set-row-copy"><b>Interface Zoom</b><span id="setZoomVal">' + zoomPct + '% scale</span></div><input id="setZoomRange" type="range" min="80" max="140" step="5" value="' + zoomPct + '"></div>' +
         '<div class="set-row"><div class="set-row-copy"><b>Default Playback Quality</b><span>Preferred stream tier</span></div><button type="button" class="stream-btn dl" data-setting="quality">' + qualityText(S.quality) + '</button></div>' +
         '<div class="set-row"><div class="set-row-copy"><b>Autoplay Next Episode</b><span>Advance automatically at episode end</span></div><button type="button" class="stream-btn ' + (S.autoplay ? "go" : "dl") + '" data-setting="autoplay">' + (S.autoplay ? "ON" : "OFF") + '</button></div>' +
@@ -1440,17 +1451,37 @@
     }
 
     view.innerHTML = '<div class="set-shell">' +
-      '<div class="page-head" style="padding:0"><h1 class="page-title">Settings</h1><div class="page-sub">Customize appearance, subtitles, Torrents/Debrid, Shield VPN and offline downloads.</div></div>' +
+      '<div class="page-head" style="padding:0"><h1 class="page-title">Settings</h1><div class="page-sub">Customize Interface &amp; Liquid Glass, subtitles, Torrents/Debrid, Shield VPN and offline downloads.</div></div>' +
       '<div class="set-layout">' +
       '<div class="set-nav" role="tablist">' + tabs.map(function (t) {
         return '<button type="button" class="set-nav-tab' + (settingsTab === t[0] ? " active" : "") + '" data-set-tab="' + t[0] + '">' + t[1] + '</button>';
       }).join("") + '</div>' +
+      '<div class="set-right">' +
       '<div class="set-panel" id="setPanelBody">' + tabBody() + '</div>' +
-      '</div></div>';
+      '<div id="setGlassLabHost"></div>' +
+      '</div></div></div>';
 
     $$("[data-set-tab]", view).forEach(function (b) {
       b.onclick = function () { renderMe(b.getAttribute("data-set-tab")); };
     });
+    $$("[data-glass-preset]", view).forEach(function (b) {
+      b.onclick = function () {
+        var preset = b.getAttribute("data-glass-preset") === "balanced" ? "balanced" : "full";
+        if (lg && lg.set) lg.set({ preset: preset });
+        toast(preset === "balanced" ? "Glass preset: Balanced" : "Glass preset: Full Liquid Glass");
+        renderMe("interface");
+      };
+    });
+    var animBtn = document.getElementById("setShaderAnimBtn");
+    if (animBtn) animBtn.onclick = function () {
+      var nextAnim = !(lg && lg.getConfig && lg.getConfig().shaderAnim);
+      if (lg && lg.set) lg.set({ shaderAnim: nextAnim });
+      toast(nextAnim ? "Vivid Color Shader animated" : "Vivid Color Shader paused (Still Vivid)");
+      renderMe("interface");
+    };
+    if (settingsTab === "interface" && window.SBGlassLab && typeof window.SBGlassLab.mount === "function") {
+      window.SBGlassLab.mount(document.getElementById("setGlassLabHost"));
+    }
     var zr = document.getElementById("setZoomRange");
     if (zr) zr.oninput = function () {
       var z = applyInterfaceZoom(zr.value);
@@ -1600,11 +1631,18 @@
       dot.classList.toggle("err", failed && !on && !off);
       dot.classList.toggle("wait", wait);
     }
+    var codeEl = $("#vpnChipCode");
     var label = $("#vpnChipLabel");
+    var sub = $("#vpnChipSub");
     var ping = $("#vpnChipPing");
     var code = on ? vpnShortCode(st) : off ? "OFF" : failed ? "ERR" : "…";
-    if (label) label.textContent = code;
-    if (ping) ping.textContent = off ? "VPN Off" : (st && st.ping > 0 ? st.ping + " ms" : (wait ? "Shield" : "— ms"));
+    if (codeEl) codeEl.textContent = code;
+    if (label) label.textContent = on ? "Protected" : off ? "Shield Off" : failed ? "Retry" : "Connecting…";
+    if (sub) {
+      var eg = (st && (st.egress || st.regionLabel)) || "";
+      sub.textContent = on ? (eg ? (code + " · " + eg) : (code + " · Shield")) : off ? "Direct route" : "Background tunnel";
+    }
+    if (ping) ping.textContent = off ? "VPN Off" : (st && st.ping > 0 ? st.ping + " ms" : (wait ? "Syncing" : "Shield"));
     var desc = on ? ("Protected · " + code + (st && st.ping > 0 ? " · " + st.ping + " ms" : ""))
       : off ? "Shield Off · Direct"
       : failed ? "Shield error · Tap to retry"
@@ -1845,26 +1883,30 @@
   }
   var vpnSheetTimer = 0;
   function openVpnSheet() {
-    var html = '<div class="sheet-title">SuperBox Shield</div>' +
-      '<div class="sheet-sub">Embedded WARP tunnel · usque / MASQUE</div>' +
+    var html = '<div class="sheet-title" style="padding-left:0;padding-right:0">VPN Control</div>' +
+      '<div class="sheet-sub" style="padding-left:0;padding-right:0;color:var(--gold);font-weight:800;letter-spacing:0.16em;font-size:10px;text-transform:uppercase">SUPERBOX SHIELD · WARP / MASQUE</div>' +
+      '<div class="vpn-hero-status">' +
+      '<button class="vpn-power-btn" id="vpnSheetToggle" type="button" aria-pressed="false">' +
+      '<span class="vpn-pulse-ring" aria-hidden="true"></span>' +
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v9"></path><path d="M6.8 6.8a7.5 7.5 0 1 0 10.4 0"></path></svg>' +
+      '<span class="vpn-power-copy"><b id="vpnSheetToggleLabel">VPN ON</b><i id="vpnSheetToggleSub">Tap to disconnect</i></span>' +
+      '</button>' +
       '<div class="vpn-sheet-live">' +
       '<div class="vpn-sheet-state"><span class="vpn-chip-dot wait" id="vpnSheetDot"></span><b id="vpnSheetState">Checking…</b></div>' +
       '<div class="vpn-sheet-ping" id="vpnSheetPing">— ms</div></div>' +
-      '<button class="vpn-power-btn" id="vpnSheetToggle" type="button" aria-pressed="false">' +
-      '<span class="vpn-pulse-ring"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v9"></path><path d="M6.8 6.8a7.5 7.5 0 1 0 10.4 0"></path></svg></span>' +
-      '<span class="vpn-power-copy"><b id="vpnSheetToggleLabel">VPN ON — Shield Protected</b><i id="vpnSheetToggleSub">Tap to toggle connection</i></span>' +
-      '</button>' +
+      '</div>' +
       '<div class="vpn-sheet-facts">' +
       '<div><span>Country</span><b id="vpnSheetCountry">—</b></div>' +
       '<div><span>City / edge</span><b id="vpnSheetCity">—</b></div>' +
       '<div><span>Egress</span><b id="vpnSheetIp">—</b></div>' +
       '<div><span>Uptime</span><b id="vpnSheetUptime">—</b></div></div>' +
-      '<label class="vpn-auto-row" for="vpnAuto"><span><b>Auto-Region Routing</b><i>Match each source\'s optimal country automatically</i></span>' +
+      '<label class="vpn-auto-row" for="vpnAuto"><span><b>Auto-Region Routing</b><i>Match each source\'s region automatically</i></span>' +
       '<span class="sb-switch"><input id="vpnAuto" type="checkbox" checked /><i></i></span></label>' +
-      '<div class="vpn-server-head"><span>Multi-Region Servers</span>' +
+      '<div class="vpn-server-head"><span>Regions &amp; Servers</span>' +
       '<input id="vpnServerSearch" type="search" autocomplete="off" placeholder="Search countries…" /></div>' +
       '<div id="vpnServerList" class="vpn-server-list"></div>' +
       '<div class="vpn-panel-note" id="vpnPanelNote">Cloudflare WARP endpoints are anycast. The egress shown is the real country reported by the live tunnel.</div>';
+    if (sheet) sheet.classList.add("vpn-drawer-mode");
     openSheet(html, function (root) {
       var toggle = $("#vpnSheetToggle", root);
       if (toggle) toggle.onclick = vpnToggleNow;
@@ -2097,7 +2139,7 @@
       cast +
       '<div class="detail-section" id="dRecSec" data-similar-host="detail"><h3><span class="ai-spark">✦</span> Similar Results</h3><div class="row-track" id="dRec"><div class="sk-card"><div class="sk sk-poster"></div><div class="sk sk-line"></div></div><div class="sk-card"><div class="sk sk-poster"></div><div class="sk sk-line"></div></div><div class="sk-card"><div class="sk sk-poster"></div><div class="sk sk-line"></div></div></div></div>' +
       '</div>' +
-      '<div class="v2-detail-right">' +
+      '<div class="v2-detail-right" data-glass>' +
       eps + streamsBox +
       '</div>' +
       "</div>";
@@ -2202,6 +2244,8 @@
     detail.classList.add("hidden");
     detail.setAttribute("aria-hidden", "true");
     detail.innerHTML = "";
+    setAmbientArtwork("");
+    refreshLiquidGlass();
     lockBody();
     if (!silent) window.scrollTo(0, 0);
   }
@@ -2992,6 +3036,7 @@
       }
     } catch (e) {}
     showControls();
+    if (window.SBLiquidGlass && window.SBLiquidGlass.setPaused) window.SBLiquidGlass.setPaused(true);
     if (window.SBPlayit) window.SBPlayit.onOpen();
     if (pb.quality) loadStream(0, true);
   }
@@ -3086,6 +3131,8 @@
     player.setAttribute("aria-hidden", "true");
     pError.classList.add("hidden");
     S.playback = null;
+    if (window.SBLiquidGlass && window.SBLiquidGlass.setPaused) window.SBLiquidGlass.setPaused(false);
+    refreshLiquidGlass();
     lockBody();
     try {
       if (window.SBAndroid) {
@@ -3365,7 +3412,10 @@
     if (S.playerOpen && window.SBPlayit && window.SBPlayit.resetTimer) window.SBPlayit.resetTimer();
     clearTimeout(S.sheetHideTimer);
     S.sheetHideTimer = setTimeout(function () {
-      if (!S.sheetOpen) sheet.classList.add("hidden");
+      if (!S.sheetOpen) {
+        sheet.classList.add("hidden");
+        sheet.classList.remove("vpn-drawer-mode");
+      }
     }, 280);
   }
 
@@ -5852,19 +5902,21 @@
   };
 
   function init() {
-    applyTheme(getTheme());
+    applyTheme();
+    if (window.SBLiquidGlass && typeof window.SBLiquidGlass.init === "function") {
+      window.SBLiquidGlass.init({ background: "vivid" });
+    }
     applyInterfaceZoom(getZoomPct());
     applySubtitleStyle(getSubStyle());
     S.quality = num(prefGet("sb.quality"), 0);
     S.autoplay = prefGet("sb.autoplay") !== "0";
     S.speed = num(prefGet("sb.speed"), 1);
     bindEvents();
-    var themeBtn = document.getElementById("themeToggleBtn");
-    if (themeBtn) themeBtn.onclick = toggleTheme;
     startVpnGate();
     requestAnimationFrame(updateTabIndicator);
     renderHome();
     loadHome().then(function () {
+      refreshLiquidGlass();
       removeBoot();
     }).catch(function () { removeBoot(); });
     setTimeout(removeBoot, 1200);
