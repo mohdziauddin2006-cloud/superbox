@@ -15,6 +15,10 @@ on:
         description: 'Skip Windows & macOS jobs during Linux-only rebuild'
         required: false
         default: 'false'
+      only_mac:
+        description: 'Run only macOS Universal build'
+        required: false
+        default: 'false'
   push:
     tags:
       - 'v*'
@@ -25,7 +29,7 @@ permissions:
 
 jobs:
   windows:
-    if: ${{ inputs.attach_run_id == '' && inputs.skip_win_mac != 'true' }}
+    if: ${{ inputs.attach_run_id == '' && inputs.skip_win_mac != 'true' && inputs.only_mac != 'true' }}
     name: Windows NSIS (x64 + arm64)
     runs-on: windows-latest
     steps:
@@ -115,7 +119,7 @@ jobs:
           if-no-files-found: error
 
   linux:
-    if: ${{ inputs.attach_run_id == '' }}
+    if: ${{ inputs.attach_run_id == '' && inputs.only_mac != 'true' }}
     name: Linux (${{ matrix.arch }})
     strategy:
       fail-fast: false
