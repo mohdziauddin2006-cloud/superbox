@@ -1161,8 +1161,13 @@ body[data-sec="adult-reading"] .subnav .chip.active {
   background: rgba(255, 255, 255, 0.06);
   border: 1px solid rgba(255, 255, 255, 0.09);
   display: grid; place-items: center; overflow: hidden; flex: 0 0 auto;
+  font-size: 11px; font-weight: 800; color: var(--muted);
 }
 .ch .logo img { width: 100%; height: 100%; object-fit: contain; padding: 4px; }
+.ch-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.ch-sub { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.live-cat-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 14px; }
+.live-more-wrap { display: flex; justify-content: center; margin-top: 18px; }
 .ch .nm { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ch-skel {
   height: 68px;
@@ -2298,44 +2303,22 @@ body[data-sec="adult-reading"] .subnav .chip.active {
    FLAGSHIP POLISH: HERO SHOWCASE (.hero), VPN PULSE, AI PILL, THEME SWITCHER
    ============================================================================ */
 
-/* Live WebGL2 Background Pill (#liveBgBtn) */
-.live-bg-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  width: auto !important;
-  padding: 0 13px !important;
-  height: 38px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 750;
-  color: var(--text);
-  background: rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  white-space: nowrap;
+/* Auto-GPU Milky Way Live Video & Low-Power Static Backdrop */
+.live-bg-video {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  object-fit: cover;
+  opacity: 0.002;
+  pointer-events: none;
+  z-index: -2;
 }
-.live-bg-pill:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(245, 197, 24, 0.42);
-}
-.live-bg-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #f5c518;
-  box-shadow: 0 0 10px rgba(245, 197, 24, 0.78);
-  flex: 0 0 auto;
-}
-[data-live-bg="aurora"] .live-bg-dot {
-  background: #2ee88a;
-  box-shadow: 0 0 10px rgba(46, 232, 138, 0.75);
-}
-[data-live-bg="obsidian"] .live-bg-dot {
-  background: #6366f1;
-  box-shadow: 0 0 10px rgba(99, 102, 241, 0.75);
+.live-bg-video.hidden { display: none !important; }
+html[data-glass-tier="low"] [data-glass] {
+  background: rgba(14, 17, 26, 0.78);
+  backdrop-filter: blur(14px) saturate(145%);
+  -webkit-backdrop-filter: blur(14px) saturate(145%);
 }
 
 .icon-pill:active,
@@ -3249,7 +3232,7 @@ body[data-sec="adult-reading"] .subnav .chip.active {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: 78px minmax(0, 1fr);
+  grid-template-columns: 84px minmax(0, 1fr);
   height: 100vh;
   width: 100vw;
   overflow: hidden;
@@ -3744,7 +3727,8 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 .st-pill.q { background: rgba(245, 197, 24, 0.18); color: var(--accent); }
 .st-pill.seed { background: rgba(46, 232, 138, 0.16); color: var(--shield); }
 .st-pill.instant { background: rgba(46, 232, 138, 0.22); color: var(--shield); }
-.copy-mag-btn {
+.copy-mag-btn,
+.dl-mag-btn {
   flex: 0 0 auto;
   width: 32px;
   height: 32px;
@@ -3755,7 +3739,30 @@ body[data-sec="adult-reading"] .subnav .chip.active {
   display: grid;
   place-items: center;
 }
-.copy-mag-btn:hover { color: var(--accent); border-color: var(--accent); }
+.copy-mag-btn:hover,
+.dl-mag-btn:hover { color: var(--accent); border-color: var(--accent); }
+.card-dl-btn {
+  position: absolute;
+  left: 8px;
+  bottom: 10px;
+  z-index: 3;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(10, 12, 20, 0.86);
+  color: #f8fafc;
+  font-size: 13px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.18s ease, transform 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+.card:hover .card-dl-btn,
+.card:focus-within .card-dl-btn { opacity: 1; transform: translateY(0); }
+.card-dl-btn:hover { border-color: var(--accent); color: var(--accent); }
 
 /* Dedicated Torrents View — Unified Hero Search & Magnet Bar */
 .torrents-page { max-width: 1440px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }

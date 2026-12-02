@@ -1055,6 +1055,67 @@ app.whenReady().then(function () {
 
 ipcMain.handle('open-external', function (_e, url) { return shell.openExternal(url); });
 
+let cachedHardwareProfile = null;
+async function detectHardwareProfile() {
+  if (cachedHardwareProfile) return cachedHardwareProfile;
+  const totalMemGb = Math.round((os.totalmem() / (1024 * 1024 * 1024)) * 10) / 10;
+  const cpuCores = Array.isArray(os.cpus()) ? os.cpus().length : 1;
+  let gpus = [];
+  try {
+    const info = await app.getGPUInfo('complete');
+    if (info && Array.isArray(info.gpuDevice)) gpus = info.gpuDevice;
+  } catch (e) {}
+
+  const swRe = /swiftshader|llvmpipe|microsoft basic render|software|gdi generic/i;
+  const dgpuRe = /nvidia|geforce|\brtx\b|\bgtx\b|quadro|radeon\s+rx|radeon\s+pro|intel.*arc|\barc\s+a\d|apple\s+m\d/i;
+  const igpuRe = /intel|iris|uhd|hd graphics|amd|radeon|vega|apple/i;
+
+  const described = gpus.map(function (d) {
+    const name = String((d && (d.deviceString || d.description || d.driverVendor)) || '').trim();
+    const vid = Number(d && d.vendorId) || 0;
+    const isSw = swRe.test(name);
+    const isDedicated = !isSw && (dgpuRe.test(name) || vid === 0x10de);
+    const isHardware = !isSw && (isDedicated || igpuRe.test(name) || vid === 0x8086 || vid === 0x1002 || vid === 0x106b);
+    return {
+      name: name || (vid ? ('GPU 0x' + vid.toString(16)) : 'Unknown GPU'),
+      vendorId: vid,
+      deviceId: Number(d && d.deviceId) || 0,
+      active: !!(d && d.active),
+      isSw: isSw,
+      isDedicated: isDedicated,
+      isHardware: isHardware
+    };
+  });
+
+  const dgpuHit = described.find(function (g) { return g.isDedicated; });
+  const hwHit = dgpuHit || described.find(function (g) { return g.isHardware; }) || described[0] || null;
+  const hasDedicatedGpu = !!dgpuHit;
+  const hasAnyHardware = !!described.some(function (g) { return g.isHardware; });
+
+  let tier = 'igpu';
+  if ((!hasAnyHardware && described.length > 0) || totalMemGb < 5.5) {
+    tier = 'low';
+  } else if (hasDedicatedGpu && totalMemGb >= 7.5) {
+    tier = 'dedicated';
+  } else if (!hasAnyHardware && totalMemGb < 8) {
+    tier = 'low';
+  }
+
+  cachedHardwareProfile = {
+    tier: tier,
+    gpuName: hwHit ? hwHit.name : 'Integrated Graphics',
+    hasDedicatedGpu: hasDedicatedGpu,
+    totalMemGb: totalMemGb,
+    cpuCores: cpuCores,
+    gpus: described.slice(0, 4)
+  };
+  return cachedHardwareProfile;
+}
+
+ipcMain.handle('get-hardware-profile', async function () {
+  return detectHardwareProfile();
+});
+
 /* ------------------------------------------------------------------ updater
    The renderer can ask for a release asset, but it never gets a filesystem or
    a shell. The host downloads to its own temp directory, hashes the stream as

@@ -174,6 +174,7 @@
   }
   function img(url, ref) {
     if (!url) return '';
+    if (/^(?:https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/|\/offline\/)/i.test(String(url))) return url;
     url = mdCoverUrl(url);
     if (!BASE) BASE = (location.protocol === 'http:' || location.protocol === 'https:') ? location.origin : '';
     if (!BASE) return url;
@@ -2095,6 +2096,214 @@
     if (!d.cover) d.cover = item.cover || '';
     return d;
   }
+  async function resolveChapterPages(detail, chapter) {
+    if (!detail || !chapter) return { pages: [], ref: '' };
+    if (detail.source === 'md') {
+      var j = await api('https://api.mangadex.org/at-home/server/' + chapter.id, 30000);
+      var host = j.baseUrl || '';
+      var hash = (j.chapter && j.chapter.hash) || '';
+      var files = (j.chapter && (j.chapter.data || j.chapter.dataSaver)) || [];
+      if (!host || !hash || !files.length) throw new Error('Chapter pages unavailable');
+      return { pages: files.map(function (f) { return host + '/data/' + hash + '/' + f; }), ref: 'https://mangadex.org/' };
+    }
+    if (detail.source === 'wt') {
+      var epUrl = chapter.url || wtSeriesUrlFrom(detail.url, chapter.no);
+      var html = await page(epUrl, 30000);
+      var doc = new DOMParser().parseFromString(html, 'text/html');
+      var wUrls = $$('#_imageList img[data-url], .viewer_img img[data-url], img[data-url]', doc)
+        .map(function (im) { return im.getAttribute('data-url'); })
+        .filter(Boolean);
+      if (!wUrls.length) throw new Error('Viewer images unavailable');
+      return { pages: wUrls, ref: 'https://www.webtoons.com/' };
+    }
+    var p = providerById(detail.source);
+    var urls = null;
+    if (p && p.chapter) {
+      try { urls = await p.chapter(detail, chapter); } catch (e0) { urls = null; }
+    }
+    if ((!urls || !urls.length) && p) {
+      var snap = await nativeSnapshot(p, chapter.url, 'chapter');
+      urls = parseNativeChapter(snap, p, chapter.url);
+    }
+    if (!urls || !urls.length) throw new Error('No pages found');
+    return { pages: urls, ref: (p && p.ref) || detail.ref || '' };
+  }
+
+  async function queueReadingDownload(detail, chapter, preResolved) {
+    if (!detail || !chapter) return false;
+    var B = await base();
+    var chNum = Number(chapter.no || chapter.chapter || 0) || undefined;
+    var chLabel = detail.source === 'md'
+      ? (chapter.chapter ? ('Chapter ' + chapter.chapter) : (chapter.title || 'Oneshot'))
+      : (detail.source === 'wt' ? ('Episode ' + chapter.no) : (chapter.title || ('Chapter ' + (chNum || 1))));
+    var fullTitle = String(detail.title || 'Reading') + ' \u00B7 ' + chLabel;
+    toast('Resolving pages for ' + chLabel + '\u2026');
+    var resolved = (preResolved && preResolved.pages && preResolved.pages.length)
+      ? preResolved
+      : await resolveChapterPages(detail, chapter);
+    if (!resolved || !resolved.pages || !resolved.pages.length) {
+      toast('No downloadable pages found for ' + chLabel);
+      return false;
+    }
+    var adultFlag = !!(state.adultMode || isAdultSourceId(detail.source));
+    var r = await fetch(B + '/api/dl/reading', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: fullTitle,
+        seriesTitle: detail.title || 'Reading',
+        source: detail.source || 'reading',
+        readingSeriesId: String(detail.id || detail.url || ''),
+        chapterId: String(chapter.id || chapter.url || ('ep-' + (chapter.no || 1))),
+        chapterTitle: chLabel,
+        cover: detail.cover || '',
+        pages: resolved.pages,
+        ref: resolved.ref || '',
+        adult: adultFlag,
+        season: 1,
+        episode: chNum
+      })
+    });
+    var j = await r.json().catch(function () { return null; });
+    if (!j || !j.ok) {
+      toast('Reading download failed: ' + ((j && j.error) || 'error'));
+      return false;
+    }
+    toast('Added to ' + (adultFlag ? 'Private Downloads' : 'Downloads') + ' \u00B7 ' + chLabel);
+    try { window.dispatchEvent(new CustomEvent('sb:dl-refresh')); } catch (e) {}
+    return true;
+  }
+
+  function chapterListForDetail(d) {
+    if (!d) return [];
+    if (d.source === 'md') {
+      return (d.chapters || []).map(function (c, idx) {
+        return {
+          key: c.id,
+          no: Number(c.chapter) || (idx + 1),
+          label: (c.chapter ? ('Ch. ' + c.chapter) : 'Oneshot') + (c.title ? (' \u00B7 ' + c.title) : ''),
+          raw: c
+        };
+      });
+    }
+    if (d.source === 'wt') {
+      return (d.episodes || []).map(function (ep) {
+        return {
+          key: 'ep:' + ep.no,
+          no: Number(ep.no) || 1,
+          label: 'Ep. ' + ep.no + (ep.title && ep.title !== ('Episode ' + ep.no) ? (' \u00B7 ' + ep.title) : ''),
+          raw: ep
+        };
+      });
+    }
+    return (d.chapters || []).map(function (c, idx) {
+      return {
+        key: c.url || c.id || ('ch-' + idx),
+        no: Number(c.no) || (idx + 1),
+        label: c.title || ('Chapter ' + (c.no || (idx + 1))),
+        raw: c
+      };
+    });
+  }
+
+  function openChapterDownloadPicker(d) {
+    var items = chapterListForDetail(d);
+    if (!items.length) { toast('Chapters are still loading.'); return; }
+    var existing = $('#rdDlModal');
+    if (existing) existing.remove();
+
+    var prog = progressOf(d.source, d.id);
+    var curNo = prog ? Number(prog.ep || 0) : 0;
+    var selected = new Set();
+    var activeTab = 0;
+    var ranges = [];
+    for (var i = 0; i < items.length; i += 100) {
+      var chunk = items.slice(i, i + 100);
+      ranges.push({ label: (i + 1) + '\u2013' + (i + chunk.length), slice: chunk });
+    }
+
+    var modal = document.createElement('div');
+    modal.className = 'rd-dl-modal';
+    modal.id = 'rdDlModal';
+    modal.innerHTML =
+      '<div class="rd-dl-card">' +
+      '<div class="rd-dl-head"><div><h3>Download ' + esc(d.title) + '</h3><span>Select chapters for offline reading</span></div><button type="button" class="rd-dl-x" aria-label="Close">\u00D7</button></div>' +
+      '<div class="rd-dl-tools">' +
+      '<button type="button" class="rd-mini-btn" data-dl-all="1">Select All</button>' +
+      '<button type="button" class="rd-mini-btn" data-dl-unread="1">Select Unread</button>' +
+      '<button type="button" class="rd-mini-btn" data-dl-clear="1">Clear</button>' +
+      '</div>' +
+      '<div class="rd-dl-tabs" id="rdDlTabs"></div>' +
+      '<div class="rd-dl-list" id="rdDlList"></div>' +
+      '<div class="rd-dl-foot"><span id="rdDlCount">0 selected</span><div style="display:flex;gap:8px"><button type="button" class="rd-btn" id="rdDlCancel">Cancel</button><button type="button" class="rd-btn gold" id="rdDlGo" disabled>Download Selected</button></div></div>' +
+      '</div>';
+    document.body.appendChild(modal);
+
+    var tabsEl = $('#rdDlTabs', modal);
+    var listEl = $('#rdDlList', modal);
+    var goBtn = $('#rdDlGo', modal);
+    var cntEl = $('#rdDlCount', modal);
+
+    function syncCount() {
+      var n = selected.size;
+      cntEl.textContent = n + ' selected';
+      goBtn.disabled = n === 0;
+      goBtn.textContent = n > 0 ? ('Download (' + n + ')') : 'Download Selected';
+    }
+    function paintList() {
+      tabsEl.innerHTML = '';
+      if (ranges.length > 1) {
+        ranges.forEach(function (r, idx) {
+          var tb = document.createElement('button');
+          tb.type = 'button';
+          tb.className = 'rd-dl-tab' + (idx === activeTab ? ' on' : '');
+          tb.textContent = r.label;
+          tb.onclick = function () { activeTab = idx; paintList(); };
+          tabsEl.appendChild(tb);
+        });
+      }
+      var curSlice = (ranges[activeTab] && ranges[activeTab].slice) || items;
+      listEl.innerHTML = curSlice.map(function (item) {
+        var chk = selected.has(item.key) ? ' checked' : '';
+        return '<label class="rd-dl-row"><input type="checkbox" data-dl-key="' + esc(item.key) + '"' + chk + '><span>' + esc(item.label) + '</span></label>';
+      }).join('');
+      $$('input[data-dl-key]', listEl).forEach(function (inp) {
+        inp.onchange = function () {
+          var k = inp.getAttribute('data-dl-key');
+          if (inp.checked) selected.add(k); else selected.delete(k);
+          syncCount();
+        };
+      });
+      syncCount();
+    }
+
+    $('[data-dl-all]', modal).onclick = function () {
+      var curSlice = (ranges[activeTab] && ranges[activeTab].slice) || items;
+      curSlice.forEach(function (x) { selected.add(x.key); });
+      paintList();
+    };
+    $('[data-dl-unread]', modal).onclick = function () {
+      items.forEach(function (x) {
+        var done = (prog && (prog.chapterId === x.key || (curNo > 0 && x.no <= curNo)));
+        if (!done) selected.add(x.key);
+      });
+      paintList();
+    };
+    $('[data-dl-clear]', modal).onclick = function () { selected.clear(); paintList(); };
+    $('.rd-dl-x', modal).onclick = function () { modal.remove(); };
+    $('#rdDlCancel', modal).onclick = function () { modal.remove(); };
+    modal.onclick = function (ev) { if (ev.target === modal) modal.remove(); };
+    goBtn.onclick = async function () {
+      var picked = items.filter(function (x) { return selected.has(x.key); });
+      modal.remove();
+      toast('Queuing ' + picked.length + ' chapter' + (picked.length === 1 ? '' : 's') + ' for offline download\u2026');
+      for (var j = 0; j < picked.length; j++) {
+        try { await queueReadingDownload(d, picked[j].raw); } catch (e) {}
+      }
+    };
+    paintList();
+  }
+
   async function openNativeChapter(detail, chapter) {
     state.detail = detail;
     detail.chapters = detail.chapters || [];
@@ -2108,24 +2317,15 @@
       run: function () { openNativeChapter(detail, detail.chapters[idx + 1]); }
     } : null;
     readerKey = chapter.url;
-    readerShell(detail.title, chapter.title, prev, next, '');
+    readerShell(detail.title, chapter.title, prev, next, '', { detail: detail, chapter: chapter });
     saveProgress({
       source: detail.source, id: detail.id, title: detail.title, cover: detail.cover,
       desc: detail.desc, seriesUrl: detail.url, chapterId: chapter.url,
       chapterLabel: chapter.title, page: 0
     });
-    var p = providerById(detail.source);
     try {
-      var urls = null;
-      if (p.chapter) {
-        try { urls = await p.chapter(detail, chapter); } catch (e0) { urls = null; }
-      }
-      if (!urls || !urls.length) {
-        var snap = await nativeSnapshot(p, chapter.url, 'chapter');
-        urls = parseNativeChapter(snap, p, chapter.url);
-      }
-      if (!urls.length) throw new Error('No pages found');
-      readerImages(urls, p.ref);
+      var resolved = await resolveChapterPages(detail, chapter);
+      readerImages(resolved.pages, resolved.ref);
     } catch (e) {
       var body = readerEl && $('#rdRBody', readerEl);
       if (body) body.innerHTML = '<div class="rd-empty" style="margin:60px auto;max-width:520px">This chapter could not be loaded natively from ' +
@@ -2260,9 +2460,24 @@
       '.rd-chapbar h2{font-size:17px;margin:0}',
       '.rd-chapsearch{background:#11151f;border:1px solid rgba(255,255,255,.12);color:#e8eaee;border-radius:12px;padding:9px 12px;font-size:12.5px;outline:none;min-width:200px}',
       '.rd-chaps{border:1px solid rgba(255,255,255,.1);border-radius:20px;overflow:hidden;background:rgba(14,17,25,.84);backdrop-filter:blur(20px)}',
-      '.rd-chap{display:flex;align-items:center;gap:13px;width:100%;text-align:left;border:0;border-bottom:1px solid rgba(255,255,255,.06);background:transparent;color:inherit;padding:12px 16px;cursor:pointer;transition:background .16s ease}',
-      '.rd-chap:last-child{border-bottom:0}',
+      '.rd-chap-row{display:flex;align-items:center;border-bottom:1px solid rgba(255,255,255,.06)}',
+      '.rd-chap-row:last-child{border-bottom:0}',
+      '.rd-chap{display:flex;align-items:center;gap:13px;flex:1 1 auto;min-width:0;text-align:left;border:0;background:transparent;color:inherit;padding:12px 16px;cursor:pointer;transition:background .16s ease}',
       '.rd-chap:hover{background:rgba(255,255,255,.06)}',
+      '.rd-chap-dl{flex:0 0 auto;width:36px;height:36px;margin-right:10px;border-radius:10px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.06);color:#eef1f8;font-size:14px;font-weight:800;cursor:pointer;display:grid;place-items:center;transition:background .18s ease,border-color .18s ease,color .18s ease}',
+      '.rd-chap-dl:hover{background:rgba(245,197,24,.18);border-color:rgba(245,197,24,.55);color:#f5c518}',
+      '.rd-dl-modal{position:fixed;inset:0;z-index:260;display:grid;place-items:center;padding:20px;background:rgba(4,6,12,.72);backdrop-filter:blur(14px)}',
+      '.rd-dl-card{width:min(540px,94vw);max-height:82vh;display:flex;flex-direction:column;gap:12px;padding:18px;border-radius:22px;background:linear-gradient(155deg,rgba(18,22,34,.9),rgba(10,12,20,.94));border:1px solid rgba(255,255,255,.16);box-shadow:0 28px 80px rgba(0,0,0,.68);color:#eef1f8}',
+      '.rd-dl-head{display:flex;align-items:flex-start;justify-content:space-between;gap:10px}',
+      '.rd-dl-head h3{margin:0;font-size:17px}',
+      '.rd-dl-head span{font-size:12px;color:#939bad}',
+      '.rd-dl-x{width:32px;height:32px;border-radius:10px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#eef1f8;font-size:18px;cursor:pointer}',
+      '.rd-dl-tools,.rd-dl-tabs{display:flex;gap:6px;flex-wrap:wrap}',
+      '.rd-dl-tab{border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05);color:#cbd5e1;border-radius:999px;padding:4px 10px;font-size:11.5px;font-weight:750;cursor:pointer}',
+      '.rd-dl-tab.on{background:#f5c518;color:#0b0c0f;border-color:transparent}',
+      '.rd-dl-list{flex:1 1 auto;overflow:auto;display:flex;flex-direction:column;gap:4px;max-height:46vh;padding-right:4px}',
+      '.rd-dl-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);font-size:12.5px;cursor:pointer}',
+      '.rd-dl-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:6px;border-top:1px solid rgba(255,255,255,.09);font-size:12px;color:#939bad}',
       '.rd-chap.current{background:rgba(245,197,24,.12)}',
       '.rd-chap .n{flex:0 0 78px;color:#f5c518;font-weight:800;font-size:12.5px;letter-spacing:.02em}',
       '.rd-chap .t{flex:1;min-width:0;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
@@ -2626,6 +2841,7 @@
     return '<div class="rd-dactions">' +
       (label ? '<button class="rd-btn gold" type="button" data-rd-continue="1">' + esc(label) + '</button>' : '') +
       '<button class="rd-btn" type="button" data-rd-first="1">' + (d.source === 'wt' ? 'Read episode 1' : 'Read first chapter') + '</button>' +
+      '<button class="rd-btn" type="button" data-rd-dl="1">\u2193 Download</button>' +
       '</div>';
   }
   function paintDetail(body) {
@@ -2649,6 +2865,8 @@
     if (back) back.onclick = function () { state.view = 'browse'; state.detail = null; paint(); };
     var first = $('[data-rd-first]', body);
     if (first) first.onclick = function () { openFirst(d); };
+    var dlAll = $('[data-rd-dl]', body);
+    if (dlAll) dlAll.onclick = function () { openChapterDownloadPicker(d); };
     var cont = $('[data-rd-continue]', body);
     if (cont) cont.onclick = function () { continueReading(d); };
     var filter = $('#rdChapSearch', body);
@@ -2687,10 +2905,11 @@
       host.innerHTML = '<div class="rd-chaps">' + list.slice(0, 400).map(function (c) {
         var label = c.chapter ? 'Ch. ' + c.chapter : 'Oneshot';
         var done = prog && prog.chapterId === c.id;
-        return '<button class="rd-chap" type="button" data-rd-chap="' + esc(c.id) + '">' +
+        return '<div class="rd-chap-row"><button class="rd-chap" type="button" data-rd-chap="' + esc(c.id) + '">' +
           '<span class="n">' + esc(label) + '</span><span class="t">' + esc(c.title || 'Chapter ' + c.chapter) + '</span>' +
           '<span class="g">' + esc((c.group ? c.group + ' · ' : '') + String(c.lang || 'en').toUpperCase()) + '</span><span class="d">' + esc(fmtDate(c.date)) + '</span>' +
-          (done ? '<span class="done">✓</span>' : '') + '</button>';
+          (done ? '<span class="done">✓</span>' : '') + '</button>' +
+          '<button class="rd-chap-dl" type="button" data-rd-dl-chap="' + esc(c.id) + '" title="Download ' + esc(label) + '" aria-label="Download ' + esc(label) + '">\u2193</button></div>';
       }).join('') + '</div>' +
         (list.length > 400 ? '<div class="rd-loading">Showing the newest 400. Use the filter to find older chapters.</div>' : '') +
         (d.feedOffset < d.feedTotal ? '<div class="rd-more"><button class="rd-btn" type="button" id="rdMoreChap">Load older chapters</button></div>' : '');
@@ -2707,10 +2926,11 @@
       });
       host.innerHTML = '<div class="rd-chaps">' + eps.map(function (e) {
         var done = prog && Number(prog.ep) === Number(e.no);
-        return '<button class="rd-chap" type="button" data-rd-ep="' + e.no + '">' +
+        return '<div class="rd-chap-row"><button class="rd-chap" type="button" data-rd-ep="' + e.no + '">' +
           '<span class="n">EP ' + e.no + '</span><span class="t">' + esc(e.title) + '</span>' +
           '<span class="g">WEBTOON</span><span class="d">' + esc(e.date || '') + '</span>' +
-          (done ? '<span class="done">✓</span>' : '') + '</button>';
+          (done ? '<span class="done">✓</span>' : '') + '</button>' +
+          '<button class="rd-chap-dl" type="button" data-rd-dl-ep="' + e.no + '" title="Download EP ' + e.no + '" aria-label="Download EP ' + e.no + '">\u2193</button></div>';
       }).join('') + '</div>' +
         (d.more ? '<div class="rd-more"><button class="rd-btn" type="button" id="rdMoreEp">Load older episodes</button></div>' : '');
       var more = $('#rdMoreEp', host);
@@ -2734,13 +2954,38 @@
         var done = prog && (prog.chapterId === c.url || prog.chapterId === c.id);
         var no = c.no && c.no < 1e9 ? 'Ch. ' + c.no : 'Ch.';
         var t = String(c.title || '').replace(/^(?:chapter|ch\.?)\s*[\d.]+\s*[-:·]?\s*/i, '') || 'English release';
-        return '<button class="rd-chap" type="button" data-rd-nchap="' + esc(c.url || c.id) + '">' +
+        return '<div class="rd-chap-row"><button class="rd-chap" type="button" data-rd-nchap="' + esc(c.url || c.id) + '">' +
           '<span class="n">' + esc(no) + '</span><span class="t">' + esc(t) + '</span>' +
           '<span class="g">EN</span><span class="d">' + esc(sourceShort(d.source)) + '</span>' +
-          (done ? '<span class="done">✓</span>' : '') + '</button>';
+          (done ? '<span class="done">✓</span>' : '') + '</button>' +
+          '<button class="rd-chap-dl" type="button" data-rd-dl-nchap="' + esc(c.url || c.id) + '" title="Download ' + esc(no) + '" aria-label="Download ' + esc(no) + '">\u2193</button></div>';
       }).join('') + '</div>';
     }
     host.onclick = function (e) {
+      var dlMd = e.target.closest('[data-rd-dl-chap]');
+      if (dlMd && d.source === 'md') {
+        e.stopPropagation();
+        var cid = dlMd.getAttribute('data-rd-dl-chap');
+        var chObj = (d.chapters || []).filter(function (c) { return c.id === cid; })[0];
+        if (chObj) queueReadingDownload(d, chObj);
+        return;
+      }
+      var dlWt = e.target.closest('[data-rd-dl-ep]');
+      if (dlWt && d.source === 'wt') {
+        e.stopPropagation();
+        var eno = parseInt(dlWt.getAttribute('data-rd-dl-ep'), 10);
+        var epObj = (d.episodes || []).filter(function (x) { return Number(x.no) === eno; })[0] || { no: eno, title: 'Episode ' + eno };
+        queueReadingDownload(d, epObj);
+        return;
+      }
+      var dlNat = e.target.closest('[data-rd-dl-nchap]');
+      if (dlNat && isNativeSource(d.source)) {
+        e.stopPropagation();
+        var cu0 = dlNat.getAttribute('data-rd-dl-nchap');
+        var nc0 = (d.chapters || []).filter(function (x) { return (x.url || x.id) === cu0; })[0];
+        if (nc0) queueReadingDownload(d, nc0);
+        return;
+      }
       var b = e.target.closest('[data-rd-chap]');
       if (b && d.source === 'md') {
         var id = b.getAttribute('data-rd-chap');
@@ -2948,18 +3193,20 @@
     });
   }
 
-  function readerShell(title, sub, prev, next, pages) {
+  function readerShell(title, sub, prev, next, pages, meta) {
     closeReader();
     style();
-    readerSession = { urls: [], ref: '', pageIdx: 0, prev: prev || null, next: next || null, hudTimer: 0, drawerOpen: false };
+    readerSession = { urls: [], ref: '', pageIdx: 0, prev: prev || null, next: next || null, hudTimer: 0, drawerOpen: false, meta: meta || null };
     readerEl = document.createElement('div');
     readerEl.className = 'rd-reader';
     readerEl.setAttribute('data-reader-mode', state.readerMode);
+    var isOfflineSession = !!(meta && meta.offline);
     readerEl.innerHTML =
       '<div class="rd-rbar" id="rdRTop">' +
       '<button type="button" id="rdRBack" aria-label="Back">←</button>' +
       '<div class="rd-rtitle"><b>' + esc(title) + '</b><span>' + esc(sub) + '</span></div>' +
       '<div class="rd-rpages" id="rdRPages">' + esc(pages || 'Loading…') + '</div>' +
+      (isOfflineSession ? '' : '<button type="button" id="rdRDownload" title="Download Chapter">\u2193 Download</button>') +
       '<button type="button" id="rdDrawerBtn" title="Chapters Drawer">Chapters</button>' +
       '<button type="button" id="rdRPrev"' + (prev ? '' : ' disabled') + ' title="Previous Chapter">‹</button>' +
       '<button type="button" id="rdRNext"' + (next ? '' : ' disabled') + ' title="Next Chapter">›</button>' +
@@ -2999,6 +3246,16 @@
     document.body.classList.add('rd-lock');
 
     $('#rdRBack', readerEl).onclick = closeReader;
+    var rdl = $('#rdRDownload', readerEl);
+    if (rdl) rdl.onclick = function () {
+      var m = readerSession.meta;
+      if (m && m.detail && m.chapter) {
+        var pre = (readerSession.urls && readerSession.urls.length) ? { pages: readerSession.urls, ref: readerSession.ref || '' } : null;
+        queueReadingDownload(m.detail, m.chapter, pre);
+      } else {
+        toast('Pages are still loading.');
+      }
+    };
     if (prev) $('#rdRPrev', readerEl).onclick = prev.run;
     if (next) $('#rdRNext', readerEl).onclick = next.run;
     $('#rdDrawerBtn', readerEl).onclick = function () { setChapterDrawer(!readerSession.drawerOpen); };
@@ -3233,20 +3490,15 @@
     var prev = readerNav(manga, idx);
     var next = readerNext(manga, idx);
     readerKey = chapter.id;
-    readerShell(manga.title, label + (chapter.title ? ' · ' + chapter.title : ''), prev, next, '');
+    readerShell(manga.title, label + (chapter.title ? ' · ' + chapter.title : ''), prev, next, '', { detail: manga, chapter: chapter });
     saveProgress({
       source: 'md', id: manga.id, title: manga.title, cover: manga.cover, desc: manga.desc,
       tags: manga.tags, year: manga.year, status: manga.status, author: manga.author,
       chapterId: chapter.id, chapterLabel: label, page: 0
     });
     try {
-      var j = await api('https://api.mangadex.org/at-home/server/' + chapter.id, 30000);
-      var host = j.baseUrl || '';
-      var hash = (j.chapter && j.chapter.hash) || '';
-      var files = (j.chapter && (j.chapter.data || j.chapter.dataSaver)) || [];
-      if (!host || !hash || !files.length) throw new Error('Chapter pages unavailable');
-      var urls = files.map(function (f) { return host + '/data/' + hash + '/' + f; });
-      readerImages(urls, 'https://mangadex.org/');
+      var resolved = await resolveChapterPages(manga, chapter);
+      readerImages(resolved.pages, resolved.ref);
     } catch (e) {
       var body = readerEl && $('#rdRBody', readerEl);
       if (body) body.innerHTML = '<div class="rd-empty" style="margin:60px auto;max-width:520px">This chapter could not be loaded.<br><br>' +
@@ -3282,19 +3534,14 @@
       }
     };
     readerKey = 'ep' + ep.no;
-    readerShell(series.title, 'Episode ' + ep.no + (ep.title && ep.title !== ('Episode ' + ep.no) ? ' · ' + ep.title : ''), prev, next, '');
+    readerShell(series.title, 'Episode ' + ep.no + (ep.title && ep.title !== ('Episode ' + ep.no) ? ' · ' + ep.title : ''), prev, next, '', { detail: series, chapter: ep });
     saveProgress({
       source: 'wt', id: series.id, title: series.title, cover: series.cover, desc: series.desc,
       seriesUrl: series.url, ep: ep.no, chapterLabel: 'Episode ' + ep.no
     });
     try {
-      var html = await page(ep.url, 30000);
-      var doc = new DOMParser().parseFromString(html, 'text/html');
-      var urls = $$('#_imageList img[data-url], .viewer_img img[data-url], img[data-url]', doc)
-        .map(function (im) { return im.getAttribute('data-url'); })
-        .filter(Boolean);
-      if (!urls.length) throw new Error('Viewer images unavailable');
-      readerImages(urls, 'https://www.webtoons.com/');
+      var resolved = await resolveChapterPages(series, ep);
+      readerImages(resolved.pages, resolved.ref);
     } catch (e) {
       var body = readerEl && $('#rdRBody', readerEl);
       if (body) body.innerHTML = '<div class="rd-empty" style="margin:60px auto;max-width:520px">This episode could not be loaded.<br><br>' +
@@ -3617,6 +3864,22 @@
       readerShell(title || 'Reader', sub || '', prev || null, next || null, (urls || []).length + ' pages');
       readerImages(urls || [], ref || '');
     },
+    openOffline: function (manifest, apiBase) {
+      if (!manifest || !Array.isArray(manifest.pages) || !manifest.pages.length) {
+        toast('Offline chapter pages missing.');
+        return;
+      }
+      style();
+      var prefix = String(apiBase || '').replace(/\/+$/, '');
+      var urls = manifest.pages.map(function (p) {
+        return prefix + '/offline/reading/' + manifest.id + '/' + p;
+      });
+      readerKey = 'offline:' + manifest.id;
+      readerShell(manifest.seriesTitle || manifest.title || 'Offline Chapter', (manifest.chapterTitle || 'Offline') + ' \u00B7 Offline', null, null, urls.length + ' pages', { offline: true });
+      readerImages(urls, '');
+    },
+    openDownloadPicker: openChapterDownloadPicker,
+    downloadChapter: queueReadingDownload,
     close: function () {
       if (readerEl) { closeReader(); return; }
       state.view = 'browse';

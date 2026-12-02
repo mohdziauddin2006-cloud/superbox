@@ -1,27 +1,25 @@
-/* liquid-glass.js - DivveFlow-style WebGL2 Live Liquid Glass Engine for SuperBox
+/* liquid-glass.js - Auto-GPU WebGL2 Live Liquid Glass Engine for SuperBox
    ---------------------------------------------------------------------------
-   Renders a single full-viewport fixed WebGL2 canvas behind transparent shell
-   surfaces, sampling up to MAX=12 visible, non-nested [data-glass] element
-   rectangles and applying rounded-rectangle SDF convex rim lens refraction,
-   3-channel RGB chromatic dispersion, pointer-tracked dual-edge Fresnel
-   specular highlights, highlight taming, and soft drop shadows.
-
-   Performance & GPU optimizations:
-   - Zero getComputedStyle calls inside the animation frame loop (radii cached
-     on refresh/resize only).
-   - Cached bounding rects; re-measured only when rectsDirty is set (scroll,
-     resize, DOM mutation, pointer drag, or refresh()).
-   - Smart DPR cap (1.25 default) + auto-pause when document.hidden, window
-     blurred, or #playerView is open. */
+   Replaces procedural aurora/stripes/starfield shaders with hardware-tiered
+   Milky Way Live Video / Static Poster refraction:
+   - tier: 'dedicated' -> Streams muted Milky Way live-bg.mp4 as WebGL2 uTex
+                          texture on Home, pausing <video> & RAF automatically
+                          when #playerView opens, window blurs, or hidden.
+   - tier: 'igpu'      -> Loads static live-bg-poster.jpg into WebGL2 uTex
+                          (maxDpr: 1.0, draws on dirty/pointer/resize only).
+   - tier: 'low'       -> Disables WebGL2 & <video> completely; CSS renders
+                          live-bg-poster.jpg + lightweight blur(14px) glass.
+   On Movie/Series Detail view, setTransientBackground(url) smoothly transitions
+   uTex to the TMDB backdrop, and restoreBaseBackground() returns cleanly. */
 (function () {
   'use strict';
   if (window.LiquidGlass && window.SBLiquidGlass) return;
 
   var MAX_RECTS = 12;
   var STORAGE_PREFIX = 'sb.ui.liveGlass.';
+  var DEFAULT_POSTER = 'assets/live-bg-poster.jpg';
+  var DEFAULT_VIDEO = 'assets/live-bg.mp4';
   var DEFAULTS = {
-    background: 'starfield',
-    selector: '[data-glass]',
     bend: 1.4,
     rim: 38,
     rainbow: 0.22,
@@ -37,15 +35,9 @@
     return Math.max(a, Math.min(b, n));
   }
 
-  function isPresetBg(bg) {
-    return bg === 'starfield' || bg === 'aurora' || bg === 'stripes' || bg === 'obsidian';
-  }
-
   function readPersisted() {
     var out = {};
     try {
-      var bg = localStorage.getItem(STORAGE_PREFIX + 'background');
-      if (isPresetBg(bg)) out.background = bg;
       var bend = localStorage.getItem(STORAGE_PREFIX + 'bend');
       if (bend !== null && bend !== '') out.bend = clamp(bend, 0, 4);
       var rim = localStorage.getItem(STORAGE_PREFIX + 'rim');
@@ -62,9 +54,6 @@
 
   function writePersisted(cfg) {
     try {
-      if (isPresetBg(cfg.baseBackground)) {
-        localStorage.setItem(STORAGE_PREFIX + 'background', cfg.baseBackground);
-      }
       localStorage.setItem(STORAGE_PREFIX + 'bend', String(cfg.bend));
       localStorage.setItem(STORAGE_PREFIX + 'rim', String(cfg.rim));
       localStorage.setItem(STORAGE_PREFIX + 'rainbow', String(cfg.rainbow));
@@ -75,9 +64,15 @@
 
   var persisted = readPersisted();
   var cfg = {
-    background: persisted.background || DEFAULTS.background,
-    baseBackground: persisted.background || DEFAULTS.background,
-    selector: DEFAULTS.selector,
+    selector: '[data-glass]',
+    tier: 'igpu',
+    detectedTier: 'igpu',
+    gpuName: 'Detecting hardware…',
+    totalMemGb: 0,
+    videoUrl: DEFAULT_VIDEO,
+    posterUrl: DEFAULT_POSTER,
+    background: DEFAULT_POSTER,
+    baseBackground: DEFAULT_POSTER,
     bend: persisted.bend != null ? persisted.bend : DEFAULTS.bend,
     rim: persisted.rim != null ? persisted.rim : DEFAULTS.rim,
     rainbow: persisted.rainbow != null ? persisted.rainbow : DEFAULTS.rainbow,
@@ -102,9 +97,6 @@
     'out vec4 fragColor;',
     'uniform vec2 uRes;',
     'uniform float uDpr;',
-    'uniform float uTime;',
-    'uniform int uMode;',
-    'uniform float uGlow;',
     'uniform float uBend;',
     'uniform float uRim;',
     'uniform float uDisp;',
@@ -124,114 +116,8 @@
     '  return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;',
     '}',
     '',
-    'float hash21(vec2 p) {',
-    '  p = fract(p * vec2(123.34, 456.21));',
-    '  p += dot(p, p + 45.32);',
-    '  return fract(p.x * p.y);',
-    '}',
-    '',
-    'vec2 hash22(vec2 p) {',
-    '  vec3 a = fract(p.xyx * vec3(123.34, 234.34, 345.65));',
-    '  a += dot(a, a + 34.45);',
-    '  return fract(vec2(a.x * a.y, a.y * a.z));',
-    '}',
-    '',
-    'vec3 starLayer(vec2 pUv, float scale, float t, float driftSpeed, float brightness) {',
-    '  vec2 st = pUv * scale + vec2(t * driftSpeed, t * driftSpeed * 0.35);',
-    '  vec2 id = floor(st);',
-    '  vec2 gv = fract(st) - 0.5;',
-    '  float rnd = hash21(id);',
-    '  if (rnd < 0.72) return vec3(0.0);',
-    '  vec2 j = (hash22(id) - 0.5) * 0.72;',
-    '  float d = length(gv - j);',
-    '  float size = mix(0.025, 0.062, fract(rnd * 31.7));',
-    '  float core = smoothstep(size, size * 0.14, d);',
-    '  float halo = exp(-d * 18.0) * 0.22;',
-    '  float twinkle = 0.58 + 0.42 * sin(t * (1.2 + fract(rnd * 19.3) * 2.4) + rnd * 6.2831);',
-    '  vec3 tint = mix(vec3(0.76, 0.85, 1.0), vec3(1.0, 0.90, 0.64), fract(rnd * 73.1));',
-    '  return tint * (core + halo) * twinkle * brightness;',
-    '}',
-    '',
-    'vec3 starfieldBg(vec2 uv, vec2 vp, float t) {',
-    '  float aspect = vp.x / max(vp.y, 1.0);',
-    '  vec2 pUv = vec2(uv.x * aspect, uv.y);',
-    '  vec3 base = vec3(0.020, 0.024, 0.042);',
-    '  // Subtle drifting indigo + warm-gold cosmic nebula depth',
-    '  vec2 n1 = vec2(0.28 + 0.08 * sin(t * 0.07), 0.24 + 0.06 * cos(t * 0.05));',
-    '  vec2 n2 = vec2(0.76 + 0.07 * cos(t * 0.06), 0.72 + 0.08 * sin(t * 0.04));',
-    '  vec2 n3 = vec2(0.54 + 0.09 * sin(t * 0.05 + 2.1), 0.42 + 0.06 * cos(t * 0.08));',
-    '  float g1 = exp(-dot(uv - n1, uv - n1) * 4.2);',
-    '  float g2 = exp(-dot(uv - n2, uv - n2) * 4.6);',
-    '  float g3 = exp(-dot(uv - n3, uv - n3) * 5.8);',
-    '  vec3 col = base',
-    '    + g1 * vec3(0.14, 0.20, 0.52) * 0.24',
-    '    + g2 * vec3(0.86, 0.64, 0.14) * 0.12',
-    '    + g3 * vec3(0.10, 0.46, 0.44) * 0.12;',
-    '',
-    '  // 2 parallax layers of twinkling procedural stars',
-    '  col += starLayer(pUv, 15.0, t, 0.012, 0.55);',
-    '  col += starLayer(pUv + vec2(3.7, 1.9), 8.5, t, 0.024, 0.88);',
-    '',
-    '  // 3 staggered occasional diagonal shooting stars with warm-gold tails',
-    '  for (int m = 0; m < 3; m++) {',
-    '    float fm = float(m);',
-    '    float period = 6.2 + fm * 2.4;',
-    '    float mt = t + fm * 2.15;',
-    '    float phase = mod(mt, period);',
-    '    if (phase < 1.35) {',
-    '      float cyc = floor(mt / period);',
-    '      vec2 rnd = hash22(vec2(cyc + 1.0, fm * 17.3 + 3.1));',
-    '      vec2 startPos = vec2((0.28 + rnd.x * 0.76) * aspect, 0.04 + rnd.y * 0.44);',
-    '      vec2 dir = normalize(vec2(-0.86, 0.42 + 0.16 * rnd.y));',
-    '      float u = phase / 1.35;',
-    '      float env = sin(u * 3.14159265);',
-    '      vec2 head = startPos + dir * (u * 0.88 * aspect);',
-    '      float tailLen = (0.14 + 0.12 * rnd.x) * env;',
-    '      vec2 tail = head - dir * tailLen;',
-    '      vec2 pa = pUv - tail;',
-    '      vec2 ba = head - tail;',
-    '      float baLen2 = max(dot(ba, ba), 1e-6);',
-    '      float hProj = clamp(dot(pa, ba) / baLen2, 0.0, 1.0);',
-    '      float distSeg = length(pa - ba * hProj);',
-    '      float streak = smoothstep(0.0042, 0.0004, distSeg) * pow(hProj, 1.65) * env;',
-    '      float headGlow = exp(-length(pUv - head) * 140.0) * env;',
-    '      vec3 meteorCol = mix(vec3(0.96, 0.80, 0.40), vec3(1.0, 0.98, 0.92), hProj);',
-    '      col += meteorCol * streak * 0.95 + vec3(1.0, 0.95, 0.82) * headGlow * 0.85;',
-    '    }',
-    '  }',
-    '  return col;',
-    '}',
-    '',
-    'vec3 auroraBg(vec2 uv, float t, float glow) {',
-    '  vec3 base = vec3(0.028, 0.032, 0.05);',
-    '  vec2 p1 = vec2(0.22 + 0.14 * sin(t * 0.37), 0.18 + 0.12 * cos(t * 0.29));',
-    '  vec2 p2 = vec2(0.82 + 0.12 * cos(t * 0.31), 0.22 + 0.14 * sin(t * 0.41));',
-    '  vec2 p3 = vec2(0.52 + 0.18 * sin(t * 0.23 + 1.4), 0.84 + 0.10 * cos(t * 0.33));',
-    '  vec2 p4 = vec2(0.16 + 0.10 * cos(t * 0.43), 0.72 + 0.14 * sin(t * 0.27));',
-    '  float d1 = exp(-dot(uv - p1, uv - p1) * 4.6);',
-    '  float d2 = exp(-dot(uv - p2, uv - p2) * 5.2);',
-    '  float d3 = exp(-dot(uv - p3, uv - p3) * 4.4);',
-    '  float d4 = exp(-dot(uv - p4, uv - p4) * 5.8);',
-    '  vec3 c1 = vec3(0.96, 0.75, 0.10) * 0.24;',
-    '  vec3 c2 = vec3(0.18, 0.90, 0.54) * 0.19;',
-    '  vec3 c3 = vec3(0.39, 0.48, 0.98) * 0.24;',
-    '  vec3 c4 = vec3(0.88, 0.32, 0.56) * 0.16;',
-    '  return base + (d1 * c1 + d2 * c2 + d3 * c3 + d4 * c4) * glow;',
-    '}',
-    '',
-    'vec3 stripesBg(vec2 uv, float t) {',
-    '  vec3 base = vec3(0.028, 0.032, 0.05);',
-    '  float wave = uv.x * 1.15 + uv.y * 0.85;',
-    '  float b1 = 0.5 + 0.5 * sin(wave * 24.0 - t * 1.15);',
-    '  float b2 = 0.5 + 0.5 * sin((uv.x * 0.7 - uv.y * 1.1) * 18.0 + t * 0.85);',
-    '  float ridge = pow(b1, 3.2);',
-    '  vec3 pal = mix(vec3(0.38, 0.45, 0.95), vec3(0.18, 0.88, 0.55), b2);',
-    '  pal = mix(pal, vec3(0.96, 0.77, 0.12), smoothstep(0.65, 1.0, b1 * 0.7 + b2 * 0.3));',
-    '  return base + pal * (0.07 + 0.34 * ridge);',
-    '}',
-    '',
     'vec3 imageBg(vec2 uv, vec2 vp) {',
-    '  if (uTexReady < 0.5) return starfieldBg(uv, vp, uTime);',
+    '  if (uTexReady < 0.5) return vec3(0.024, 0.028, 0.046);',
     '  float va = vp.x / max(vp.y, 1.0);',
     '  vec2 tuv = uv;',
     '  if (va > uTexAspect) {',
@@ -242,29 +128,22 @@
     '    tuv.x = (uv.x - 0.5) * sx + 0.5;',
     '  }',
     '  vec3 tex = texture(uTex, clamp(tuv, 0.001, 0.999)).rgb;',
-    '  return tex * 0.76;',
-    '}',
-    '',
-    'vec3 bgCol(vec2 posCss, vec2 vp) {',
-    '  vec2 uv = posCss / max(vp, vec2(1.0));',
-    '  if (uMode == 3) return starfieldBg(uv, vp, uTime);',
-    '  if (uMode == 1) return stripesBg(uv, uTime);',
-    '  if (uMode == 2) return imageBg(uv, vp);',
-    '  return auroraBg(uv, uTime, uGlow);',
+    '  float vig = smoothstep(1.25, 0.25, length(uv - vec2(0.5, 0.45)));',
+    '  return mix(vec3(0.022, 0.026, 0.044), tex * (0.64 + 0.16 * vig), 0.92);',
     '}',
     '',
     'vec3 look(vec2 atCss, vec2 offCss, vec2 vp) {',
-    '  float r = bgCol(atCss + offCss * (1.0 - uDisp), vp).r;',
-    '  float g = bgCol(atCss + offCss, vp).g;',
-    '  float b = bgCol(atCss + offCss * (1.0 + uDisp), vp).b;',
+    '  vec2 inv = 1.0 / max(vp, vec2(1.0));',
+    '  float r = imageBg((atCss + offCss * (1.0 - uDisp)) * inv, vp).r;',
+    '  float g = imageBg((atCss + offCss) * inv, vp).g;',
+    '  float b = imageBg((atCss + offCss * (1.0 + uDisp)) * inv, vp).b;',
     '  return vec3(r, g, b);',
     '}',
     '',
     'void main() {',
     '  vec2 vp = uRes / max(uDpr, 0.5);',
     '  vec2 p = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y) / max(uDpr, 0.5);',
-    '  vec3 base = bgCol(p, vp);',
-    '  vec3 outCol = base;',
+    '  vec3 outCol = imageBg(p / max(vp, vec2(1.0)), vp);',
     '  vec2 mCss = uMouse.z > 0.5 ? uMouse.xy : vec2(vp.x * 0.28, vp.y * 0.20);',
     '',
     '  for (int i = 0; i < 12; i++) {',
@@ -316,6 +195,7 @@
 
   var state = {
     initialized: false,
+    webglCapable: false,
     supported: false,
     canvas: null,
     gl: null,
@@ -326,10 +206,13 @@
     texReady: false,
     texAspect: 16 / 9,
     texUrl: '',
+    sourceMode: 'image', // 'video' | 'image' | 'low'
+    transientActive: false,
+    videoEl: null,
+    videoSrc: '',
+    videoReady: false,
     rafId: 0,
-    startTs: performance.now(),
-    pausedAt: 0,
-    pausedOffset: 0,
+    lastVideoUploadMs: 0,
     dirty: true,
     rectsDirty: true,
     radiiDirty: true,
@@ -339,7 +222,7 @@
     mouseY: 0,
     mouseActive: 0,
     trackedEls: new Set(),
-    cachedNodes: [], // Array<{ el, radRawPx, radPct, isStatic }>
+    cachedNodes: [],
     panelData: new Float32Array(MAX_RECTS * 4),
     radiiData: new Float32Array(MAX_RECTS),
     panelCount: 0,
@@ -409,7 +292,6 @@
     el.style.removeProperty('-webkit-backdrop-filter');
   }
 
-  // Called ONLY on refresh() or resize — never inside renderFrame()!
   function rebuildNodeCache() {
     var sel = cfg.selector || '[data-glass]';
     var nodes = [];
@@ -437,10 +319,12 @@
       var isStatic = el.id === 'sideRail' || el.id === 'globalSearchForm';
       activeSet.add(el);
       state.trackedEls.add(el);
-      if (state.supported) {
+      if (state.supported && cfg.tier !== 'low') {
         el.style.background = 'transparent';
         el.style.backdropFilter = 'none';
         el.style.webkitBackdropFilter = 'none';
+      } else {
+        clearInlineGlassStyle(el);
       }
       next.push({ el: el, rad: radDesc, isStatic: isStatic });
       if (next.length >= MAX_RECTS) break;
@@ -458,7 +342,6 @@
     state.rectsDirty = true;
   }
 
-  // Measures rects using cached node list & cached borderRadius descriptors (ZERO getComputedStyle!)
   function measureRects(forceAll) {
     var count = 0;
     var vw = window.innerWidth;
@@ -496,49 +379,135 @@
     state.rectsDirty = false;
   }
 
+  function uploadTextureSource(srcEl, w, h) {
+    if (!state.gl || !state.supported || !srcEl) return false;
+    var gl = state.gl;
+    try {
+      if (!state.tex) state.tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, state.tex);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, srcEl);
+      if (w > 0 && h > 0) state.texAspect = w / h;
+      state.texReady = true;
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
   function loadImageTexture(url) {
     if (!url || !state.gl || !state.supported) return;
-    if (state.texUrl === url && state.texReady) return;
+    if (state.texUrl === url && state.texReady && state.sourceMode === 'image') return;
     state.texUrl = url;
     state.texReady = false;
 
     var img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = function () {
-      if (!state.gl || state.texUrl !== url) return;
-      var gl = state.gl;
-      try {
-        if (!state.tex) state.tex = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, state.tex);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-        state.texAspect = (img.naturalWidth && img.naturalHeight) ? (img.naturalWidth / img.naturalHeight) : (16 / 9);
-        state.texReady = true;
+      if (!state.gl || state.texUrl !== url || state.sourceMode === 'video') return;
+      if (uploadTextureSource(img, img.naturalWidth, img.naturalHeight)) {
         state.dirty = true;
         scheduleRender();
-      } catch (e) {
+      } else {
         state.texReady = false;
       }
     };
     img.onerror = function () {
       if (state.texUrl === url) {
-        state.texReady = false;
-        state.dirty = true;
-        scheduleRender();
+        if (url !== cfg.posterUrl && cfg.posterUrl) {
+          loadImageTexture(cfg.posterUrl);
+        } else {
+          state.texReady = false;
+          state.dirty = true;
+          scheduleRender();
+        }
       }
     };
     img.src = url;
   }
 
-  function getModeNumber() {
-    if (cfg.background === 'starfield') return 3;
-    if (cfg.background === 'stripes') return 1;
-    if (isPresetBg(cfg.background)) return 0;
-    return 2;
+  function ensureVideoElement() {
+    if (state.videoEl && state.videoEl.isConnected) return state.videoEl;
+    var existing = document.getElementById('liveBgVideo');
+    var v = existing || document.createElement('video');
+    v.id = 'liveBgVideo';
+    v.className = 'live-bg-video';
+    v.muted = true;
+    v.defaultMuted = true;
+    v.loop = true;
+    v.playsInline = true;
+    v.autoplay = true;
+    v.preload = 'auto';
+    if (!v.parentNode && document.body) {
+      document.body.insertBefore(v, document.body.firstChild);
+    }
+    if (!v.__sbGlassWired) {
+      v.__sbGlassWired = true;
+      v.addEventListener('loadeddata', function () {
+        state.videoReady = true;
+        state.dirty = true;
+        if (state.sourceMode === 'video') {
+          uploadTextureSource(v, v.videoWidth || 1920, v.videoHeight || 1080);
+          scheduleRender();
+        }
+      });
+      v.addEventListener('error', function () {
+        if (state.videoSrc && state.videoSrc !== DEFAULT_VIDEO) {
+          state.videoSrc = DEFAULT_VIDEO;
+          v.src = DEFAULT_VIDEO;
+          try { v.load(); v.play().catch(function () {}); } catch (e) {}
+        } else {
+          state.videoReady = false;
+          state.sourceMode = 'image';
+          loadImageTexture(cfg.posterUrl || DEFAULT_POSTER);
+        }
+      });
+    }
+    state.videoEl = v;
+    return v;
+  }
+
+  function syncVideoPlayback() {
+    var v = state.videoEl;
+    var wantVideo = (
+      cfg.tier === 'dedicated' &&
+      state.supported &&
+      !state.transientActive &&
+      state.sourceMode === 'video' &&
+      !isRenderPaused()
+    );
+    if (!wantVideo) {
+      if (v) {
+        try { v.pause(); } catch (e) {}
+        if (cfg.tier !== 'dedicated') {
+          v.classList.add('hidden');
+          try { v.removeAttribute('src'); v.load(); } catch (e2) {}
+          state.videoSrc = '';
+          state.videoReady = false;
+        }
+      }
+      return;
+    }
+
+    var el = ensureVideoElement();
+    el.classList.remove('hidden');
+    var targetSrc = cfg.videoUrl || DEFAULT_VIDEO;
+    if (state.videoSrc !== targetSrc) {
+      state.videoSrc = targetSrc;
+      state.videoReady = false;
+      el.src = targetSrc;
+      try { el.load(); } catch (e) {}
+    }
+    if (el.paused) {
+      try {
+        var pr = el.play();
+        if (pr && pr.catch) pr.catch(function () {});
+      } catch (e) {}
+    }
   }
 
   function isPlayerOpen() {
@@ -567,29 +536,43 @@
 
   function renderFrame(now) {
     state.rafId = 0;
-    if (!state.initialized || !state.supported || !state.gl) return;
-    if (isRenderPaused()) return;
+    if (!state.initialized || !state.supported || !state.gl || cfg.tier === 'low') return;
+    if (isRenderPaused()) {
+      syncVideoPlayback();
+      return;
+    }
 
     if (state.radiiDirty) rebuildNodeCache();
     if (state.rectsDirty) measureRects(false);
 
-    var mode = getModeNumber();
-    var isAnimated = (mode === 0 || mode === 1 || mode === 3) && !state.reducedMotion;
+    var isVideoActive = (
+      state.sourceMode === 'video' &&
+      cfg.tier === 'dedicated' &&
+      !state.transientActive &&
+      state.videoEl &&
+      state.videoEl.readyState >= 2 &&
+      !state.videoEl.paused
+    );
 
-    if (isAnimated || state.dirty) {
+    if (isVideoActive) {
+      // Upload at up to ~30fps if vsync exceeds it cleanly, or every frame if smoother
+      if (!state.lastVideoUploadMs || (now - state.lastVideoUploadMs) >= 15) {
+        uploadTextureSource(state.videoEl, state.videoEl.videoWidth || 1920, state.videoEl.videoHeight || 1080);
+        state.lastVideoUploadMs = now;
+        state.dirty = true;
+      }
+    }
+
+    if (state.dirty) {
       var gl = state.gl;
       var u = state.uniforms;
       var dpr = Math.min(window.devicePixelRatio || 1, cfg.maxDpr || 1.25);
-      var elapsed = state.reducedMotion ? 0.0 : ((now - state.startTs - state.pausedOffset) * 0.001);
 
       gl.useProgram(state.program);
       gl.bindVertexArray(state.vao);
 
       gl.uniform2f(u.uRes, state.canvas.width, state.canvas.height);
       gl.uniform1f(u.uDpr, dpr);
-      gl.uniform1f(u.uTime, elapsed);
-      gl.uniform1i(u.uMode, mode);
-      gl.uniform1f(u.uGlow, cfg.background === 'obsidian' ? 0.34 : 1.0);
       gl.uniform1f(u.uBend, cfg.bend);
       gl.uniform1f(u.uRim, cfg.rim);
       gl.uniform1f(u.uDisp, cfg.rainbow);
@@ -611,14 +594,14 @@
       state.dirty = false;
     }
 
-    if (isAnimated) {
+    if (isVideoActive) {
       state.rafId = requestAnimationFrame(renderFrame);
     }
   }
 
   function scheduleRender() {
     state.dirty = true;
-    if (!state.initialized || !state.supported || isRenderPaused()) return;
+    if (!state.initialized || !state.supported || cfg.tier === 'low' || isRenderPaused()) return;
     if (!state.rafId) {
       state.rafId = requestAnimationFrame(renderFrame);
     }
@@ -629,15 +612,12 @@
       cancelAnimationFrame(state.rafId);
       state.rafId = 0;
     }
-    if (!state.pausedAt) state.pausedAt = performance.now();
+    syncVideoPlayback();
   }
 
   function resumeLoop() {
-    if (state.pausedAt) {
-      state.pausedOffset += Math.max(0, performance.now() - state.pausedAt);
-      state.pausedAt = 0;
-    }
     state.rectsDirty = true;
+    syncVideoPlayback();
     scheduleRender();
   }
 
@@ -658,7 +638,7 @@
     state.radiiDirty = true;
     state.rectsDirty = true;
     resizeCanvas();
-    if (state.supported) {
+    if (state.supported && cfg.tier !== 'low') {
       rebuildNodeCache();
       measureRects(true);
     }
@@ -680,11 +660,31 @@
     if (!isRenderPaused()) resumeLoop();
   }
 
-  function applyTransparentRoot() {
-    try {
-      document.documentElement.style.background = 'transparent';
+  function applyRootAttrs() {
+    var html = document.documentElement;
+    var effectiveLow = cfg.tier === 'low' || !state.webglCapable;
+    if (effectiveLow) {
+      state.supported = false;
+      html.setAttribute('data-glass-tier', 'low');
+      html.setAttribute('data-glass-engine', 'css');
+      html.setAttribute('data-glass-fallback', 'css');
+      html.removeAttribute('style');
+      if (state.canvas) state.canvas.style.display = 'none';
+      var appBg = document.getElementById('appBg');
+      if (appBg) {
+        appBg.style.backgroundImage = 'linear-gradient(180deg, rgba(6, 8, 15, 0.56), rgba(6, 8, 15, 0.82)), url("' + (cfg.posterUrl || DEFAULT_POSTER) + '")';
+        appBg.style.backgroundSize = 'cover';
+        appBg.style.backgroundPosition = 'center';
+      }
+    } else {
+      state.supported = state.webglCapable;
+      html.setAttribute('data-glass-tier', cfg.tier);
+      html.setAttribute('data-glass-engine', 'webgl2');
+      html.removeAttribute('data-glass-fallback');
+      html.style.background = 'transparent';
       if (document.body) document.body.style.background = 'transparent';
-    } catch (e) {}
+      if (state.canvas) state.canvas.style.display = 'block';
+    }
   }
 
   function setupWebGL(canvas) {
@@ -697,7 +697,6 @@
       premultipliedAlpha: false
     });
     if (!gl) return false;
-
     try {
       var prog = createProgram(gl);
       var vao = gl.createVertexArray();
@@ -706,9 +705,6 @@
       var u = {
         uRes: gl.getUniformLocation(prog, 'uRes'),
         uDpr: gl.getUniformLocation(prog, 'uDpr'),
-        uTime: gl.getUniformLocation(prog, 'uTime'),
-        uMode: gl.getUniformLocation(prog, 'uMode'),
-        uGlow: gl.getUniformLocation(prog, 'uGlow'),
         uBend: gl.getUniformLocation(prog, 'uBend'),
         uRim: gl.getUniformLocation(prog, 'uRim'),
         uDisp: gl.getUniformLocation(prog, 'uDisp'),
@@ -726,7 +722,7 @@
 
       var tex = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([12, 14, 22, 255]));
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([10, 12, 20, 255]));
 
       state.gl = gl;
       state.program = prog;
@@ -774,6 +770,56 @@
     }
   }
 
+  function applyHardwareTier(tier, opts) {
+    opts = opts || {};
+    var normalized = (tier === 'dedicated' || tier === 'low') ? tier : 'igpu';
+    if (opts.respectReducedMotion && state.reducedMotion && normalized === 'dedicated') {
+      normalized = 'igpu';
+    }
+    if (!state.webglCapable) normalized = 'low';
+
+    cfg.tier = normalized;
+    if (opts.detectedTier) cfg.detectedTier = opts.detectedTier;
+    if (opts.gpuName) cfg.gpuName = String(opts.gpuName);
+    if (opts.totalMemGb != null) cfg.totalMemGb = Number(opts.totalMemGb) || 0;
+    if (opts.videoUrl) cfg.videoUrl = String(opts.videoUrl);
+    if (opts.posterUrl) {
+      cfg.posterUrl = String(opts.posterUrl);
+      cfg.baseBackground = cfg.posterUrl;
+    }
+    cfg.maxDpr = normalized === 'dedicated' ? 1.25 : 1.0;
+
+    applyRootAttrs();
+    if (!state.initialized) return getConfig();
+
+    if (normalized === 'low') {
+      state.sourceMode = 'low';
+      pauseLoop();
+      rebuildNodeCache();
+    } else if (normalized === 'dedicated' && !state.transientActive) {
+      state.sourceMode = 'video';
+      resizeCanvas();
+      rebuildNodeCache();
+      measureRects(true);
+      // Warm static poster immediately so frame 0 has no dark flash before video decodes
+      loadImageTexture(cfg.posterUrl || DEFAULT_POSTER);
+      syncVideoPlayback();
+      scheduleRender();
+    } else {
+      state.sourceMode = 'image';
+      syncVideoPlayback();
+      resizeCanvas();
+      rebuildNodeCache();
+      measureRects(true);
+      loadImageTexture(state.transientActive ? cfg.background : (cfg.posterUrl || DEFAULT_POSTER));
+    }
+
+    try {
+      window.dispatchEvent(new CustomEvent('sb:glasschange', { detail: getConfig() }));
+    } catch (e) {}
+    return getConfig();
+  }
+
   function init(options) {
     if (options && typeof options === 'object') {
       set(options, { silentPersist: true });
@@ -788,38 +834,27 @@
       state.reducedMotion = !!(mq && mq.matches);
     } catch (e) {}
 
-    applyTransparentRoot();
-
     var existing = document.querySelector('canvas.liquid-glass-canvas');
     var canvas = existing || document.createElement('canvas');
     canvas.className = 'liquid-glass-canvas';
     canvas.setAttribute('aria-hidden', 'true');
     canvas.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:-1;pointer-events:none;display:block;';
-    if (!canvas.parentNode) {
+    if (!canvas.parentNode && document.body) {
       document.body.insertBefore(canvas, document.body.firstChild);
     }
     state.canvas = canvas;
-    state.supported = setupWebGL(canvas);
+    state.webglCapable = setupWebGL(canvas);
 
-    if (state.supported) {
-      document.documentElement.setAttribute('data-glass-engine', 'webgl2');
-      document.documentElement.removeAttribute('data-glass-fallback');
-      resizeCanvas();
-      if (!isPresetBg(cfg.background)) loadImageTexture(cfg.background);
-    } else {
-      document.documentElement.setAttribute('data-glass-engine', 'css');
-      document.documentElement.setAttribute('data-glass-fallback', 'css');
-    }
-
-    try {
-      document.documentElement.setAttribute('data-live-bg', isPresetBg(cfg.background) ? cfg.background : 'image');
-    } catch (e) {}
-
+    applyRootAttrs();
     state.initialized = true;
     wireObservers();
     rebuildNodeCache();
     measureRects(true);
-    scheduleRender();
+
+    if (state.supported && cfg.tier !== 'low') {
+      resizeCanvas();
+      loadImageTexture(cfg.posterUrl || DEFAULT_POSTER);
+    }
     return api;
   }
 
@@ -828,10 +863,12 @@
     if (opts.background != null && String(opts.background).trim() !== '') {
       var bg = String(opts.background).trim();
       cfg.background = bg;
-      if (isPresetBg(bg) && !(internal && internal.transient)) {
+      if (!(internal && internal.transient)) {
         cfg.baseBackground = bg;
       }
-      if (!isPresetBg(bg) && state.supported) {
+      if (state.supported && cfg.tier !== 'low') {
+        state.sourceMode = 'image';
+        syncVideoPlayback();
         loadImageTexture(bg);
       }
     }
@@ -847,10 +884,6 @@
     if (!(internal && internal.silentPersist)) {
       writePersisted(cfg);
     }
-
-    try {
-      document.documentElement.setAttribute('data-live-bg', isPresetBg(cfg.background) ? cfg.background : 'image');
-    } catch (e) {}
 
     state.radiiDirty = true;
     state.rectsDirty = true;
@@ -882,7 +915,7 @@
 
   function refresh() {
     if (!state.initialized) return init();
-    applyTransparentRoot();
+    applyRootAttrs();
     rebuildNodeCache();
     measureRects(true);
     scheduleRender();
@@ -909,9 +942,7 @@
     state.trackedEls.forEach(function (el) { clearInlineGlassStyle(el); });
     state.trackedEls.clear();
     state.cachedNodes = [];
-    if (state.canvas && state.canvas.parentNode) {
-      state.canvas.parentNode.removeChild(state.canvas);
-    }
+    if (state.canvas && state.canvas.parentNode) state.canvas.parentNode.removeChild(state.canvas);
     state.canvas = null;
     state.gl = null;
     state.program = null;
@@ -921,9 +952,14 @@
 
   function getConfig() {
     return {
+      tier: cfg.tier,
+      detectedTier: cfg.detectedTier,
+      gpuName: cfg.gpuName,
+      totalMemGb: cfg.totalMemGb,
+      sourceMode: state.sourceMode,
+      videoActive: !!(state.videoEl && !state.videoEl.paused && !state.videoEl.classList.contains('hidden') && cfg.tier === 'dedicated' && !state.transientActive && !isRenderPaused()),
       background: cfg.background,
       baseBackground: cfg.baseBackground,
-      modeNumber: getModeNumber(),
       selector: cfg.selector,
       bend: cfg.bend,
       rim: cfg.rim,
@@ -940,8 +976,14 @@
   }
 
   function reset() {
-    cfg.baseBackground = DEFAULTS.background;
-    return set(Object.assign({}, DEFAULTS));
+    state.transientActive = false;
+    return applyHardwareTier(cfg.tier, {}) && set({
+      bend: DEFAULTS.bend,
+      rim: DEFAULTS.rim,
+      rainbow: DEFAULTS.rainbow,
+      zoom: DEFAULTS.zoom,
+      shine: DEFAULTS.shine
+    });
   }
 
   var api = {
@@ -954,18 +996,33 @@
     setSettings: set,
     getConfig: getConfig,
     getSettings: getConfig,
-    getModeNumber: getModeNumber,
+    applyHardwareTier: applyHardwareTier,
     setPaused: setPaused,
     isPaused: isRenderPaused,
     reset: reset,
     refresh: refresh,
     destroy: destroy,
     setTransientBackground: function (bgUrl) {
-      if (bgUrl) return set({ background: bgUrl }, { transient: true, silentPersist: true });
-      return set({ background: cfg.baseBackground }, { silentPersist: true });
+      if (bgUrl) {
+        state.transientActive = true;
+        return set({ background: bgUrl }, { transient: true, silentPersist: true });
+      }
+      state.transientActive = false;
+      return applyHardwareTier(cfg.tier, {});
     },
     restoreBaseBackground: function () {
-      return set({ background: cfg.baseBackground }, { silentPersist: true });
+      state.transientActive = false;
+      if (cfg.tier === 'low') return getConfig();
+      if (cfg.tier === 'dedicated') {
+        state.sourceMode = 'video';
+        syncVideoPlayback();
+        scheduleRender();
+        return getConfig();
+      }
+      state.sourceMode = 'image';
+      cfg.background = cfg.posterUrl || DEFAULT_POSTER;
+      loadImageTexture(cfg.background);
+      return getConfig();
     }
   };
 

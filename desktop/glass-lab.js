@@ -118,7 +118,7 @@
 
     var lg = window.LiquidGlass || window.SBLiquidGlass;
     var cfg = (lg && lg.getConfig) ? lg.getConfig() : {
-      background: 'aurora', bend: 1.4, rim: 38, rainbow: 0.22, zoom: 1.06, shine: 0.9
+      tier: 'igpu', bend: 1.4, rim: 38, rainbow: 0.22, zoom: 1.06, shine: 0.9
     };
 
     var lab = el('section', 'glass-lab');
@@ -126,43 +126,35 @@
 
     var head = el('div', 'glass-lab-head');
     var titleCol = el('div', 'glass-lab-title');
-    titleCol.appendChild(el('span', 'box-kicker', 'WEBGL2 SHADER PLAYGROUND'));
+    titleCol.appendChild(el('span', 'box-kicker', 'WEBGL2 REFRACTION TUNING'));
     titleCol.appendChild(el('h3', null, 'Live Liquid Glass Lab'));
     head.appendChild(titleCol);
 
     var bgRow = el('div', 'glass-lab-modes');
     var photoUrl = buildSamplePhotoUrl();
-    var modeDefs = [
-      ['starfield', 'Starfield'],
-      ['aurora', 'Glow'],
-      ['stripes', 'Stripes'],
-      ['photo', 'Photo']
-    ];
+    var previewActive = false;
+    var liveBtn = el('button', 'discover-pill active', 'Milky Way Active');
+    liveBtn.type = 'button';
+    liveBtn.setAttribute('data-glass-bg', 'live');
+    var photoBtn = el('button', 'discover-pill', 'Sample Photo Test');
+    photoBtn.type = 'button';
+    photoBtn.setAttribute('data-glass-bg', 'photo');
 
-    function activeKeyForBg(bg) {
-      if (bg === 'starfield') return 'starfield';
-      if (bg === 'stripes') return 'stripes';
-      if (bg === 'aurora' || bg === 'obsidian') return 'aurora';
-      return 'photo';
-    }
-
-    var modeButtons = [];
-    modeDefs.forEach(function (pair) {
-      var b = el('button', 'discover-pill' + (activeKeyForBg(cfg.background) === pair[0] ? ' active' : ''), pair[1]);
-      b.type = 'button';
-      b.setAttribute('data-glass-bg', pair[0]);
-      b.onclick = function () {
-        modeButtons.forEach(function (x) { x.classList.toggle('active', x === b); });
-        if (!lg || !lg.set) return;
-        if (pair[0] === 'photo') {
-          lg.set({ background: photoUrl || buildSamplePhotoUrl() || 'aurora' });
-        } else {
-          lg.set({ background: pair[0] });
-        }
-      };
-      modeButtons.push(b);
-      bgRow.appendChild(b);
-    });
+    liveBtn.onclick = function () {
+      previewActive = false;
+      liveBtn.classList.add('active');
+      photoBtn.classList.remove('active');
+      if (lg && lg.restoreBaseBackground) lg.restoreBaseBackground();
+    };
+    photoBtn.onclick = function () {
+      previewActive = true;
+      photoBtn.classList.add('active');
+      liveBtn.classList.remove('active');
+      if (lg && lg.set) lg.set({ background: photoUrl || buildSamplePhotoUrl() }, { transient: true, silentPersist: true });
+    };
+    var modeButtons = [liveBtn, photoBtn];
+    bgRow.appendChild(liveBtn);
+    bgRow.appendChild(photoBtn);
     head.appendChild(bgRow);
     lab.appendChild(head);
 
@@ -220,7 +212,7 @@
           }
         });
         modeButtons.forEach(function (b) {
-          b.classList.toggle('active', b.getAttribute('data-glass-bg') === (next.background || 'starfield'));
+          b.classList.toggle('active', b.getAttribute('data-glass-bg') === 'live');
         });
       }
     };

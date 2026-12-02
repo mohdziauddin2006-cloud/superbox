@@ -22,7 +22,8 @@ const MIME = {
   '.m3u8': 'application/vnd.apple.mpegurl', '.mpd': 'application/dash+xml',
   '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
   '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.opus': 'audio/opus',
-  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp'
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
+  '.gif': 'image/gif', '.json': 'application/json; charset=utf-8'
 };
 
 function dataRoot() {
@@ -175,7 +176,7 @@ function extFor(item) {
   if (ct.includes('quicktime')) return '.mov';
   if (ct.includes('audio/mpeg')) return '.mp3';
   if (ct.includes('audio/mp4')) return '.m4a';
-  const m = String((item && item.url) || '').match(/\.(mp4|m4v|webm|mov|mkv|mp3|m4a|aac|flac|opus|ogg)(?:[?#]|$)/i);
+  const m = String((item && (item.fileName || item.url)) || '').match(/\.(mp4|m4v|webm|mov|mkv|mp3|m4a|aac|flac|opus|ogg)(?:[?#]|$)/i);
   if (m) return '.' + m[1].toLowerCase();
   return item && item.kind === 'audio' ? '.m4a' : '.mp4';
 }
@@ -771,6 +772,9 @@ function computePercent(it) {
   if (it.kind === 'hls' && it.segments > 0) {
     return clamp(((it.segmentsDone || 0) / it.segments) * 100, 0, 99.9);
   }
+  if (it.kind === 'reading' && it.segments > 0) {
+    return clamp(((it.segmentsDone || 0) / it.segments) * 100, 0, 99.9);
+  }
   if (it.total > 0) return clamp((it.received / it.total) * 100, 0, 99.9);
   return 0;
 }
@@ -781,7 +785,8 @@ function publicItem(it) {
   for (const k of ['id', 'title', 'url', 'kind', 'status', 'total', 'received', 'speed', 'eta',
     'createdAt', 'updatedAt', 'error', 'segments', 'segmentsDone', 'duration', 'size', 'live',
     'poster', 'localPoster', 'quality', 'qualities', 'variant', 'page', 'ref', 'adult',
-    'activeWorkers', 'maxWorkers', 'interfaces', 'season', 'episode', 'seriesTitle']) {
+    'activeWorkers', 'maxWorkers', 'interfaces', 'season', 'episode', 'seriesTitle',
+    'source', 'readingSeriesId', 'chapterId', 'chapterTitle', 'infohash', 'magnet', 'fileName', 'pagesCount']) {
     if (it[k] !== undefined) o[k] = it[k];
   }
   o.totalHuman = humanBytes(it.total || (it.status === 'completed' ? it.received : 0));
@@ -789,7 +794,11 @@ function publicItem(it) {
   o.percent = Number(computePercent(it).toFixed(1));
   const done = it.status === 'completed' || it.status === 'done';
   o.status = done ? 'completed' : it.status;
-  o.playUrl = done ? '/offline/' + it.id + '/' + (it.kind === 'hls' ? 'index.m3u8' : 'media' + extFor(it)) : '';
+  o.playUrl = done
+    ? (it.kind === 'reading'
+      ? ('/offline/reading/' + it.id + '/manifest.json')
+      : ('/offline/' + it.id + '/' + (it.kind === 'hls' ? 'index.m3u8' : 'media' + extFor(it))))
+    : '';
   o.posterUrl = it.localPoster || it.poster || '';
   return o;
 }
@@ -1908,6 +1917,365 @@ async function start(opts) {
   return publicItem(it);
 }
 
+function readingExtFromUrlOrCt(u, ct) {
+  const sct = String(ct || '').toLowerCase();
+  if (sct.includes('webp')) return '.webp';
+  if (sct.includes('png')) return '.png';
+  if (sct.includes('gif')) return '.gif';
+  if (sct.includes('jpeg') || sct.includes('jpg')) return '.jpg';
+  const m = String(u || '').split(/[?#]/)[0].match(/\.(jpg|jpeg|png|webp|gif)$/i);
+  if (m) return '.' + (m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase());
+  return '.jpg';
+}
+
+async function startReading(opts) {
+  hydrate();
+  const o = opts || {};
+  const pages = Array.isArray(o.pages) ? o.pages.map((p) => String(p || '').trim()).filter((p) => /^https?:\/\//i.test(p)) : [];
+  if (!pages.length) throw new Error('Reading download requires at least one page image URL');
+  const seriesId = String(o.readingSeriesId || o.seriesId || '').slice(0, 120);
+  const chapterId = String(o.chapterId || o.url || '').slice(0, 300);
+  const adultFlag = !!o.adult;
+  const existing = Array.from(state.items.values()).find(
+    (x) => x.kind === 'reading' &&
+      String(x.readingSeriesId || '') === seriesId &&
+      String(x.chapterId || '') === chapterId &&
+      !!x.adult === adultFlag &&
+      x.status !== 'error' && x.status !== 'cancelled'
+  );
+  if (existing) return publicItem(existing);
+
+  const normHeaders = normalizeHeaderBag(o.ref || '', o.headers);
+  const id = uid();
+  const seriesName = safeName(o.seriesTitle || o.title || 'Reading');
+  const chapName = safeName(o.chapterTitle || (o.episode ? ('Chapter ' + o.episode) : 'Chapter'));
+  const it = {
+    id,
+    title: safeName(o.title || (seriesName + ' · ' + chapName)),
+    seriesTitle: seriesName,
+    chapterTitle: chapName,
+    source: String(o.source || 'reading').slice(0, 32),
+    readingSeriesId: seriesId,
+    chapterId: chapterId,
+    url: chapterId || pages[0],
+    kind: 'reading',
+    status: 'queued',
+    total: 0,
+    received: 0,
+    speed: 0,
+    eta: 0,
+    segments: pages.length,
+    segmentsDone: 0,
+    pages: pages,
+    pagesCount: pages.length,
+    poster: String(o.cover || o.poster || '').slice(0, 500),
+    localPoster: '',
+    quality: pages.length + ' pages',
+    season: o.season != null ? Number(o.season) : 1,
+    episode: o.episode != null ? Number(o.episode) : undefined,
+    adult: adultFlag,
+    ref: String(normHeaders.Referer || o.ref || ''),
+    headers: Object.keys(normHeaders).length ? normHeaders : undefined,
+    activeWorkers: 0,
+    maxWorkers: 4,
+    createdAt: now(),
+    updatedAt: now(),
+    error: ''
+  };
+  state.items.set(id, it);
+  const dir = itemDir(id);
+  ensureDir(dir);
+  saveMeta(it);
+  persist(true);
+  bus.emit('change', publicItem(it));
+  pumpQueue();
+  return publicItem(it);
+}
+
+async function startTorrentDownload(opts) {
+  hydrate();
+  const o = opts || {};
+  const magnet = String(o.magnet || o.torrentUrl || o.url || '').trim();
+  if (!magnet) throw new Error('A magnet URI or torrent link is required');
+  let infohash = String(o.infohash || '').toLowerCase();
+  if (!infohash) {
+    const m = magnet.match(/btih:([a-f0-9]{40})/i);
+    if (m) infohash = m[1].toLowerCase();
+  }
+  const adultFlag = !!o.adult;
+  const existing = Array.from(state.items.values()).find(
+    (x) => x.kind === 'torrent' &&
+      ((infohash && x.infohash === infohash) || x.magnet === magnet) &&
+      Number(x.season || 0) === Number(o.season || 0) &&
+      Number(x.episode || 0) === Number(o.episode || 0) &&
+      x.status !== 'error' && x.status !== 'cancelled'
+  );
+  if (existing) return publicItem(existing);
+
+  const id = uid();
+  const it = {
+    id,
+    title: safeName(o.title || 'Torrent Download'),
+    seriesTitle: o.seriesTitle ? safeName(o.seriesTitle) : undefined,
+    season: o.season != null ? Number(o.season) : undefined,
+    episode: o.episode != null ? Number(o.episode) : undefined,
+    url: magnet,
+    magnet: magnet,
+    infohash: infohash,
+    fileIdx: o.fileIdx != null ? Number(o.fileIdx) : undefined,
+    fileName: o.fileName ? String(o.fileName) : '',
+    kind: 'torrent',
+    status: 'queued',
+    total: Number(o.size || 0) || 0,
+    received: 0,
+    speed: 0,
+    eta: 0,
+    poster: String(o.poster || '').slice(0, 500),
+    localPoster: '',
+    quality: String(o.quality || 'Torrent').slice(0, 32),
+    adult: adultFlag,
+    activeWorkers: 0,
+    maxWorkers: 1,
+    createdAt: now(),
+    updatedAt: now(),
+    error: ''
+  };
+  state.items.set(id, it);
+  persist(true);
+  saveMeta(it);
+  bus.emit('change', publicItem(it));
+  pumpQueue();
+  return publicItem(it);
+}
+
+async function downloadReading(it, gen) {
+  const dir = itemDir(it.id);
+  ensureDir(dir);
+  const pages = Array.isArray(it.pages) ? it.pages : [];
+  if (!pages.length) throw new Error('No reading pages to download');
+
+  const localNames = new Array(pages.length).fill('');
+  let cursor = 0;
+  let completed = 0;
+  let bytesSoFar = 0;
+  const startedAt = now();
+  it._ctls = new Set();
+
+  const fetchOnePage = async (idx) => {
+    const target = pages[idx];
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (it._gen !== gen || it._paused) throw Object.assign(new Error('Paused'), { code: 'PAUSED' });
+      const ctl = new AbortController();
+      it._ctls.add(ctl);
+      const tmo = setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 25000);
+      try {
+        const res = await req(target, {
+          referer: it.ref || '',
+          headers: it.headers || undefined,
+          signal: ctl.signal
+        }, { kind: 'warp' });
+        if (!res || !res.ok) throw new Error('HTTP ' + (res ? res.status : 'err'));
+        const buf = Buffer.from(await res.arrayBuffer());
+        if (!buf.length) throw new Error('Empty image');
+        const ext = readingExtFromUrlOrCt(target, res.headers && res.headers.get && res.headers.get('content-type'));
+        const fname = 'p' + String(idx + 1).padStart(4, '0') + ext;
+        await fsp.writeFile(path.join(dir, fname), buf);
+        localNames[idx] = fname;
+        bytesSoFar += buf.length;
+        return;
+      } catch (err) {
+        if (attempt >= 2 || it._paused || it._gen !== gen) return;
+        await sleepInterruptible(600 * (attempt + 1), it, gen);
+      } finally {
+        clearTimeout(tmo);
+        it._ctls.delete(ctl);
+      }
+    }
+  };
+
+  const worker = async () => {
+    while (true) {
+      if (it._gen !== gen || it._paused) return;
+      const idx = cursor++;
+      if (idx >= pages.length) return;
+      await fetchOnePage(idx);
+      completed++;
+      const dtSec = Math.max(0.25, (now() - startedAt) / 1000);
+      const spd = Math.round(bytesSoFar / dtSec);
+      const estTotal = completed > 0 ? Math.max(bytesSoFar, Math.round((bytesSoFar / completed) * pages.length)) : 0;
+      const eta = spd > 0 && estTotal > bytesSoFar ? Math.round((estTotal - bytesSoFar) / spd) : 0;
+      update(it, {
+        segments: pages.length,
+        segmentsDone: completed,
+        received: bytesSoFar,
+        total: estTotal,
+        speed: spd,
+        eta: eta,
+        activeWorkers: Math.min(4, Math.max(1, pages.length - completed))
+      }, false);
+    }
+  };
+
+  const pool = [];
+  const conc = clamp(pages.length, 1, 4);
+  for (let i = 0; i < conc; i++) pool.push(worker());
+  await Promise.all(pool);
+  if (it._gen !== gen || it._paused) throw Object.assign(new Error('Paused'), { code: 'PAUSED' });
+
+  const okPages = localNames.filter(Boolean);
+  if (!okPages.length) throw new Error('All reading pages failed to download');
+
+  const manifest = {
+    kind: 'reading',
+    id: it.id,
+    adult: !!it.adult,
+    source: it.source || 'reading',
+    readingSeriesId: it.readingSeriesId || '',
+    chapterId: it.chapterId || '',
+    title: it.title,
+    seriesTitle: it.seriesTitle || it.title,
+    chapterTitle: it.chapterTitle || '',
+    cover: it.poster || it.localPoster || '',
+    pages: okPages
+  };
+  await fsp.writeFile(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2));
+  it.received = bytesSoFar;
+  it.total = bytesSoFar;
+  it.segments = okPages.length;
+  it.segmentsDone = okPages.length;
+  it.pagesCount = okPages.length;
+}
+
+async function downloadTorrent(it, gen) {
+  const dir = itemDir(it.id);
+  ensureDir(dir);
+  // Check Debrid instant HTTP link first if configured
+  try {
+    const { resolveWithDebrid } = require('./torrent/debrid');
+    const dRes = await resolveWithDebrid(it.magnet || it.url, it.infohash);
+    if (dRes && dRes.ok && dRes.url) {
+      it.url = dRes.url;
+      if (dRes.fileName) it.fileName = dRes.fileName;
+      const p = await inspectStream(it.url, '', '', undefined);
+      it.total = p.total || Number(dRes.size || 0) || it.total;
+      it.type = p.type || '';
+      it.ranges = p.ranges;
+      await downloadMp4(it, gen);
+      return;
+    }
+  } catch (e) {}
+
+  const { getClient, selectTargetFile } = require('./torrent/engine');
+  const client = await getClient();
+  const wtDir = path.join(dir, 'wt');
+  ensureDir(wtDir);
+
+  await new Promise((resolve, reject) => {
+    let torrent = null;
+    let settled = false;
+    let pollTimer = 0;
+
+    const cleanup = (destroyStore) => {
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = 0; }
+      if (torrent) {
+        const refT = torrent;
+        torrent = null;
+        try { refT.destroy({ destroyStore: !!destroyStore }, () => {}); } catch (e) {}
+      }
+    };
+    it._ctls = new Set([{ abort: () => {
+      if (!settled) {
+        settled = true;
+        cleanup(it.status === 'cancelled');
+        reject(Object.assign(new Error('Paused'), { code: 'PAUSED' }));
+      }
+    } }]);
+
+    try {
+      torrent = client.add(it.magnet || it.url, { path: wtDir });
+    } catch (err) {
+      settled = true;
+      return reject(err);
+    }
+
+    torrent.once('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup(false);
+      reject(err || new Error('Torrent download failed'));
+    });
+
+    const onReady = () => {
+      if (settled || !torrent) return;
+      if (it._gen !== gen || it._paused) {
+        settled = true;
+        cleanup(false);
+        return reject(Object.assign(new Error('Paused'), { code: 'PAUSED' }));
+      }
+      const target = selectTargetFile(torrent.files, { season: it.season, episode: it.episode, fileIdx: it.fileIdx });
+      if (!target) {
+        settled = true;
+        cleanup(true);
+        return reject(new Error('No video file in torrent'));
+      }
+      try { torrent.deselect(0, torrent.pieces.length - 1, false); } catch (e) {}
+      try { target.select(); } catch (e) {}
+
+      it.fileName = target.name || it.fileName || 'video.mp4';
+      it.total = target.length || torrent.length || it.total;
+      const ext = extFor(it);
+      const outPath = path.join(dir, 'media' + ext);
+
+      pollTimer = setInterval(async () => {
+        if (settled || !torrent) return;
+        if (it._gen !== gen || it._paused) {
+          settled = true;
+          cleanup(it.status === 'cancelled');
+          return reject(Object.assign(new Error('Paused'), { code: 'PAUSED' }));
+        }
+        const dlBytes = Math.min(target.length || 0, target.downloaded || 0);
+        const spd = Math.round(torrent.downloadSpeed || 0);
+        const rem = Math.max(0, (target.length || 0) - dlBytes);
+        const eta = spd > 0 ? Math.round(rem / spd) : 0;
+        update(it, {
+          received: dlBytes,
+          total: target.length || it.total,
+          speed: spd,
+          eta: eta,
+          activeWorkers: Math.max(1, torrent.numPeers || 0)
+        }, false);
+
+        if (target.done || (target.length > 0 && target.progress >= 1)) {
+          settled = true;
+          clearInterval(pollTimer);
+          pollTimer = 0;
+          try {
+            const rs = target.createReadStream();
+            const ws = fs.createWriteStream(outPath);
+            await new Promise((resPipe, rejPipe) => {
+              rs.on('error', rejPipe);
+              ws.on('error', rejPipe);
+              ws.on('finish', resPipe);
+              rs.pipe(ws);
+            });
+            it.received = fs.statSync(outPath).size;
+            it.total = it.received;
+            cleanup(true);
+            try { fs.rmSync(wtDir, { recursive: true, force: true }); } catch (e) {}
+            resolve();
+          } catch (copyErr) {
+            cleanup(false);
+            reject(copyErr);
+          }
+        }
+      }, 600);
+    };
+
+    if (torrent.ready) onReady();
+    else torrent.once('ready', onReady);
+  });
+}
+
 async function run(it) {
   activeDownloads.add(it.id);
   const gen = (it._gen = (it._gen || 0) + 1);
@@ -1915,7 +2283,11 @@ async function run(it) {
     await probeInternetInterfaces(false).catch(() => {});
     update(it, { status: 'downloading', error: '' }, true);
     cachePoster(it).catch(() => {});
-    if (it.kind === 'hls') {
+    if (it.kind === 'reading') {
+      await downloadReading(it, gen);
+    } else if (it.kind === 'torrent') {
+      await downloadTorrent(it, gen);
+    } else if (it.kind === 'hls') {
       await downloadHls(it, gen);
     } else {
       if (!it.total) {
@@ -2031,7 +2403,7 @@ function remove(id) {
 /* ------------------------------------------------------------------ serving */
 async function serve(req, res, pathname) {
   hydrate();
-  const m = String(pathname || '').match(/^\/offline\/([a-f0-9]{16})\/(.+)$/i);
+  const m = String(pathname || '').match(/^\/offline\/(?:reading\/)?([a-f0-9]{16})\/(.+)$/i);
   if (!m) return false;
   const it = state.items.get(m[1]);
   if (!it) { res.writeHead(404, { 'Content-Type': 'text/plain' }); res.end('not found'); return true; }
@@ -2040,6 +2412,12 @@ async function serve(req, res, pathname) {
   let file = null;
   if (/^poster\.(?:jpg|jpeg|png|webp)$/i.test(rel)) {
     file = path.join(itemDir(it.id), rel);
+  } else if (it.kind === 'reading') {
+    if (rel === 'manifest.json' || /^p\d{4}\.(?:jpg|jpeg|png|webp|gif)$/i.test(rel)) {
+      file = path.join(itemDir(it.id), rel);
+    } else {
+      res.writeHead(404); res.end('not found'); return true;
+    }
   } else if (it.kind === 'hls') {
     if (rel === 'index.m3u8' || rel === 'playlist.m3u8') {
       const idx = path.join(itemDir(it.id), 'index.m3u8');
@@ -2125,7 +2503,7 @@ function events(req, res) {
 hydrate();
 
 module.exports = {
-  start, pause, resume, pauseAll, resumeAll, cancel, remove, list, get, publicItem,
+  start, startReading, startTorrentDownload, pause, resume, pauseAll, resumeAll, cancel, remove, list, get, publicItem,
   sniff, sniffList, sniffClear, setActiveMedia, getActiveMedia, normalizeHeaderBag,
   inspectStream, probeStreamForPicker, isSegmentUrl,
   isVirtualOrLanName, isDisallowedIp,

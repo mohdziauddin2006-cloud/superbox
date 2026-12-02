@@ -568,6 +568,7 @@ module.exports = {
   CACHE_ROOT,
   IDLE_CLEANUP_MS,
   setServerPort,
+  getClient,
   selectTargetFile,
   startPlay,
   getStatus,

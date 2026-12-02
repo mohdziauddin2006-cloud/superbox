@@ -1069,6 +1069,31 @@
     w.appendChild(img);
     if (it.badge) w.appendChild(el('div', 'badge', String(it.badge).slice(0, 10)));
     if (it.match) w.appendChild(el('div', 'match-pill', String(it.match)));
+    if (it.kind && it.kind !== 'live') {
+      var cdl = el('button', 'card-dl-btn', '\u2193');
+      cdl.type = 'button';
+      cdl.title = 'Download ' + (it.t || 'Video');
+      cdl.setAttribute('aria-label', 'Download ' + (it.t || 'Video'));
+      cdl.onclick = function (ev) {
+        ev.stopPropagation();
+        var isAdultCard = !!(it.adult || isPrivateSection(state.section) || /^(jav|ep|hc|htv|r34v|r34)$/i.test(it.kind || ''));
+        if (it.kind === 'r34' && it.file) {
+          dlStart({ url: it.file, title: it.t || 'Video', poster: it.poster || '', adult: true, ref: it.url || '' });
+          return;
+        }
+        resolveAndDownload({
+          item: it,
+          title: it.t || 'SuperBox Video',
+          seriesTitle: (it.mt === 'tv' || it.series) ? (it.series || it.t) : undefined,
+          season: (it.mt === 'tv' && !it.ep) ? 1 : undefined,
+          episode: it.ep || (it.mt === 'tv' ? 1 : undefined),
+          poster: it.poster || it.bg || '',
+          pageUrl: it.page || it.url || '',
+          adult: isAdultCard
+        });
+      };
+      w.appendChild(cdl);
+    }
     w.appendChild(el('div', 'play-badge', '\u25B6'));
     c.appendChild(w);
     var meta = el('div', 'meta');
@@ -1869,6 +1894,18 @@
     };
     row.appendChild(mainBtn);
 
+    if (tr.magnet || tr.torrentUrl || tr.url) {
+      var dlTorBtn = el('button', 'dl-mag-btn');
+      dlTorBtn.type = 'button';
+      dlTorBtn.title = 'Download Torrent to Offline Library';
+      dlTorBtn.setAttribute('aria-label', 'Download torrent');
+      dlTorBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4.2-4.2M12 14 7.8 9.8M4.5 17.5v1.6A1.9 1.9 0 0 0 6.4 21h11.2a1.9 1.9 0 0 0 1.9-1.9v-1.6"/></svg>';
+      dlTorBtn.onclick = function (ev) {
+        ev.stopPropagation();
+        dlStartTorrent(tr, ctx || {});
+      };
+      row.appendChild(dlTorBtn);
+    }
     if (tr.magnet) {
       var copyBtn = el('button', 'copy-mag-btn');
       copyBtn.type = 'button';
@@ -2319,15 +2356,15 @@
     clr.textContent = '\u00D7';
     var syncClr = function () { clr.classList.toggle('hidden', !inp.value.trim()); };
     if (sec === 'livetv') {
-      inp.value = state.liveFilter || '';
-      inp.oninput = function () { syncClr(); state.liveFilter = inp.value; paintLiveGrid(); };
+      inp.value = liveQueryState.q || '';
+      inp.oninput = function () { syncClr(); liveQueryState.q = inp.value.trim(); liveQueryState.page = 1; renderLive(); };
     } else {
       inp.oninput = syncClr;
     }
     clr.onclick = function () {
       inp.value = '';
       syncClr();
-      if (sec === 'livetv') { state.liveFilter = ''; paintLiveGrid(); }
+      if (sec === 'livetv') { liveQueryState.q = ''; liveQueryState.page = 1; renderLive(); }
       else renderSection(sec);
       inp.focus();
     };
@@ -2591,63 +2628,151 @@
   }
 
   var liveChs = [];
+  var liveQueryState = { country: 'all', category: 'all', q: '', page: 1, hasMore: false, total: 0, loading: false };
+
   function renderLive() {
     var c = content();
     var stage = el('div', 'view-enter');
     stage.appendChild(pageHeaderBar('livetv'));
     var wrap = el('div', 'row');
     var bar = el('div', 'live-toolbar');
+
     var sel = document.createElement('select');
     sel.className = 'picker';
-    sel.setAttribute('aria-label', 'Live TV region');
-    (Z.LIVE.groups || []).forEach(function (g, i) {
-      var o = document.createElement('option'); o.value = String(i); o.textContent = g.t; sel.appendChild(o);
-    });
+    sel.id = 'liveCountrySel';
+    sel.setAttribute('aria-label', 'Live TV country');
+    var optAll = document.createElement('option');
+    optAll.value = 'all';
+    optAll.textContent = 'All Countries';
+    sel.appendChild(optAll);
+
     var searchInp = document.createElement('input');
     searchInp.type = 'search';
     searchInp.className = 'live-search-inp';
-    searchInp.placeholder = 'Filter live channels by name...';
-    searchInp.value = state.liveFilter || '';
-    searchInp.oninput = function () {
-      state.liveFilter = searchInp.value;
-      paintLiveGrid();
-    };
+    searchInp.placeholder = 'Search free public channels worldwide...';
+    searchInp.value = liveQueryState.q || '';
+
+    var statsPill = el('span', 'partial-badge', 'Loading channels…');
+    statsPill.id = 'liveStatsPill';
+
     bar.appendChild(sel);
     bar.appendChild(searchInp);
+    bar.appendChild(statsPill);
     wrap.appendChild(bar);
+
+    var catRow = el('div', 'live-cat-pills');
+    catRow.id = 'liveCatPills';
+    wrap.appendChild(catRow);
+
     var grid = el('div', 'livegrid');
     grid.id = 'liveGrid';
     wrap.appendChild(grid);
+
+    var moreWrap = el('div', 'live-more-wrap');
+    moreWrap.id = 'liveMoreWrap';
+    wrap.appendChild(moreWrap);
+
     stage.appendChild(wrap);
     c.appendChild(stage);
 
     function showChannelSkeletons() {
       grid.innerHTML = '';
-      for (var k = 0; k < 12; k++) {
-        grid.appendChild(el('div', 'ch-skel'));
+      for (var k = 0; k < 12; k++) grid.appendChild(el('div', 'ch-skel'));
+    }
+
+    function paintFacets(countries, categories) {
+      var prevCountry = liveQueryState.country || 'all';
+      sel.innerHTML = '';
+      var allO = document.createElement('option');
+      allO.value = 'all';
+      allO.textContent = 'All Countries';
+      sel.appendChild(allO);
+      (countries || []).forEach(function (co) {
+        var o = document.createElement('option');
+        o.value = co.name;
+        o.textContent = co.name + ' (' + co.count + ')';
+        sel.appendChild(o);
+      });
+      sel.value = (countries || []).some(function (x) { return x.name === prevCountry; }) ? prevCountry : 'all';
+
+      catRow.innerHTML = '';
+      var allCat = el('button', 'discover-pill' + (liveQueryState.category === 'all' ? ' active' : ''), 'All');
+      allCat.type = 'button';
+      allCat.onclick = function () { liveQueryState.category = 'all'; liveQueryState.page = 1; fetchLivePage(false); };
+      catRow.appendChild(allCat);
+      (categories || []).slice(0, 12).forEach(function (cat) {
+        var b = el('button', 'discover-pill' + (liveQueryState.category === cat.name ? ' active' : ''), cat.name);
+        b.type = 'button';
+        b.onclick = function () { liveQueryState.category = cat.name; liveQueryState.page = 1; fetchLivePage(false); };
+        catRow.appendChild(b);
+      });
+    }
+
+    async function fetchLivePage(append) {
+      if (liveQueryState.loading) return;
+      liveQueryState.loading = true;
+      if (!append) showChannelSkeletons();
+      try {
+        var B = await SC.base();
+        var usp = new URLSearchParams();
+        if (liveQueryState.country && liveQueryState.country !== 'all') usp.set('country', liveQueryState.country);
+        if (liveQueryState.category && liveQueryState.category !== 'all') usp.set('category', liveQueryState.category);
+        if (liveQueryState.q) usp.set('q', liveQueryState.q);
+        usp.set('page', String(liveQueryState.page || 1));
+        usp.set('limit', '60');
+        var res = await fetch(B + '/api/livetv/channels?' + usp.toString(), { cache: 'no-store' }).then(function (r) { return r.json(); });
+        if (!grid.isConnected) return;
+        var incoming = (res && Array.isArray(res.channels)) ? res.channels : [];
+        liveChs = append ? liveChs.concat(incoming) : incoming;
+        liveQueryState.hasMore = !!(res && res.hasMore);
+        liveQueryState.total = Number((res && res.total) || liveChs.length);
+        if (statsPill.isConnected) {
+          statsPill.textContent = liveQueryState.total + ' channels · ' + (res.sourcesOk || 0) + '/' + (res.sourcesTotal || 3) + ' sources';
+        }
+        if (!append) paintFacets(res && res.countries, res && res.categories);
+        paintLiveGrid(fetchLivePage);
+      } catch (e) {
+        if (grid.isConnected && !append) {
+          liveChs = [];
+          paintLiveGrid(fetchLivePage);
+        }
+      } finally {
+        liveQueryState.loading = false;
       }
     }
 
-    function loadGroup(i) {
-      showChannelSkeletons();
-      SC.liveList(Z.LIVE.groups[i]).then(function (chs) {
+    var debT = 0;
+    searchInp.oninput = function () {
+      clearTimeout(debT);
+      liveQueryState.q = searchInp.value.trim();
+      debT = setTimeout(function () {
         if (!grid.isConnected) return;
-        liveChs = chs || [];
-        paintLiveGrid();
-      });
-    }
-    sel.onchange = function () { loadGroup(Number(sel.value)); };
-    loadGroup(0);
+        liveQueryState.page = 1;
+        fetchLivePage(false);
+      }, 250);
+    };
+    sel.onchange = function () {
+      liveQueryState.country = sel.value || 'all';
+      liveQueryState.page = 1;
+      fetchLivePage(false);
+    };
+    liveQueryState.page = 1;
+    fetchLivePage(false);
   }
 
-  function paintLiveGrid() {
+  function paintLiveGrid(onLoadMore) {
     var grid = $('#liveGrid');
+    var moreWrap = $('#liveMoreWrap');
     if (!grid) return;
-    var f = String(state.liveFilter || '').toLowerCase();
-    var list = (liveChs || []).filter(function (ch) { return !f || String(ch.name || '').toLowerCase().indexOf(f) >= 0; });
+    var list = liveChs || [];
     grid.innerHTML = '';
-    if (!list.length) { grid.appendChild(el('div', 'empty', f ? 'No channels match.' : 'No channels responded.')); return; }
-    list.slice(0, 160).forEach(function (ch) {
+    if (moreWrap) moreWrap.innerHTML = '';
+    if (!list.length) {
+      grid.appendChild(el('div', 'empty', liveQueryState.q ? 'No channels matched that filter.' : 'No channels responded right now.'));
+      return;
+    }
+    var frag = document.createDocumentFragment();
+    list.forEach(function (ch) {
       var d = el('div', 'ch');
       var lo = el('div', 'logo');
       if (ch.logo) {
@@ -2658,12 +2783,30 @@
         im.onerror = function () { li++; if (li < lc.length && lc[li]) { this.src = lc[li]; } else { this.remove(); } };
         im.src = lc[0] || '';
         lo.appendChild(im);
+      } else {
+        lo.textContent = 'TV';
       }
       d.appendChild(lo);
-      d.appendChild(el('div', 'nm', ch.name || 'Channel'));
+      var meta = el('div', 'ch-meta');
+      meta.appendChild(el('div', 'nm', ch.name || 'Channel'));
+      var subParts = [ch.country, ch.category];
+      if (ch.hd) subParts.push('HD');
+      if (ch.source) subParts.push(ch.source);
+      meta.appendChild(el('div', 'ch-sub', subParts.filter(Boolean).join(' \u00B7 ')));
+      d.appendChild(meta);
       d.onclick = function () { playLive(ch); };
-      grid.appendChild(d);
+      frag.appendChild(d);
     });
+    grid.appendChild(frag);
+    if (moreWrap && liveQueryState.hasMore && typeof onLoadMore === 'function') {
+      var btn = el('button', 'ghost', 'Load More Channels (' + list.length + ' of ' + liveQueryState.total + ')');
+      btn.type = 'button';
+      btn.onclick = function () {
+        liveQueryState.page = (liveQueryState.page || 1) + 1;
+        onLoadMore(true);
+      };
+      moreWrap.appendChild(btn);
+    }
   }
 
   /* ---------------- v2 split-pane detail + unified direct/torrent streams ---------------- */
@@ -2703,6 +2846,23 @@
       playCurrent();
     };
     directCard.appendChild(directMain);
+    var directDlBtn = el('button', 'dl-mag-btn');
+    directDlBtn.type = 'button';
+    directDlBtn.title = 'Download Direct Stream';
+    directDlBtn.setAttribute('aria-label', 'Download Direct Stream');
+    directDlBtn.innerHTML = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11m0 0 4.2-4.2M12 14 7.8 9.8M4.5 17.5v1.6A1.9 1.9 0 0 0 6.4 21h11.2a1.9 1.9 0 0 0 1.9-1.9v-1.6"/></svg>';
+    directDlBtn.onclick = function (ev) {
+      ev.stopPropagation();
+      resolveAndDownload({
+        item: Object.assign({}, streamMeta, { t: streamMeta.title }),
+        season: streamMeta.mt === 'tv' ? (streamMeta.season || 1) : undefined,
+        episode: streamMeta.mt === 'tv' ? (streamMeta.episode || 1) : undefined,
+        seriesTitle: streamMeta.mt === 'tv' ? streamMeta.title : undefined,
+        title: streamMeta.title + epLbl,
+        poster: streamMeta.poster || ''
+      });
+    };
+    directCard.appendChild(directDlBtn);
     host.appendChild(directCard);
 
     var torHead = el('div', 'stream-group-head');
@@ -3827,10 +3987,16 @@
       }
     })();
   }
+  function syncPlayerDownloadBtn() {
+    var pd = $('#pDownload');
+    if (pd) pd.classList.toggle('hidden', !!state.isLiveTv);
+  }
   function showPlayer(title, opts) {
     opts = opts || {};
     playEpoch++;
     state.mb = null;
+    state.isLiveTv = !!opts.isLiveTv;
+    syncPlayerDownloadBtn();
     player().classList.remove('hidden');
     if (window.SBLiquidGlass && window.SBLiquidGlass.setPaused) window.SBLiquidGlass.setPaused(true);
     var sc = $('#playerScroll');
@@ -5133,6 +5299,14 @@
     await stopActiveTorrent();
     var title = opts.title || (torrentObj && torrentObj.title) || 'Torrent Stream';
     showPlayer(title, opts);
+    state.lastStream = {
+      title: title,
+      poster: opts.poster || '',
+      season: opts.season,
+      episode: opts.episode,
+      adult: !!opts.adult || isPrivateSection(state.section),
+      torrent: torrentObj
+    };
     var ep = playEpoch;
     var hud = $('#pTorrentHud');
     var hudStatus = $('#pTorrentState');
@@ -5198,7 +5372,12 @@
         }
         playStream(fullUrl, title, {
           torrent: true,
+          torrentObj: torrentObj,
           offline: true,
+          poster: opts.poster || '',
+          season: opts.season,
+          episode: opts.episode,
+          adult: !!opts.adult || isPrivateSection(state.section),
           watchdog: 45000,
           quality: (torrentObj && torrentObj.quality) || 'Torrent',
           onFail: function () {
@@ -5260,6 +5439,8 @@
 
   function closePlayer() {
     playEpoch++;
+    state.isLiveTv = false;
+    syncPlayerDownloadBtn();
     if (window.SBAI && typeof window.SBAI.cancelActive === 'function') window.SBAI.cancelActive();
     stopActiveTorrent();
     closeSourceSheet();
@@ -5280,6 +5461,8 @@
 
   function playStream(url, title, opts) {
     opts = opts || {};
+    if (opts.isLiveTv != null) state.isLiveTv = !!opts.isLiveTv;
+    syncPlayerDownloadBtn();
     autoVpnForUrl(url);
     /* Track the real upstream URL for the one-click Download button: the
        player often mounts a local twin (/hls?url=…, /raw?url=…). */
@@ -5311,6 +5494,7 @@
     } : undefined);
     state.lastStream = {
       url: upstream,
+      torrent: opts.torrentObj || null,
       pageUrl: opts.page || (state.current && state.current.page) || '',
       title: title || $('#pTitle').textContent || 'SuperBox',
       poster: curPoster,
@@ -6304,7 +6488,7 @@
     var list = liveChs || [];
     var idx = list.indexOf(ch);
     liveTry = { i: idx >= 0 ? idx : 0, n: 0, name: (ch && ch.name) || 'Live' };
-    showPlayer(liveTry.name);
+    showPlayer(liveTry.name, { isLiveTv: true });
     clearSeries();
     zap();
     function zap() {
@@ -6320,7 +6504,7 @@
         var u = B + '/hls?url=' + encodeURIComponent(c.url) +
                 (c.ua ? '&ua=' + encodeURIComponent(c.ua) : '') +
                 (c.ref ? '&ref=' + encodeURIComponent(c.ref) : '');
-        playStream(u, c.name, { watchdog: 30000, onFail: function () { if (ep !== playEpoch) return; liveTry.i++; setTimeout(function () { if (ep === playEpoch) zap(); }, 250); } });
+        playStream(u, c.name, { isLiveTv: true, watchdog: 30000, onFail: function () { if (ep !== playEpoch) return; liveTry.i++; setTimeout(function () { if (ep === playEpoch) zap(); }, 250); } });
       });
     }
   }
@@ -6707,7 +6891,7 @@
 
     var sec = opts.scope || state.section;
     if (sec === 'torrents') { state.torrentQuery = q; renderTorrentsPage(); return; }
-    if (sec === 'livetv') { state.liveFilter = q; paintLiveGrid(); return; }
+    if (sec === 'livetv') { liveQueryState.q = String(q || '').trim(); liveQueryState.page = 1; renderLive(); return; }
     if (sec === 'discover') { sec = 'home'; }
     var c = content();
     c.innerHTML = '<div class="row"><div class="empty">Searching for &ldquo;' + esc(q) + '&rdquo;...</div></div>';
@@ -6715,46 +6899,71 @@
     return sectionSearch(q, sec);
   }
 
-  /* ---------------- live background & continue reading preferences ---------------- */
+  /* ---------------- auto-GPU live video / poster glass & reading prefs ---------------- */
   var CONT_HIDE_KEY = 'sb.read.hideContinue';
-  var LIVE_BG_MODES = [
-    { id: 'starfield', label: 'Live Starfield' },
-    { id: 'aurora', label: 'Live Aurora' },
-    { id: 'obsidian', label: 'Obsidian Glow' }
-  ];
-  function getLiveBgMode() {
-    var lg = window.LiquidGlass || window.SBLiquidGlass;
-    var cfg = lg && lg.getConfig ? lg.getConfig() : null;
-    var bg = (cfg && (cfg.baseBackground || cfg.background)) || 'starfield';
-    if (bg !== 'starfield' && bg !== 'aurora' && bg !== 'obsidian') bg = 'starfield';
-    return bg;
+  var GPU_OVERRIDE_KEY = 'sb.ui.gpuOverride';
+  var hwProfileState = { tier: 'igpu', gpuName: 'Detecting…', hasDedicatedGpu: false, totalMemGb: 0 };
+
+  function getGpuOverride() {
+    try {
+      var v = localStorage.getItem(GPU_OVERRIDE_KEY);
+      if (v === 'igpu' || v === 'low') return v;
+    } catch (e) {}
+    return 'auto';
   }
-  function syncLiveBgButton() {
-    var btn = $('#liveBgBtn');
-    var lbl = $('#liveBgLabel');
-    var cur = getLiveBgMode();
-    var meta = LIVE_BG_MODES.filter(function (m) { return m.id === cur; })[0] || LIVE_BG_MODES[0];
-    if (lbl) lbl.textContent = meta.label;
-    if (btn) {
-      btn.setAttribute('data-live-bg-mode', meta.id);
-      btn.setAttribute('title', 'Live Backdrop: ' + meta.label + ' (click to cycle)');
+  function hwTierDescription(effectiveTier, profile) {
+    var gpu = (profile && profile.gpuName) ? profile.gpuName : 'System GPU';
+    var ram = (profile && profile.totalMemGb) ? (' · ' + profile.totalMemGb + ' GB RAM') : '';
+    if (effectiveTier === 'dedicated') {
+      return 'Dedicated GPU (' + gpu + ram + ') — Live Milky Way Video Active';
     }
-    return meta.id;
+    if (effectiveTier === 'low') {
+      return 'Low-Power Mode (' + gpu + ram + ') — CSS Frosted Obsidian Active';
+    }
+    return 'Integrated GPU (' + gpu + ram + ') — Static Milky Way Poster Active';
   }
-  function setLiveBackground(mode) {
-    var next = (mode === 'aurora' || mode === 'obsidian') ? mode : 'starfield';
+  async function applyAutoGpuGlass(overrideMode) {
+    var mode = overrideMode || getGpuOverride();
+    var prof = hwProfileState;
+    try {
+      if (window.bridge && typeof window.bridge.getHardwareProfile === 'function') {
+        prof = await window.bridge.getHardwareProfile();
+        if (prof && prof.tier) hwProfileState = prof;
+      }
+    } catch (e) {}
+    var effectiveTier = (mode === 'igpu' || mode === 'low') ? mode : (prof.tier || 'igpu');
+    var vUrl = 'assets/live-bg.mp4';
+    var pUrl = 'assets/live-bg-poster.jpg';
+    try {
+      var B = await SC.base();
+      if (B) {
+        vUrl = B + '/static/live-bg.mp4';
+        pUrl = B + '/static/live-bg-poster.jpg';
+      }
+    } catch (e) {}
     var lg = window.LiquidGlass || window.SBLiquidGlass;
-    if (lg && lg.set) lg.set({ background: next });
-    syncLiveBgButton();
-    return next;
+    if (lg && typeof lg.applyHardwareTier === 'function') {
+      var applied = lg.applyHardwareTier(effectiveTier, {
+        respectReducedMotion: mode === 'auto',
+        detectedTier: prof.tier || 'igpu',
+        gpuName: prof.gpuName || 'System GPU',
+        totalMemGb: prof.totalMemGb || 0,
+        videoUrl: vUrl,
+        posterUrl: pUrl
+      });
+      if (applied && applied.tier) effectiveTier = applied.tier;
+    }
+    var badge = $('#hwProfileBadge');
+    if (badge) {
+      badge.textContent = hwTierDescription(effectiveTier, prof);
+      badge.className = 'st-pill ' + (effectiveTier === 'dedicated' ? 'instant' : (effectiveTier === 'low' ? '' : 'q'));
+    }
+    return { tier: effectiveTier, profile: prof, override: mode };
   }
-  function cycleLiveBackground() {
-    var cur = getLiveBgMode();
-    var idx = LIVE_BG_MODES.findIndex(function (m) { return m.id === cur; });
-    var next = LIVE_BG_MODES[(idx + 1) % LIVE_BG_MODES.length];
-    setLiveBackground(next.id);
-    toast('Live Backdrop: ' + next.label);
-    return next.id;
+  function setGpuOverride(mode) {
+    var clean = (mode === 'igpu' || mode === 'low') ? mode : 'auto';
+    try { localStorage.setItem(GPU_OVERRIDE_KEY, clean); } catch (e) {}
+    return applyAutoGpuGlass(clean);
   }
   function isContinueHidden() {
     try { return localStorage.getItem(CONT_HIDE_KEY) === '1'; } catch (e) { return false; }
@@ -6860,6 +7069,26 @@
 
     if (tab === 'interface') {
       panel.appendChild(el('h2', null, 'Interface & Live Liquid Glass'));
+
+      var lgCfg = (window.SBLiquidGlass && window.SBLiquidGlass.getConfig) ? window.SBLiquidGlass.getConfig() : {};
+      var effTier = lgCfg.tier || hwProfileState.tier || 'igpu';
+      var hwBadge = el('span', 'st-pill ' + (effTier === 'dedicated' ? 'instant' : (effTier === 'low' ? '' : 'q')), hwTierDescription(effTier, hwProfileState));
+      hwBadge.id = 'hwProfileBadge';
+      panel.appendChild(makeSetRow('Detected Hardware', 'Automatically chooses Milky Way Live Video, Static Poster, or Low-Power CSS Glass.', hwBadge));
+
+      var gpuSel = document.createElement('select');
+      gpuSel.className = 'picker';
+      gpuSel.id = 'gpuOverrideSel';
+      [['auto', 'Auto (Recommended)'], ['igpu', 'Static Image (iGPU)'], ['low', 'Low-Power (CSS Only)']].forEach(function (pair) {
+        var o = document.createElement('option'); o.value = pair[0]; o.textContent = pair[1]; gpuSel.appendChild(o);
+      });
+      gpuSel.value = getGpuOverride();
+      gpuSel.onchange = function () {
+        setGpuOverride(gpuSel.value).then(function (r) {
+          toast('Display mode: ' + (r.tier === 'dedicated' ? 'Live Video' : (r.tier === 'low' ? 'Low-Power CSS' : 'Static Milky Way Poster')));
+        });
+      };
+      panel.appendChild(makeSetRow('Graphics Mode Override', 'Force a lighter backdrop tier anytime to save battery or GPU load.', gpuSel));
 
       var zWrap = el('div', 'set-ctrl');
       var zCur = getZoomPct();
@@ -7114,10 +7343,6 @@
     if (o) o.classList.add('hidden');
   }
   function wireSettings() {
-    var liveBgBtn = $('#liveBgBtn');
-    if (liveBgBtn) liveBgBtn.onclick = cycleLiveBackground;
-    window.addEventListener('sb:glasschange', syncLiveBgButton);
-    syncLiveBgButton();
     var soClose = $('#sourcesOverlayClose');
     if (soClose) soClose.onclick = closeSourcesDirectory;
     var updateX = $('#updateCloseX');
@@ -7133,7 +7358,7 @@
 
   /* ---------------- boot & backend UI hooks ---------------- */
   function boot() {
-    syncLiveBgButton();
+    applyAutoGpuGlass();
     applyZoomPct(getZoomPct());
 
     document.querySelectorAll('#sideRail button[data-sec]').forEach(function (b) {
@@ -7294,9 +7519,9 @@
         if (state.section === 'home') renderSection('home');
       },
       getSearchMode: function () { return state.searchMode; },
-      setLiveBackground: setLiveBackground,
-      cycleLiveBackground: cycleLiveBackground,
-      getLiveBackground: getLiveBgMode,
+      applyAutoGpuGlass: applyAutoGpuGlass,
+      setGpuOverride: setGpuOverride,
+      getHardwareProfile: function () { return hwProfileState; },
       openAgeGate: requireAge18,
       openVpnDrawer: openVpnPanel,
       closeVpnDrawer: closeVpnPanel,
@@ -7327,6 +7552,7 @@
   var DL = {
     open: false,
     filter: 'all',
+    mediaKind: 'all',
     showAdult: false,
     openFolder: null,
     items: [],
@@ -7439,7 +7665,8 @@
   }
   function dlSeriesKey(it) {
     var name = dlSeriesName(it);
-    return name ? name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() : '';
+    if (!name) return '';
+    return (it && it.kind === 'reading' ? 'read:' : 'vid:') + name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
   }
   function humanDlError(err) {
     var raw = String(err || '');
@@ -7561,7 +7788,7 @@
     body.appendChild(meta);
 
     var acts = el('div', 'dl-done-actions');
-    var play = el('button', 'dl-act go', '\u25B6 Play');
+    var play = el('button', 'dl-act go', item.kind === 'reading' ? '\u25B6 Read' : '\u25B6 Play');
     play.type = 'button'; play.onclick = function () { playOffline(item); };
     var del = el('button', 'dl-act danger', 'Delete');
     del.type = 'button'; del.onclick = function () { openDlConfirm(item); };
@@ -7573,22 +7800,25 @@
   function completedFolderCard(folder, host) {
     var card = el('div', 'dl-done-card dl-folder-card');
     var lead = folder.items[0] || {};
-    card.appendChild(posterBoxNode(lead, String(folder.title || 'TV').slice(0, 2).toUpperCase()));
+    var isReadFolder = lead.kind === 'reading';
+    card.appendChild(posterBoxNode(lead, String(folder.title || (isReadFolder ? 'RD' : 'TV')).slice(0, 2).toUpperCase()));
     var body = el('div', 'dl-done-body');
     var meta = el('div', 'dl-item-meta');
     var top = el('div', 'dl-item-top');
     top.appendChild(el('span', 'dl-item-title', folder.title));
+    if (isReadFolder) top.appendChild(el('span', 'dl-badge-tag', 'Reading'));
     if (folder.adult) top.appendChild(el('span', 'dl-badge-tag adult', '18+'));
     meta.appendChild(top);
     var epCount = folder.items.length;
-    meta.appendChild(el('div', 'dl-meta-line', epCount + (epCount === 1 ? ' episode' : ' episodes') + ' \u00B7 ' + dlBytes(folder.totalBytes) + ' \u00B7 Ready'));
+    var unitLbl = isReadFolder ? (epCount === 1 ? ' chapter' : ' chapters') : (epCount === 1 ? ' episode' : ' episodes');
+    meta.appendChild(el('div', 'dl-meta-line', epCount + unitLbl + ' \u00B7 ' + dlBytes(folder.totalBytes) + ' \u00B7 Ready'));
     body.appendChild(meta);
 
     var acts = el('div', 'dl-done-actions');
     var openBtn = el('button', 'dl-act go', 'Open Folder');
     openBtn.type = 'button';
     openBtn.onclick = function (e) { e.stopPropagation(); DL.openFolder = folder.key; renderDownloadsBody(host); };
-    var playFirst = el('button', 'dl-act', '\u25B6 Play E1');
+    var playFirst = el('button', 'dl-act', isReadFolder ? '\u25B6 Read' : '\u25B6 Play E1');
     playFirst.type = 'button';
     playFirst.onclick = function (e) { e.stopPropagation(); playOffline(folder.items[0]); };
     acts.appendChild(openBtn);
@@ -7753,7 +7983,13 @@
     if (!host) return;
     if (opts && opts.privateOnly != null) host.dataset.priv = opts.privateOnly ? '1' : '';
     var privateOnly = host.dataset.priv === '1' && hasAge18();
-    var visible = DL.items.filter(function (x) { return privateOnly ? !!x.adult : !x.adult; });
+    var kindFiltered = DL.items.filter(function (x) {
+      if (!(privateOnly ? !!x.adult : !x.adult)) return false;
+      if (DL.mediaKind === 'reading') return x.kind === 'reading';
+      if (DL.mediaKind === 'video') return x.kind !== 'reading';
+      return true;
+    });
+    var visible = kindFiltered;
     var visibleSniff = DL.sniff.filter(function (x) { return privateOnly ? !!x.adult : !x.adult; });
 
     var activeItems = visible.filter(function (x) { return !isItemDone(x); });
@@ -7780,6 +8016,7 @@
     var structSig = [
       privateOnly ? 1 : 0,
       DL.filter,
+      DL.mediaKind,
       DL.openFolder || '',
       activeItems.map(function (x) { return String(x.id || ''); }).join(','),
       grouped.folders.map(function (f) { return f.key + ':' + f.items.length + ':' + f.totalBytes; }).join(','),
@@ -7811,7 +8048,7 @@
     var headBar = el('section', 'dl-bar-top');
     var titleRow = el('div', 'dl-headbar');
     var titleWrap = el('div', 'dl-title-wrap');
-    titleWrap.appendChild(el('h1', null, 'Downloads'));
+    titleWrap.appendChild(el('h1', null, privateOnly ? 'Private Downloads' : 'Downloads'));
     titleWrap.appendChild(el('p', 'dl-sub-line', summaryText));
     titleRow.appendChild(titleWrap);
 
@@ -7821,7 +8058,7 @@
     gearBtn.setAttribute('aria-label', 'Download Settings');
     gearBtn.title = 'Download Settings';
     gearBtn.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.79 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg><span>Settings</span>';
-    gearBtn.onclick = function () { openDlSettings(host, allowAdult); };
+    gearBtn.onclick = function () { openDlSettings(host, privateOnly); };
     topActs.appendChild(gearBtn);
     titleRow.appendChild(topActs);
     headBar.appendChild(titleRow);
@@ -7845,6 +8082,21 @@
       pills.appendChild(b);
     });
     fRow.appendChild(pills);
+    var hasReadingForScope = DL.items.some(function (x) { return (privateOnly ? !!x.adult : !x.adult) && x.kind === 'reading'; });
+    if (privateOnly || hasReadingForScope) {
+      var kpills = el('div', 'dl-filter-pills');
+      [['all', 'All Media'], ['video', 'Videos'], ['reading', 'Reading']].forEach(function (pair) {
+        var kb = el('button', 'dl-tab' + (DL.mediaKind === pair[0] ? ' active' : ''), pair[1]);
+        kb.type = 'button';
+        kb.onclick = function () {
+          DL.mediaKind = pair[0];
+          DL.openFolder = null;
+          renderDownloadsBody(host);
+        };
+        kpills.appendChild(kb);
+      });
+      fRow.appendChild(kpills);
+    }
 
     if (visibleSniff.length > 0 && (DL.filter === 'all' || DL.filter === 'sniff')) {
       var clr = el('button', 'dl-ctrl-btn', 'Clear Detected');
@@ -7863,12 +8115,15 @@
       backBtn.type = 'button';
       backBtn.onclick = function () { DL.openFolder = null; renderDownloadsBody(host); };
       fHead.appendChild(backBtn);
+      var fLead = openedFolderObj.items[0] || {};
+      var isReadFol = fLead.kind === 'reading';
       var fTitle = el('div', 'dl-folder-title');
       fTitle.appendChild(el('h2', null, openedFolderObj.title));
-      fTitle.appendChild(el('span', 'dl-sub-line', openedFolderObj.items.length + (openedFolderObj.items.length === 1 ? ' episode' : ' episodes') + ' \u00B7 ' + dlBytes(openedFolderObj.totalBytes)));
+      var folUnit = isReadFol ? (openedFolderObj.items.length === 1 ? ' chapter' : ' chapters') : (openedFolderObj.items.length === 1 ? ' episode' : ' episodes');
+      fTitle.appendChild(el('span', 'dl-sub-line', openedFolderObj.items.length + folUnit + ' \u00B7 ' + dlBytes(openedFolderObj.totalBytes)));
       fHead.appendChild(fTitle);
       if (openedFolderObj.items[0]) {
-        var playTop = el('button', 'dl-act go', '\u25B6 Play E1');
+        var playTop = el('button', 'dl-act go', isReadFol ? '\u25B6 Read' : '\u25B6 Play E1');
         playTop.type = 'button';
         playTop.onclick = function () { playOffline(openedFolderObj.items[0]); };
         fHead.appendChild(playTop);
@@ -7884,17 +8139,18 @@
       });
       seasonOrder.sort(function (a, b) { return a - b; });
       seasonOrder.forEach(function (sn) {
-        var sHead = el('h3', 'dl-season-lbl', 'Season ' + sn);
+        var sHead = el('h3', 'dl-season-lbl', isReadFol ? 'Chapters' : ('Season ' + sn));
         fSec.appendChild(sHead);
         var sList = el('div', 'dl-ep-folder-list');
         bySeason[sn].forEach(function (ep) {
+          var isRdItem = ep.kind === 'reading';
           var row = el('div', 'dl-ep-folder-row');
-          var num = el('span', 'dl-ep-num', 'E' + (ep.episode || 1));
+          var num = el('span', 'dl-ep-num', isRdItem ? ('Ch.' + (ep.episode || '')) : ('E' + (ep.episode || 1)));
           var copy = el('div', 'dl-item-meta');
-          copy.appendChild(el('div', 'dl-item-title', ep.title || ('Episode ' + (ep.episode || 1))));
+          copy.appendChild(el('div', 'dl-item-title', ep.chapterTitle || ep.title || ('Episode ' + (ep.episode || 1))));
           copy.appendChild(el('div', 'dl-meta-line', cleanFormatLabel(ep, true)));
           var acts = el('div', 'dl-actions');
-          var pBtn = el('button', 'dl-act go', '\u25B6 Play'); pBtn.type = 'button'; pBtn.onclick = function () { playOffline(ep); };
+          var pBtn = el('button', 'dl-act go', isRdItem ? '\u25B6 Read' : '\u25B6 Play'); pBtn.type = 'button'; pBtn.onclick = function () { playOffline(ep); };
           var dBtn = el('button', 'dl-act danger', 'Delete'); dBtn.type = 'button'; dBtn.onclick = function () { openDlConfirm(ep); };
           acts.appendChild(pBtn); acts.appendChild(dBtn);
           row.appendChild(num); row.appendChild(copy); row.appendChild(acts);
@@ -8332,8 +8588,43 @@
       playStream(url, title, {});
     }
   }
+  async function dlStartTorrent(tr, ctx) {
+    ctx = ctx || {};
+    var mag = String((tr && (tr.magnet || tr.torrentUrl || tr.url)) || '').trim();
+    if (!mag) { toast('No magnet or torrent link provided.'); return; }
+    try {
+      var res = await dlJson('/api/dl/torrent', {
+        magnet: mag,
+        infohash: (tr && tr.infohash) || '',
+        title: ctx.title || (tr && tr.title) || 'Torrent Download',
+        seriesTitle: ctx.seriesTitle || undefined,
+        season: ctx.season,
+        episode: ctx.episode,
+        poster: ctx.poster || '',
+        quality: (tr && tr.quality) || 'Torrent',
+        size: Number((tr && tr.sizeBytes) || ctx.size || 0) || 0,
+        adult: !!ctx.adult || isPrivateSection(state.section)
+      });
+      if (!res || !res.ok) throw new Error((res && res.error) || 'Failed to queue torrent');
+      toast('Added torrent download \u00B7 ' + (ctx.title || (tr && tr.title) || 'Torrent'));
+      dlRefresh();
+    } catch (e) {
+      toast('Torrent download failed: ' + String((e && e.message) || e));
+    }
+  }
   async function playOffline(item) {
     var B = await dlBase();
+    if (item && item.kind === 'reading') {
+      try {
+        var mf = await fetch(B + item.playUrl).then(function (r) { return r.json(); });
+        if (window.READER && typeof window.READER.openOffline === 'function') {
+          window.READER.openOffline(mf, B);
+          return;
+        }
+      } catch (e) {}
+      toast('Could not open offline chapter.');
+      return;
+    }
     var url = B + item.playUrl;
     var title = item.title || 'Offline';
     showPlayer(title, { season: item.season, episode: item.episode, seriesTitle: item.seriesTitle, offline: true });
@@ -8379,9 +8670,15 @@
         if (state.section === 'downloads') dlRefresh();
       });
     }
+    window.addEventListener('sb:dl-refresh', dlRefresh);
     var pd = $('#pDownload');
     if (pd) pd.onclick = function () {
+      if (state.isLiveTv) { toast('Live TV streams cannot be downloaded.'); return; }
       var cur = state.lastStream;
+      if (cur && cur.torrent && (!cur.url || /\/api\/torrent\//i.test(cur.url))) {
+        dlStartTorrent(cur.torrent, cur);
+        return;
+      }
       if (cur && cur.url) {
         dlStart({
           url: cur.url,

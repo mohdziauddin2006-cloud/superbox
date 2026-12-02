@@ -304,17 +304,109 @@ async function main() {
     assert.equal(hudIdleAfter, true, 'PLAYit HUD must auto-hide after 2.5s idle while playing');
     await cdp.evalJs(`(() => { const v = document.getElementById('pVideo'); if (v) v.srcObject = null; document.getElementById('pClose').click(); return true; })()`);
 
+    console.log('[CDP] Checking Universal Downloads (Reading, 18+ isolation, Live TV player hiding)...');
+    const dlUni = await cdp.evalJs(`(async () => {
+      const B = await window.SC.base();
+      const postImg = B + '/static/live-bg-poster.jpg';
+      const fam = await fetch(B + '/api/dl/reading', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Solo Test · Ch. 1',
+          seriesTitle: 'Solo Test',
+          source: 'md',
+          readingSeriesId: 'test-fam-1',
+          chapterId: 'ch-1',
+          chapterTitle: 'Chapter 1',
+          pages: [postImg],
+          adult: false,
+          episode: 1
+        })
+      }).then(r => r.json());
+      const priv = await fetch(B + '/api/dl/reading', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: 'Private Test · Ch. 1',
+          seriesTitle: 'Private Test',
+          source: 'hentai20',
+          readingSeriesId: 'test-priv-1',
+          chapterId: 'priv-ch-1',
+          chapterTitle: 'Chapter 1',
+          pages: [postImg],
+          adult: true,
+          episode: 1
+        })
+      }).then(r => r.json());
+      await new Promise(r => setTimeout(r, 1200));
+      const dlAll = await fetch(B + '/api/dl').then(r => r.json());
+
+      // Family Reading Detail UI check
+      window.SuperBoxUI.renderSection('reading');
+      await new Promise(r => setTimeout(r, 250));
+      window.READER.open({ source: 'md', id: 'test-md', title: 'Test Manga', chapters: [{ id: 'c1', chapter: '1', title: 'Start', lang: 'en', pages: 1 }] });
+      await new Promise(r => setTimeout(r, 250));
+      const hasReadDlBtn = !!document.querySelector('[data-rd-dl="1"]');
+      const hasChapDlBtn = !!document.querySelector('[data-rd-dl-chap="c1"]');
+
+      // Family Downloads hides adult=true
+      window.SuperBoxUI.renderSection('downloads');
+      await new Promise(r => setTimeout(r, 350));
+      const famTxt = document.getElementById('viewDownloads')?.textContent || '';
+      const famClean = famTxt.includes('Solo Test') && !famTxt.includes('Private Test') && !famTxt.includes('18+ Offline Vault');
+
+      // Live TV hides #pDownload inside PLAYit; Video shows #pDownload
+      window.SuperBoxUI.openDemoPlayer('Normal Movie', 0);
+      const dlVisibleMovie = !document.getElementById('pDownload')?.classList.contains('hidden');
+      document.getElementById('pClose').click();
+
+      // Free Live TV server-side aggregated catalog check (>500 channels)
+      const liveApi = await fetch(B + '/api/livetv/channels?limit=60').then(r => r.json());
+
+      // Clicking a Live TV channel hides #pDownload inside PLAYit
+      window.SuperBoxUI.renderSection('livetv');
+      await new Promise(r => setTimeout(r, 450));
+      const chEl = document.querySelector('#liveGrid .ch');
+      let dlHiddenLive = false;
+      if (chEl) {
+        chEl.click();
+        await new Promise(r => setTimeout(r, 250));
+        dlHiddenLive = !!document.getElementById('pDownload')?.classList.contains('hidden');
+        document.getElementById('pClose').click();
+        await new Promise(r => setTimeout(r, 150));
+      }
+
+      // Unlocked More Content -> Private Downloads shows adult:true download
+      window.SuperBoxUI.openAgeGate();
+      await new Promise(r => setTimeout(r, 100));
+      document.getElementById('ageGateConfirm').click();
+      await new Promise(r => setTimeout(r, 200));
+      window.SuperBoxUI.renderSection('private-downloads');
+      await new Promise(r => setTimeout(r, 350));
+      const privTxt = document.getElementById('viewPrivateDownloads')?.textContent || '';
+      const privHasAdultDl = privTxt.includes('Private Test') && !privTxt.includes('Solo Test');
+      window.SuperBoxUI.renderSection('home');
+
+      return { famOk: fam.ok, privOk: priv.ok, hasReadDlBtn, hasChapDlBtn, famClean, privHasAdultDl, dlVisibleMovie, dlHiddenLive, liveTotal: liveApi.total, liveSourcesOk: liveApi.sourcesOk, liveCountries: (liveApi.countries || []).length, liveItemsLen: (liveApi.channels || []).length };
+    })()`);
+    console.log('  Universal Downloads & Live TV API:', JSON.stringify(dlUni));
+    assert.equal(dlUni.famOk && dlUni.privOk, true, 'POST /api/dl/reading must succeed for both safe and 18+ items');
+    assert.equal(dlUni.hasReadDlBtn && dlUni.hasChapDlBtn, true, 'Reading Detail must show Download button and per-chapter download icon');
+    assert.equal(dlUni.famClean, true, 'Family Downloads must isolate adult:true items and hide 18+ toggles');
+    assert.equal(dlUni.privHasAdultDl, true, 'Private Downloads inside More Content must display adult:true items cleanly');
+    assert.equal(dlUni.dlVisibleMovie, true, 'PLAYit must show Download on regular video');
+    assert.equal(dlUni.dlHiddenLive, true, 'PLAYit must hide Download on Live TV playback');
+    assert.ok(dlUni.liveTotal > 500 && dlUni.liveSourcesOk >= 1 && dlUni.liveCountries >= 5, `Expected >500 aggregated Live TV channels, got ${JSON.stringify(dlUni)}`);
+
     console.log('[CDP] Checking Downloads, Reading Room & Live TV glass views at 1440x900 & 1280x720...');
     for (const [w, h] of [[1440, 900], [1280, 720]]) {
       await cdp.call('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: false });
       await sleep(120);
       for (const sec of ['downloads', 'reading', 'livetv']) {
         await cdp.evalJs(`(() => { window.SuperBoxUI.renderSection(${JSON.stringify(sec)}); return true; })()`);
-        await sleep(220);
+        await sleep(300);
         const snap = await cdp.evalJs(`(() => ({
           sec: ${JSON.stringify(sec)},
           overflowX: document.documentElement.scrollWidth > window.innerWidth + 4,
-          hasLiveToolbar: ${JSON.stringify(sec)} === 'livetv' ? !!document.querySelector('.live-toolbar .live-search-inp') : true,
+          hasLiveToolbar: ${JSON.stringify(sec)} === 'livetv' ? (!!document.querySelector('.live-toolbar .live-search-inp') && !!document.getElementById('liveCatPills')) : true,
           hasDownloadsHead: ${JSON.stringify(sec)} === 'downloads' ? !!document.querySelector('#viewDownloads .dl-headbar') : true,
           hasReadingWrap: ${JSON.stringify(sec)} === 'reading' ? !!document.querySelector('.rd-shell') : true
         }))()`);

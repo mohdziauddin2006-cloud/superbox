@@ -3616,6 +3616,49 @@ async function handle(req, res){
   const pUA = u.searchParams.get('ua') || '';
   if (req.method === 'OPTIONS'){ res.writeHead(204); return res.end(); }
 
+  /* Bundled static Milky Way video/poster assets with full byte-range 206 support. */
+  if (path === '/static/live-bg.mp4' || path === '/static/live-bg-poster.jpg') {
+    const assetName = path.slice('/static/'.length);
+    const fsPath = require('path');
+    const fsMod = require('fs');
+    const cands = [
+      fsPath.join(__dirname, '..', 'app.asar.unpacked', 'assets', assetName),
+      fsPath.join(__dirname, 'assets', assetName)
+    ];
+    const resolvedAsset = cands.find((p) => { try { return fsMod.existsSync(p); } catch (e) { return false; } });
+    if (!resolvedAsset) { res.writeHead(404); return res.end('asset not found'); }
+    const st = fsMod.statSync(resolvedAsset);
+    const total = st.size;
+    const ctype = assetName.endsWith('.mp4') ? 'video/mp4' : 'image/jpeg';
+    const range = req.headers.range;
+    if (range) {
+      const rm = String(range).match(/bytes=(\d*)-(\d*)/i);
+      if (rm) {
+        let start = rm[1] === '' ? total - Number(rm[2] || 0) : Number(rm[1]);
+        let end = rm[1] === '' ? total - 1 : (rm[2] === '' ? total - 1 : Number(rm[2]));
+        start = Math.max(0, Math.min(start, Math.max(0, total - 1)));
+        end = Math.max(start, Math.min(end, total - 1));
+        res.writeHead(206, {
+          'Content-Type': ctype,
+          'Content-Length': end - start + 1,
+          'Content-Range': 'bytes ' + start + '-' + end + '/' + total,
+          'Accept-Ranges': 'bytes',
+          'Cache-Control': 'public, max-age=86400'
+        });
+        fsMod.createReadStream(resolvedAsset, { start, end }).pipe(res);
+        return;
+      }
+    }
+    res.writeHead(200, {
+      'Content-Type': ctype,
+      'Content-Length': total,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'public, max-age=86400'
+    });
+    fsMod.createReadStream(resolvedAsset).pipe(res);
+    return;
+  }
+
   /* Offline library: /offline/<id>/<file> with real 206 support. */
   if (path.startsWith('/offline/')) {
     if (dl() && await dl().serve(req, res, path)) return;
@@ -3650,6 +3693,20 @@ async function handle(req, res){
         let p = {};
         try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) { return sendJSON(res, 400, { ok: false, error: 'bad json' }); }
         const item = await dl().start(p);
+        return sendJSON(res, 200, { ok: true, item });
+      }
+      if (path === '/api/dl/reading' && req.method === 'POST') {
+        const raw = await reqBody(req, 1024 * 1024, 10000);
+        let p = {};
+        try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) { return sendJSON(res, 400, { ok: false, error: 'bad json' }); }
+        const item = await dl().startReading(p);
+        return sendJSON(res, 200, { ok: true, item });
+      }
+      if (path === '/api/dl/torrent' && req.method === 'POST') {
+        const raw = await reqBody(req, 256 * 1024, 8000);
+        let p = {};
+        try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) { return sendJSON(res, 400, { ok: false, error: 'bad json' }); }
+        const item = await dl().startTorrentDownload(p);
         return sendJSON(res, 200, { ok: true, item });
       }
       if (path === '/api/dl/probe' && req.method === 'POST') {
@@ -3727,6 +3784,23 @@ async function handle(req, res){
       return sendJSON(res, 404, { ok: false, error: 'unknown download route' });
     } catch (e) {
       return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+
+  /* Aggregated multi-source Free Public Live TV API (paginated, family-filtered). */
+  if (path === '/api/livetv/channels' && req.method === 'GET') {
+    try {
+      const livetv = require('./livetv');
+      const out = await livetv.queryChannels({
+        country: u.searchParams.get('country') || '',
+        category: u.searchParams.get('category') || '',
+        q: u.searchParams.get('q') || '',
+        page: u.searchParams.get('page') || 1,
+        limit: u.searchParams.get('limit') || 60
+      });
+      return sendJSON(res, 200, out);
+    } catch (e) {
+      return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e), channels: [] });
     }
   }
 

@@ -12,6 +12,9 @@ if (window.top === window && location.protocol === 'file:') {
       try { if (/^https?:\/\//i.test(String(url || ''))) return ipcRenderer.invoke('open-external', String(url)); } catch (e) {}
       return false;
     },
+    getHardwareProfile: function () {
+      return ipcRenderer.invoke('get-hardware-profile');
+    },
     setZoomFactor: function (factor) {
       try {
         var z = Math.max(0.75, Math.min(1.75, Number(factor) || 1));
