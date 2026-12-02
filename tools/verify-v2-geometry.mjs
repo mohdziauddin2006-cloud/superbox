@@ -174,9 +174,10 @@ async function main() {
       [1280, 720]
     ];
 
+    const dpr = Number(process.env.SB_DPR) || 1;
     for (const [vw, vh] of viewports) {
-      console.log(`[GEOM] Checking ${vw}x${vh}...`);
-      await cdp.call('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: 1, mobile: false });
+      console.log(`[GEOM] Checking ${vw}x${vh} (dpr=${dpr})...`);
+      await cdp.call('Emulation.setDeviceMetricsOverride', { width: vw, height: vh, deviceScaleFactor: dpr, mobile: false });
       await sleep(220);
 
       // Home route

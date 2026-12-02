@@ -3757,6 +3757,7 @@ async function handle(req, res){
       const books = require('./books');
       const out = await books.browse({
         source: u.searchParams.get('source') || 'all',
+        category: u.searchParams.get('category') || '',
         q: u.searchParams.get('q') || '',
         page: u.searchParams.get('page') || 1,
         adult: u.searchParams.get('adult') || '0'
@@ -3770,7 +3771,7 @@ async function handle(req, res){
     try {
       const books = require('./books');
       const out = await books.detail({
-        source: u.searchParams.get('source') || 'oceanofpdf',
+        source: u.searchParams.get('source') || 'pdfroom',
         url: u.searchParams.get('url') || ''
       });
       return sendJSON(res, 200, Object.assign({ ok: true }, out));
@@ -3782,16 +3783,23 @@ async function handle(req, res){
     try {
       const books = require('./books');
       const got = await books.resolveAndFetchBook({
-        source: u.searchParams.get('source') || 'oceanofpdf',
+        source: u.searchParams.get('source') || 'pdfroom',
         url: u.searchParams.get('url') || '',
-        format: u.searchParams.get('format') || 'pdf'
+        format: u.searchParams.get('format') || 'pdf',
+        title: u.searchParams.get('title') || '',
+        adult: u.searchParams.get('adult') === '1',
+        allowFallback: u.searchParams.get('fallback') === '1'
       });
+      if (got.format === 'html' && Array.isArray(got.chapters) && u.searchParams.get('download') !== '1') {
+        return sendJSON(res, 200, { ok: true, format: 'html', title: got.title, chapters: got.chapters });
+      }
       const dlMode = u.searchParams.get('download') === '1';
       const safeSlug = String(got.title || 'book').replace(/[^a-z0-9._-]+/gi, '_') + '.' + (got.format || 'pdf');
       res.writeHead(200, {
         'Content-Type': got.mime || 'application/pdf',
         'Content-Length': got.buf.length,
         'Content-Disposition': (dlMode ? 'attachment' : 'inline') + '; filename="' + safeSlug + '"',
+        'X-Book-Format': String(got.format || 'pdf'),
         'Cache-Control': 'no-store',
         'Access-Control-Allow-Origin': '*'
       });
@@ -3804,23 +3812,39 @@ async function handle(req, res){
     try {
       const books = require('./books');
       const offlineId = String(u.searchParams.get('offlineId') || '').replace(/[^a-f0-9]/gi, '');
-      let buf = null, title = 'EPUB Book';
+      let buf = null, title = 'EPUB Book', chapters = [];
       if (offlineId) {
         const it = dl().get(offlineId);
         if (!it || it.kind !== 'book') return sendJSON(res, 404, { ok: false, error: 'Offline book not found' });
-        const fpath = require('path').join(dl().ROOT, it.id, dl().extFor(it) === '.epub' ? 'media.epub' : 'media.pdf');
-        buf = await require('fs').promises.readFile(fpath);
+        const fsp = require('fs').promises;
+        const pth = require('path');
+        const chapJsonPath = pth.join(dl().ROOT, it.id, 'chapters.json');
         title = it.title || title;
+        try {
+          const rawChap = await fsp.readFile(chapJsonPath, 'utf8');
+          const parsed = JSON.parse(rawChap);
+          if (Array.isArray(parsed) && parsed.length) chapters = parsed;
+        } catch (e) {}
+        if (!chapters.length) {
+          const ext = dl().extFor(it);
+          const fpath = pth.join(dl().ROOT, it.id, 'media' + (ext === '.epub' ? '.epub' : ext === '.html' ? '.html' : '.pdf'));
+          buf = await fsp.readFile(fpath);
+        }
       } else {
         const got = await books.resolveAndFetchBook({
           source: u.searchParams.get('source') || 'oceanofpdf',
           url: u.searchParams.get('url') || '',
-          format: 'epub'
+          format: u.searchParams.get('format') || 'epub',
+          title: u.searchParams.get('title') || '',
+          adult: u.searchParams.get('adult') === '1'
         });
         buf = got.buf;
         title = got.title || title;
+        if (got.format === 'html' && Array.isArray(got.chapters)) chapters = got.chapters;
       }
-      const chapters = books.parseEpubChapters(buf);
+      if (!chapters.length && buf) {
+        chapters = books.parseEpubChapters(buf);
+      }
       return sendJSON(res, 200, { ok: chapters.length > 0, title, chapters });
     } catch (e) {
       return sendJSON(res, 422, { ok: false, error: String((e && e.message) || e), chapters: [] });

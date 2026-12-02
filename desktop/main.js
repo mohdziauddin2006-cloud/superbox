@@ -641,6 +641,349 @@ global.__superboxEmbedExtract = extractFromEmbedWindow;
 global.__superboxChromiumFetch = chromiumFetch;
 global.__superboxFetchHtml = fetchHtmlViaElectron;
 
+/* ---------------------------------------------------------------------------
+   DEDICATED BOOKS SESSION & OFFSCREEN RESOLVER (persist:sb-books)
+   --------------------------------------------------------------------------- */
+const BOOKS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+const BOOKS_BAD_EXT_RE = /\.(?:exe|bat|cmd|msi|scr|vbs|vbe|ps1|js|jse|wsf|com|pif|jar|dll|sys|lnk|hta)(?:[?#"]|$)/i;
+let booksSession = null;
+let booksProxyCfg = { mode: 'direct' };
+const bookCaptureJobs = new Map();
+const bookDownloadHandlers = new Map();
+
+function getBooksSession() {
+  if (booksSession) return booksSession;
+  booksSession = session.fromPartition('persist:sb-books');
+  try { booksSession.setCertificateVerifyProc(function (_req, cb) { cb(0); }); } catch (e) {}
+  try { booksSession.setPermissionRequestHandler(function (_wc, _perm, cb) { cb(true); }); } catch (e) {}
+  try { booksSession.setUserAgent(BOOKS_UA); } catch (e) {}
+  try { booksSession.setProxy(booksProxyCfg).catch(function () {}); } catch (e) {}
+
+  booksSession.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, function (d, cb) {
+    try {
+      const u = String(d.url || '');
+      if (isBlockedUrl(u)) return cb({ cancel: true });
+      const job = d.webContentsId != null ? bookCaptureJobs.get(d.webContentsId) : null;
+      if (job && /^https?:/i.test(u) && !BOOKS_BAD_EXT_RE.test(u)) {
+        if (/\.(?:pdf|epub)(?:[?#]|$)|Fetching_Resource\.php|openpdfs\.org\/[^/]+\.pdf/i.test(u)) {
+          job.onDirectUrl(u, '');
+        }
+      }
+    } catch (e) {}
+    cb({ cancel: false });
+  });
+
+  booksSession.webRequest.onHeadersReceived({ urls: ['<all_urls>'] }, function (d, cb) {
+    try {
+      const job = d.webContentsId != null ? bookCaptureJobs.get(d.webContentsId) : null;
+      const u = String(d.url || '');
+      const st = d.statusCode || 0;
+      if (job && st >= 200 && st < 400 && /^https?:/i.test(u) && !BOOKS_BAD_EXT_RE.test(u)) {
+        const hh = d.responseHeaders || {};
+        let ct = '', cd = '';
+        Object.keys(hh).forEach(function (k) {
+          const lk = k.toLowerCase();
+          const v = Array.isArray(hh[k]) ? hh[k][0] : hh[k];
+          if (lk === 'content-type') ct = String(v || '');
+          if (lk === 'content-disposition') cd = String(v || '');
+        });
+        const isDocCt = /application\/(?:pdf|epub\+zip)/i.test(ct) ||
+          (/application\/octet-stream/i.test(ct) && /\.(?:pdf|epub)|filename=/i.test(u + ' ' + cd));
+        const isDocUrl = /\.(?:pdf|epub)(?:[?#]|$)|Fetching_Resource\.php/i.test(u) && !/text\/html/i.test(ct);
+        if (isDocCt || isDocUrl) {
+          job.onDirectUrl(u, ct, cd);
+        }
+      }
+    } catch (e) {}
+    cb({});
+  });
+
+  booksSession.on('will-download', function (_event, item, webContents) {
+    try {
+      const wcId = webContents && !webContents.isDestroyed() ? webContents.id : -1;
+      const dlHandler = bookDownloadHandlers.get(wcId);
+      if (!dlHandler) {
+        try { item.cancel(); } catch (e) {}
+        return;
+      }
+      dlHandler(item);
+    } catch (e) {
+      try { item.cancel(); } catch (e2) {}
+    }
+  });
+
+  return booksSession;
+}
+
+function hasVerifiedBookMagic(buf, url, fileName) {
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
+  if (b.length < 8192) return null;
+  if (BOOKS_BAD_EXT_RE.test(String(url || '') + ' ' + String(fileName || ''))) return null;
+  let start = 0;
+  while (start < Math.min(16, b.length) && (b[start] === 0x20 || b[start] === 0x09 || b[start] === 0x0a || b[start] === 0x0d || b[start] === 0xef || b[start] === 0xbb || b[start] === 0xbf)) {
+    start++;
+  }
+  const head = b.subarray(start, Math.min(b.length, start + 16)).toString('latin1');
+  if (head.startsWith('%PDF-')) return { format: 'pdf', mimeType: 'application/pdf' };
+  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04) {
+    return { format: 'epub', mimeType: 'application/epub+zip' };
+  }
+  return null;
+}
+
+async function booksFetch(targetUrl, opts) {
+  opts = opts || {};
+  await app.whenReady();
+  const ses = getBooksSession();
+  const timeoutMs = Math.max(2500, Math.min(60000, Number(opts.timeoutMs) || 25000));
+  const ac = new AbortController();
+  const tm = setTimeout(function () { ac.abort(new Error('booksFetch timeout')); }, timeoutMs);
+  const hdrs = Object.assign({ 'User-Agent': BOOKS_UA }, opts.headers || {});
+  if (opts.referer && !hdrs.Referer && !hdrs.referer) hdrs.Referer = String(opts.referer);
+  try {
+    const init = {
+      method: opts.method || 'GET',
+      headers: hdrs,
+      redirect: 'follow',
+      signal: ac.signal
+    };
+    if (opts.body !== undefined) init.body = opts.body;
+    const res = await ses.fetch(targetUrl, init);
+    const buf = Buffer.from(await res.arrayBuffer());
+    const outHdrs = {};
+    try { res.headers.forEach(function (v, k) { outHdrs[k.toLowerCase()] = v; }); } catch (e) {}
+    return { ok: res.ok, status: res.status, url: res.url || targetUrl, headers: outHdrs, buf: buf };
+  } finally {
+    clearTimeout(tm);
+  }
+}
+
+async function electronFetchHtml(targetUrl, opts) {
+  opts = opts || {};
+  await app.whenReady();
+  const ses = getBooksSession();
+  const timeoutMs = Math.max(3000, Math.min(18000, Number(opts.timeoutMs) || 10000));
+  const waitMs = Math.max(0, Math.min(4000, Number(opts.waitMs) || 400));
+  return new Promise(function (resolve) {
+    let winOff = null;
+    let settled = false;
+    let timer = null;
+    const finish = async function (res) {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      let cookies = '';
+      try {
+        const list = await ses.cookies.get({ url: (res && res.finalUrl) || targetUrl });
+        cookies = list.map(function (c) { return c.name + '=' + (c.value || ''); }).join('; ');
+      } catch (e) {}
+      if (winOff && !winOff.isDestroyed()) {
+        try { winOff.destroy(); } catch (e) {}
+      }
+      resolve(Object.assign({ ok: false, status: 0, finalUrl: targetUrl, html: '', cookies: cookies, blocked: false }, res || {}, { cookies: cookies }));
+    };
+    try {
+      winOff = new BrowserWindow({
+        width: 1280, height: 820, show: false, skipTaskbar: true,
+        webPreferences: {
+          session: ses,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          autoplayPolicy: 'user-gesture-required',
+          backgroundThrottling: false,
+          spellcheck: false
+        }
+      });
+      try { winOff.setAudioMuted(true); } catch (e) {}
+      try { winOff.webContents.setAudioMuted(true); } catch (e) {}
+      winOff.webContents.setWindowOpenHandler(function () { return { action: 'deny' }; });
+      timer = setTimeout(function () { finish({ ok: false, status: 408, error: 'timeout' }); }, timeoutMs);
+
+      winOff.webContents.on('did-finish-load', function () {
+        setTimeout(async function () {
+          if (settled || !winOff || winOff.isDestroyed()) return;
+          try {
+            if (opts.clickSelector) {
+              const selJson = JSON.stringify(String(opts.clickSelector));
+              await winOff.webContents.executeJavaScript(
+                '(function(){try{var el=document.querySelector(' + selJson + ');if(el&&el.click)el.click();}catch(e){}})()'
+              ).catch(function () {});
+              await new Promise(function (r) { setTimeout(r, 450); });
+            }
+            if (opts.waitSelector) {
+              const wJson = JSON.stringify(String(opts.waitSelector));
+              const deadline = Date.now() + Math.min(3500, Math.max(500, timeoutMs - 2000));
+              while (Date.now() < deadline && !settled && winOff && !winOff.isDestroyed()) {
+                const found = await winOff.webContents.executeJavaScript('!!document.querySelector(' + wJson + ')').catch(function () { return false; });
+                if (found) break;
+                await new Promise(function (r) { setTimeout(r, 200); });
+              }
+            }
+            const finalUrl = winOff.webContents.getURL() || targetUrl;
+            const html = await winOff.webContents.executeJavaScript('document.documentElement ? document.documentElement.outerHTML : ""');
+            const txt = String(html || '');
+            const isGate = /just a moment|cf-chl|verify you are human|challenge-platform\/h\/|attention required/i.test(txt.slice(0, 4500));
+            if (isGate || txt.length < 240) {
+              finish({ ok: false, status: 403, finalUrl: finalUrl, html: '', blocked: isGate });
+              return;
+            }
+            finish({ ok: true, status: 200, finalUrl: finalUrl, html: txt, blocked: false });
+          } catch (err) {
+            finish({ ok: false, status: 500, error: String((err && err.message) || err) });
+          }
+        }, waitMs);
+      });
+      winOff.webContents.on('did-fail-load', function (_e, code, desc) {
+        if (code !== -3) finish({ ok: false, status: 0, error: desc || ('load failed ' + code) });
+      });
+      const loadOpts = opts.referer ? { httpReferrer: String(opts.referer) } : undefined;
+      winOff.loadURL(targetUrl, loadOpts).catch(function (e) {
+        finish({ ok: false, status: 0, error: String((e && e.message) || e) });
+      });
+    } catch (e) {
+      finish({ ok: false, status: 0, error: String((e && e.message) || e) });
+    }
+  });
+}
+
+async function electronCaptureFile(pageUrl, opts) {
+  opts = opts || {};
+  await app.whenReady();
+  const ses = getBooksSession();
+  const timeoutMs = Math.max(5000, Math.min(45000, Number(opts.timeoutMs) || 25000));
+  return new Promise(function (resolve) {
+    let winOff = null;
+    let wcId = -1;
+    let settled = false;
+    let timer = null;
+    let directTried = false;
+    let tempFiles = [];
+
+    const finish = function (res) {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (wcId >= 0) {
+        bookCaptureJobs.delete(wcId);
+        bookDownloadHandlers.delete(wcId);
+      }
+      if (winOff && !winOff.isDestroyed()) {
+        try { winOff.destroy(); } catch (e) {}
+      }
+      tempFiles.forEach(function (tf) {
+        try { fs.unlinkSync(tf); } catch (e) {}
+      });
+      resolve(res || { ok: false, error: 'capture failed' });
+    };
+
+    try {
+      winOff = new BrowserWindow({
+        width: 1280, height: 820, show: false, skipTaskbar: true,
+        webPreferences: {
+          session: ses,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          autoplayPolicy: 'user-gesture-required',
+          backgroundThrottling: false,
+          spellcheck: false
+        }
+      });
+      wcId = winOff.webContents.id;
+      try { winOff.setAudioMuted(true); } catch (e) {}
+      try { winOff.webContents.setAudioMuted(true); } catch (e) {}
+      winOff.webContents.setWindowOpenHandler(function () { return { action: 'deny' }; });
+
+      timer = setTimeout(function () {
+        finish({ ok: false, error: 'Book capture timeout' });
+      }, timeoutMs);
+
+      bookCaptureJobs.set(wcId, {
+        onDirectUrl: async function (candUrl, ct, cd) {
+          if (settled || directTried) return;
+          directTried = true;
+          try {
+            const got = await booksFetch(candUrl, { referer: opts.referer || pageUrl, timeoutMs: Math.max(15000, timeoutMs - 2000) });
+            const magic = got.ok ? hasVerifiedBookMagic(got.buf, got.url, cd) : null;
+            if (magic) {
+              finish({
+                ok: true,
+                buffer: got.buf,
+                mimeType: magic.mimeType,
+                format: magic.format,
+                fileName: (cd && /filename="?([^";]+)"?/i.test(cd) && cd.match(/filename="?([^";]+)"?/i)[1]) || ('book.' + magic.format),
+                directUrl: got.url || candUrl,
+                headers: { Referer: opts.referer || pageUrl, 'User-Agent': BOOKS_UA }
+              });
+              return;
+            }
+          } catch (e) {}
+          directTried = false;
+        }
+      });
+
+      bookDownloadHandlers.set(wcId, function (item) {
+        const fname = String(item.getFilename() || 'book.pdf');
+        if (BOOKS_BAD_EXT_RE.test(fname)) {
+          try { item.cancel(); } catch (e) {}
+          return;
+        }
+        const tmp = path.join(os.tmpdir(), 'sb-book-' + Date.now() + '-' + crypto.randomBytes(4).toString('hex') + path.extname(fname || '.bin'));
+        tempFiles.push(tmp);
+        item.setSavePath(tmp);
+        item.once('done', function (_ev, state) {
+          if (settled) return;
+          if (state !== 'completed') return;
+          try {
+            const buf = fs.readFileSync(tmp);
+            const magic = hasVerifiedBookMagic(buf, item.getURL(), fname);
+            if (!magic) return;
+            finish({
+              ok: true,
+              buffer: buf,
+              mimeType: magic.mimeType,
+              format: magic.format,
+              fileName: fname,
+              directUrl: item.getURL() || pageUrl,
+              headers: { Referer: pageUrl, 'User-Agent': BOOKS_UA }
+            });
+          } catch (e) {}
+        });
+      });
+
+      winOff.webContents.on('did-finish-load', async function () {
+        if (settled || !winOff || winOff.isDestroyed()) return;
+        if (opts.triggerJs) {
+          setTimeout(async function () {
+            if (settled || !winOff || winOff.isDestroyed()) return;
+            try {
+              await winOff.webContents.executeJavaScript(String(opts.triggerJs), true);
+            } catch (e) {}
+          }, 350);
+        }
+      });
+      winOff.webContents.on('did-fail-load', function (_e, code) {
+        if (code !== -3 && !directTried) {
+          // Wait briefly in case will-download was triggered by navigation
+          setTimeout(function () { if (!settled && !directTried) finish({ ok: false, error: 'load failed ' + code }); }, 1500);
+        }
+      });
+
+      const loadOpts = opts.referer ? { httpReferrer: String(opts.referer) } : undefined;
+      winOff.loadURL(pageUrl, loadOpts).catch(function (e) {
+        if (!directTried) finish({ ok: false, error: String((e && e.message) || e) });
+      });
+    } catch (e) {
+      finish({ ok: false, error: String((e && e.message) || e) });
+    }
+  });
+}
+
+global.__superboxBooksFetch = booksFetch;
+global.__superboxElectronFetchHtml = electronFetchHtml;
+global.__superboxElectronCaptureFile = electronCaptureFile;
+
 /* Cloudflare challenge sniff: Electron's own network stack sees every
    subframe response, so a challenged embed (403/503 + cf-mitigated, or a
    turnstile challenge-platform load) is reported to the renderer BEFORE the
@@ -796,10 +1139,14 @@ app.whenReady().then(function () {
     lastRouteKey = key;
     shieldDirect = direct;
     try {
-      session.defaultSession.setProxy(direct
+      const nextProxyCfg = direct
         ? { mode: 'direct' }
-        : { proxyRules: rules, proxyBypassRules: SHIELD_BYPASS }
-      ).then(function () {
+        : { proxyRules: rules, proxyBypassRules: SHIELD_BYPASS };
+      booksProxyCfg = nextProxyCfg;
+      if (booksSession) {
+        try { booksSession.setProxy(nextProxyCfg).catch(function () {}); } catch (e2) {}
+      }
+      session.defaultSession.setProxy(nextProxyCfg).then(function () {
         logLine('INFO', direct ? 'Chromium session switched to direct routing'
           : (relayProxy ? 'Chromium session routed through regional exit ' + relayProxy
             : 'Chromium session routed through SuperBox Shield'));
@@ -821,10 +1168,11 @@ app.whenReady().then(function () {
     const bootRelay = (bootOn && bootStatus.mode === 'relay' && bootStatus.proxy) ? bootStatus.proxy : '';
     lastRouteKey = bootOn ? (bootRelay || 'shield') : 'direct';
     shieldDirect = !bootOn;
-    session.defaultSession.setProxy(bootOn
+    const bootProxyCfg = bootOn
       ? { proxyRules: bootRelay ? rulesForProxy(bootRelay) : SHIELD_PROXY_RULES, proxyBypassRules: SHIELD_BYPASS }
-      : { mode: 'direct' }
-    ).then(function () {
+      : { mode: 'direct' };
+    booksProxyCfg = bootProxyCfg;
+    session.defaultSession.setProxy(bootProxyCfg).then(function () {
       logLine('INFO', bootOn ? 'Chromium session routed through SuperBox Shield' : 'Chromium session booted direct until Shield is ready');
     }).catch(function (e) {
       logLine('ERROR', 'session proxy failed: ' + String((e && e.message) || e));

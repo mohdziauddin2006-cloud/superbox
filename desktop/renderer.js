@@ -7864,7 +7864,7 @@
 
     var acts = el('div', 'dl-done-actions');
     var isReadingKind = item.kind === 'reading' || item.kind === 'book';
-    var play = el('button', 'dl-act go', isReadingKind ? '\u25B6 Read' : '\u25B6 Play');
+    var play = el('button', 'dl-act go', item.kind === 'book' ? '\u25B6 Read Offline' : (isReadingKind ? '\u25B6 Read' : '\u25B6 Play'));
     play.type = 'button'; play.onclick = function () { playOffline(item); };
     var del = el('button', 'dl-act danger', 'Delete');
     del.type = 'button'; del.onclick = function () { openDlConfirm(item); };

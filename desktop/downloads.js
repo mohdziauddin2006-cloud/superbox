@@ -24,7 +24,7 @@ const MIME = {
   '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.opus': 'audio/opus',
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
   '.gif': 'image/gif', '.json': 'application/json; charset=utf-8',
-  '.pdf': 'application/pdf', '.epub': 'application/epub+zip'
+  '.pdf': 'application/pdf', '.epub': 'application/epub+zip', '.html': 'text/html; charset=utf-8'
 };
 
 function dataRoot() {
@@ -174,6 +174,7 @@ function extFor(item) {
   if (item && item.kind === 'book') {
     const fmt = String(item.format || '').toLowerCase();
     if (fmt === 'epub' || /\.epub(?:[?#]|$)/i.test(String(item.url || ''))) return '.epub';
+    if (fmt === 'html') return '.html';
     return '.pdf';
   }
   const ct = String((item && item.type) || '').toLowerCase();
@@ -2006,7 +2007,8 @@ async function startBook(opts) {
   const bookUrl = String(o.url || o.bookUrl || '').trim();
   if (!/^https?:\/\//i.test(bookUrl)) throw new Error('Book download requires a valid http(s) URL');
   const adultFlag = !!o.adult;
-  const fmt = String(o.format || 'PDF').toLowerCase() === 'epub' ? 'epub' : 'pdf';
+  const rawFmt = String(o.format || 'PDF').toLowerCase();
+  const fmt = rawFmt === 'epub' ? 'epub' : (rawFmt === 'html' ? 'html' : 'pdf');
   const existing = Array.from(state.items.values()).find(
     (x) => x.kind === 'book' &&
       String(x.url || '') === bookUrl &&
@@ -2060,16 +2062,21 @@ async function downloadBook(it, gen) {
     source: it.source,
     url: it.url,
     format: it.format,
-    title: it.title
+    title: it.title,
+    adult: !!it.adult,
+    allowFallback: true
   });
   if (it._paused || it._gen !== gen) throw Object.assign(new Error('Paused'), { code: 'PAUSED' });
   it.format = got.format || it.format || 'pdf';
-  it.type = got.mime || (it.format === 'epub' ? 'application/epub+zip' : 'application/pdf');
+  it.type = got.mime || (it.format === 'epub' ? 'application/epub+zip' : it.format === 'html' ? 'text/html; charset=utf-8' : 'application/pdf');
   it.quality = it.format.toUpperCase() + (it.source ? (' · ' + it.source) : '');
   const dir = itemDir(it.id);
   ensureDir(dir);
   const outPath = path.join(dir, 'media' + extFor(it));
   writeAtomic(outPath, got.buf);
+  if (got.format === 'html' && Array.isArray(got.chapters)) {
+    writeAtomic(path.join(dir, 'chapters.json'), JSON.stringify(got.chapters));
+  }
   it.total = got.buf.length;
   it.received = got.buf.length;
 }

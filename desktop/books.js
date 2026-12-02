@@ -3,8 +3,9 @@
 const zlib = require('zlib');
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
-const SOURCE_TIMEOUT_MS = 8000;
-const HARD_BROWSE_DEADLINE_MS = 9000;
+const FILE_CACHE_TTL_MS = 3 * 60 * 1000;
+const SOURCE_TIMEOUT_MS = 9500;
+const HARD_BROWSE_DEADLINE_MS = 11000;
 const MIN_BOOK_BYTES = 8192;
 
 const USER_AGENTS = [
@@ -18,14 +19,23 @@ const PROVIDERS = [
   { id: 'pdfroom', name: 'PDF Room', base: 'https://pdfroom.com' },
   { id: 'pdfdrive', name: 'PDF Drive', base: 'https://pdfdrive.com.co' },
   { id: 'oceanofpdf', name: 'OceanofPDF', base: 'https://oceanofpdf.com' },
-  { id: 'readanybook', name: 'ReadAnyBook', base: 'https://lib.readanybook.com' }
+  { id: 'readanybook', name: 'ReadAnyBook', base: 'https://lib.readanybook.com/en/' }
+];
+
+const PDFROOM_NORMAL_CATS = ['fiction', 'non-fiction', 'self-help', 'comics', 'manga'];
+const PDFROOM_ADULT_CATS = [
+  { id: 'porn-comics', path: '/category/porn-comics', label: 'Porn Comics' },
+  { id: 'erotica', path: '/category/erotica', label: 'Erotica' },
+  { id: 'velamma', path: '/category/velamma/new', label: 'Velamma' }
 ];
 
 const BAD_EXT_RE = /\.(?:exe|bat|cmd|msi|scr|vbs|vbe|ps1|js|jse|wsf|com|pif|jar|dll|sys|lnk|hta)(?:[?#"]|$)/i;
-const NSFW_BOOK_RE = /\b(?:erotica|erotic|nsfw|18\+|xxx|porn|hentai|smut|kamasutra|kama\s+sutra|bdsm|fetish|playboy|penthouse|adult\s+only|explicit\s+sex|sex\s+positions|naughty\s+or\s+nice|shamelessly|dark\s+erotica|sex\s+stories)\b/i;
+const ZIP_EXEC_RE = /\.(?:exe|bat|cmd|msi|scr|vbs|vbe|ps1|jse|wsf|com|pif|jar|dll|sys|lnk|hta|sh|appimage|dmg|pkg|deb|rpm)$/i;
+const NSFW_BOOK_RE = /\b(?:erotica|erotic|nsfw|18\+|xxx|porn|porn\s*comics?|velamma|savita\s*bhabhi|hentai|smut|kamasutra|kama\s+sutra|bdsm|fetish|playboy|penthouse|adult\s+only|explicit\s+sex|sex\s+positions|naughty\s+or\s+nice|shamelessly|dark\s+erotica|sex\s+stories|incognitymous)\b/i;
 
 const browseCache = new Map();
 const detailCache = new Map();
+const fileCache = new Map();
 
 function pickUA(idx) {
   return USER_AGENTS[Math.abs(Number(idx) || 0) % USER_AGENTS.length];
@@ -66,6 +76,12 @@ function decodeHtml(str) {
     .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10) || 32));
 }
 
+function escapeHtml(str) {
+  return String(str == null ? '' : str).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
 function stripTags(html) {
   return decodeHtml(String(html || '').replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, ' '))
     .replace(/\s+/g, ' ')
@@ -81,8 +97,8 @@ function absUrl(raw, base) {
 }
 
 function isCfGate(html) {
-  const s = String(html || '').slice(0, 4500);
-  return /just a moment|cf-chl|verify you are human|challenge-platform\/h\/|attention required/i.test(s);
+  const s = String(html || '').slice(0, 5000);
+  return /just a moment|cf-chl|verify you are human|performing security verification|challenge-platform\/h\/|attention required/i.test(s);
 }
 
 function isAdultEntry(item) {
@@ -123,7 +139,7 @@ async function httpRequest(url, opts) {
       if (dispatcher) init.dispatcher = dispatcher;
       const res = await fetch(url, init);
       clearTimeout(timer);
-      if (res.status === 403 || res.status === 503) {
+      if (res.status === 403 || res.status === 503 || res.status === 522) {
         lastErr = Object.assign(new Error('HTTP ' + res.status), { status: res.status });
         continue;
       }
@@ -136,19 +152,67 @@ async function httpRequest(url, opts) {
   throw lastErr || new Error('Book request failed');
 }
 
-async function fetchHtml(url, referer) {
-  try {
-    const res = await httpRequest(url, { referer, timeoutMs: SOURCE_TIMEOUT_MS });
-    if (res.ok) {
-      const text = await res.text();
-      if (!isCfGate(text)) return text;
-    }
-  } catch (e) {
-    // Fall through to Electron native Chromium fetch when Node fetch is blocked
+async function fetchBinaryViaSession(url, opts) {
+  const o = opts || {};
+  if (typeof global.__superboxBooksFetch === 'function') {
+    const r = await global.__superboxBooksFetch(url, {
+      method: o.method || 'GET',
+      headers: o.headers,
+      body: o.body,
+      referer: o.referer,
+      timeoutMs: o.timeoutMs || 35000
+    });
+    return r;
+  }
+  const res = await httpRequest(url, o);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const hdrs = {};
+  try { res.headers.forEach((v, k) => { hdrs[k.toLowerCase()] = v; }); } catch (e) {}
+  return { ok: res.ok, status: res.status, url: res.url || url, headers: hdrs, buf };
+}
+
+async function fetchHtml(url, referer, opts) {
+  const o = opts || {};
+  if (typeof global.__superboxBooksFetch === 'function' && !o.forceBrowser) {
+    try {
+      const r = await global.__superboxBooksFetch(url, {
+        referer,
+        timeoutMs: o.timeoutMs || SOURCE_TIMEOUT_MS,
+        headers: { 'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8' }
+      });
+      if (r && r.ok && r.buf && r.buf.length > 200) {
+        const txt = r.buf.toString('utf8');
+        if (!isCfGate(txt)) return txt;
+      }
+    } catch (e) {}
   }
 
-  if (typeof global.__superboxFetchHtml === 'function') {
-    const off = await global.__superboxFetchHtml(url, { referer, timeoutMs: SOURCE_TIMEOUT_MS });
+  if (!o.forceBrowser) {
+    try {
+      const res = await httpRequest(url, { referer, timeoutMs: o.timeoutMs || SOURCE_TIMEOUT_MS });
+      if (res.ok) {
+        const text = await res.text();
+        if (!isCfGate(text) && text.length > 200) return text;
+      }
+    } catch (e) {}
+  }
+
+  if (typeof global.__superboxElectronFetchHtml === 'function') {
+    const off = await global.__superboxElectronFetchHtml(url, {
+      referer,
+      timeoutMs: o.timeoutMs || SOURCE_TIMEOUT_MS,
+      waitSelector: o.waitSelector,
+      waitMs: o.waitMs,
+      clickSelector: o.clickSelector
+    });
+    if (off && off.ok && off.html && !off.blocked && !isCfGate(off.html)) {
+      return off.html;
+    }
+    if (off && off.blocked) {
+      throw Object.assign(new Error('Cloudflare anti-bot challenge active'), { blocked: true });
+    }
+  } else if (typeof global.__superboxFetchHtml === 'function') {
+    const off = await global.__superboxFetchHtml(url, { referer, timeoutMs: o.timeoutMs || SOURCE_TIMEOUT_MS });
     if (off && off.ok && off.html && !off.blocked && !isCfGate(off.html)) {
       return off.html;
     }
@@ -164,49 +228,61 @@ function attrOf(tag, name) {
   return m ? decodeHtml(m[1] || m[2] || m[3] || '').trim() : '';
 }
 
-function firstImgSrc(block, base) {
+function bestSrcsetUrl(srcset, base) {
+  if (!srcset) return '';
+  let best = '';
+  let bestW = -1;
+  String(srcset).split(',').forEach((part) => {
+    const toks = part.trim().split(/\s+/);
+    if (!toks[0]) return;
+    const w = toks[1] ? (parseInt(toks[1], 10) || 0) : 0;
+    const u = absUrl(toks[0], base);
+    if (u && w >= bestW) {
+      bestW = w;
+      best = u;
+    }
+  });
+  return best;
+}
+
+function firstImgSrc(block, base, preferHighRes) {
   const imgRe = /<img\b[^>]*>/gi;
   let m;
   while ((m = imgRe.exec(String(block || '')))) {
     const tag = m[0];
-    const cand = attrOf(tag, 'data-src') || attrOf(tag, 'data-lazy-src') || attrOf(tag, 'data-original') || attrOf(tag, 'src');
+    const srcset = attrOf(tag, 'data-srcset') || attrOf(tag, 'srcset');
+    const hi = preferHighRes ? bestSrcsetUrl(srcset, base) : '';
+    const cand = hi || attrOf(tag, 'data-src') || attrOf(tag, 'data-lazy-src') || attrOf(tag, 'data-original') || attrOf(tag, 'src');
     const u = absUrl(cand, base);
-    if (u && !/pixel|spacer|1x1|avatar|logo|icon|pdfroom3\.svg/i.test(u)) return u;
+    if (u && !/pixel|spacer|1x1|avatar|logo|icon|pdfroom3\.svg|blank\.gif/i.test(u)) return u;
   }
   return '';
 }
 
 /* ---------------------------------------------------------------- adapters */
 
-async function browsePdfRoom(q, page, adult) {
-  const p = Math.max(1, Number(page) || 1);
-  const base = 'https://pdfroom.com';
-  const queryText = q || (adult ? 'erotica' : (p > 1 ? 'book' : ''));
-  const url = queryText
-    ? (base + '/search?query=' + encodeURIComponent(queryText) + (p > 1 ? ('&page=' + p) : ''))
-    : (base + '/');
-  const html = await fetchHtml(url, base + '/');
+function parsePdfRoomCards(html, base, limit) {
   const items = [];
   const seen = new Set();
-
   const cardRe = /<div class="flex flex-col md:flex-row">([\s\S]*?)(?=<div class="flex flex-col md:flex-row">|<nav role="navigation"|<footer|$)/gi;
   let m;
-  while ((m = cardRe.exec(html)) && items.length < 24) {
+  while ((m = cardRe.exec(html)) && items.length < (limit || 30)) {
     const block = m[1];
-    const lm = /<a\b[^>]*href="(https:\/\/pdfroom\.com\/books\/[^"]+)"[^>]*title="([^"]*)"/i.exec(block)
-      || /<a\b[^>]*href="([^"]*\/books\/[^"]+)"[^>]*>[\s\S]*?<h4[^>]*>([\s\S]*?)<\/h4>/i.exec(block);
+    const lm = /<a\b[^>]*href="(https?:\/\/pdfroom\.com\/books\/[^"]+)"[^>]*title="([^"]*)"/i.exec(block)
+      || /<a\b[^>]*href="([^"]*\/books\/[^"]+)"[^>]*>[\s\S]*?<h4[^>]*>([\s\S]*?)<\/h4>/i.exec(block)
+      || /<a\b[^>]*href="([^"]*\/books\/[^"]+)"[^>]*>/i.exec(block);
     if (!lm) continue;
     const itemUrl = absUrl(lm[1], base);
     if (!itemUrl || seen.has(itemUrl)) continue;
     const h4M = /<h4[^>]*>([\s\S]*?)<\/h4>/i.exec(block);
-    const title = stripTags(h4M ? h4M[1] : lm[2]);
+    const title = stripTags(h4M ? h4M[1] : (lm[2] || ''));
     if (!title || title.length < 2) continue;
     seen.add(itemUrl);
 
-    const cover = firstImgSrc(block, base);
+    const cover = firstImgSrc(block, base, false);
     const tagMatches = [...block.matchAll(/category\/[^"]+">\s*\+?\s*([^<]+)<\/a>/gi)].map((x) => stripTags(x[1]));
-    const metaM = /text-gray-500[^>]*>([\s\S]*?)<\/p>/i.exec(block);
-    const meta = metaM ? stripTags(metaM[1]) : tagMatches.slice(0, 3).join(' · ');
+    const metaM = /text-gray-(?:500|600|700|800|900)[^>]*>([\s\S]*?)<\/p>/i.exec(block);
+    const meta = metaM ? stripTags(metaM[1]).replace(/\s*·\s*Submitted by.*$/i, '').replace(/\s*•\s*Submitted by.*$/i, '').trim() : tagMatches.slice(0, 3).join(' · ');
 
     items.push({
       id: Buffer.from(itemUrl).toString('base64url'),
@@ -219,23 +295,124 @@ async function browsePdfRoom(q, page, adult) {
       format: 'PDF',
       formats: ['PDF'],
       tags: tagMatches,
-      genre: meta || 'PDF · PDF Room',
+      genre: meta || tagMatches.slice(0, 3).join(' · ') || 'PDF · PDF Room',
       ref: base + '/'
     });
   }
   return items;
 }
 
+async function browsePdfRoom(q, page, adult, category) {
+  const p = Math.max(1, Number(page) || 1);
+  const base = 'https://pdfroom.com';
+  const cat = String(category || '').toLowerCase().trim();
+
+  if (adult) {
+    if (q) {
+      const searchUrl = base + '/search?query=' + encodeURIComponent(q) + (p > 1 ? ('&page=' + p) : '');
+      const html = await fetchHtml(searchUrl, base + '/');
+      let list = parsePdfRoomCards(html, base, 30);
+      const adultFiltered = list.filter((it) => isAdultEntry(it));
+      if (adultFiltered.length >= 2) return adultFiltered;
+      return list;
+    }
+    const targetCat = PDFROOM_ADULT_CATS.find((c) => c.id === cat || ('pdfroom-' + c.id) === cat);
+    if (targetCat) {
+      const html = await fetchHtml(base + targetCat.path + '?page=' + p, base + '/');
+      return parsePdfRoomCards(html, base, 30).map((it) => Object.assign(it, {
+        genre: targetCat.label + (it.genre ? (' · ' + it.genre) : ''),
+        adult: true
+      }));
+    }
+    const settled = await Promise.allSettled(
+      PDFROOM_ADULT_CATS.map(async (c) => {
+        const html = await fetchHtml(base + c.path + '?page=' + p, base + '/');
+        return parsePdfRoomCards(html, base, 14).map((it) => Object.assign(it, {
+          genre: c.label + (it.genre ? (' · ' + it.genre) : ''),
+          adult: true
+        }));
+      })
+    );
+    const merged = [];
+    const seen = new Set();
+    const lists = settled.map((r) => (r.status === 'fulfilled' ? r.value : []));
+    for (let i = 0; i < 14; i++) {
+      for (let k = 0; k < lists.length; k++) {
+        const it = lists[k][i];
+        if (it && !seen.has(it.url)) {
+          seen.add(it.url);
+          merged.push(it);
+        }
+      }
+    }
+    return merged;
+  }
+
+  let url = base + '/';
+  if (q) {
+    url = base + '/search?query=' + encodeURIComponent(q) + (p > 1 ? ('&page=' + p) : '');
+  } else if (PDFROOM_NORMAL_CATS.includes(cat)) {
+    url = base + '/category/' + cat + '?page=' + p;
+  } else if (p > 1) {
+    const rotCat = PDFROOM_NORMAL_CATS[(p - 2) % PDFROOM_NORMAL_CATS.length];
+    const catPage = Math.floor((p - 2) / PDFROOM_NORMAL_CATS.length) + 1;
+    url = base + '/category/' + rotCat + '?page=' + catPage;
+  }
+  const html = await fetchHtml(url, base + '/');
+  return parsePdfRoomCards(html, base, 30).filter((it) => !isAdultEntry(it));
+}
+
 async function detailPdfRoom(bookUrl) {
   const base = 'https://pdfroom.com';
-  const html = await fetchHtml(bookUrl, base + '/');
-  const title = stripTags((/<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html) || [])[1] || '').replace(/\s*\(PDF\)\s*$/i, '') || 'Book';
+  const html = await fetchHtml(bookUrl, base + '/', {
+    clickSelector: 'button[data-adult-confirm], form[action*="adult"] button, button.adult-continue'
+  });
+  const title = stripTags((/<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html) || [])[1] || '').replace(/\s*\(PDF\)\s*$/i, '').trim() || 'Book';
   const author = stripTags((/<h2[^>]*class="[^"]*break-words[^"]*text-xs[^"]*"[^>]*>([\s\S]*?)<\/h2>/i.exec(html) || [])[1] || '');
   const imgM = /<img[^>]+src="(https:\/\/imgproxy\d*\.pdfroom\.com\/[^"]+)"/i.exec(html);
-  const cover = imgM ? decodeHtml(imgM[1]) : firstImgSrc(html, base);
+  const cover = imgM ? decodeHtml(imgM[1]) : firstImgSrc(html, base, false);
   const descM = /<meta\s+name="description"\s+content="([^"]+)"/i.exec(html);
   const desc = descM ? decodeHtml(descM[1]) : '';
-  const files = [{ format: 'PDF', method: 'GET', url: bookUrl.replace(/\/$/, '') + '/download', resolveScript: true, referer: bookUrl }];
+
+  const files = [];
+  const seenFiles = new Set();
+  const addFile = (u, ref, method) => {
+    if (!u || seenFiles.has(u) || BAD_EXT_RE.test(u)) return;
+    seenFiles.add(u);
+    files.push({ format: 'PDF', method: method || 'GET', url: u, referer: ref || bookUrl });
+  };
+
+  // 1. Reader embed hash carries the exact signed openpdfs.org PDF URL
+  const readerRe = /edit\?mode=reader#source=([^"'&\s<>]+)/gi;
+  let rm;
+  while ((rm = readerRe.exec(html))) {
+    try {
+      const dec = decodeURIComponent(decodeHtml(rm[1]));
+      if (/^https?:\/\//i.test(dec)) addFile(dec, 'https://app.pdfroom.com/', 'GET');
+    } catch (e) {}
+  }
+
+  // 2. Direct openpdfs.org or .pdf links inside HTML
+  const directRe = /https?:\/\/(?:f\.)?openpdfs\.org\/[^"'&\s<>]+\.pdf(?:\?[^"'&\s<>]*)?/gi;
+  let dm;
+  while ((dm = directRe.exec(decodeHtml(html)))) {
+    addFile(dm[0], 'https://app.pdfroom.com/', 'GET');
+  }
+
+  // 3. Deterministic ID fallback from /books/<slug>/<bookId>
+  const idM = /\/books\/[^/]+\/([A-Za-z0-9_-]{6,24})(?:[/?#]|$)/.exec(bookUrl);
+  if (idM && idM[1]) {
+    addFile('https://f.openpdfs.org/' + idM[1] + '.pdf', 'https://app.pdfroom.com/', 'GET');
+  }
+
+  // 4. Hidden Electron window click-capture fallback
+  files.push({
+    format: 'PDF',
+    method: 'CAPTURE',
+    url: bookUrl,
+    referer: bookUrl,
+    triggerJs: '(function(){try{var a=document.querySelector("a[href*=\\"/download\\"],a[href*=\\"openpdfs.org\\"],a[href*=\\"mode=reader\\"]");if(a)a.click();}catch(e){}})()'
+  });
 
   return {
     source: 'pdfroom',
@@ -256,7 +433,7 @@ async function detailPdfRoom(bookUrl) {
 async function browsePdfDrive(q, page, adult) {
   const p = Math.max(1, Number(page) || 1);
   const base = 'https://pdfdrive.com.co';
-  const queryText = q || (adult ? 'romance' : '');
+  const queryText = q || (adult ? 'erotica romance' : '');
   let url = base + '/';
   if (queryText) {
     url = p === 1
@@ -268,7 +445,7 @@ async function browsePdfDrive(q, page, adult) {
   const html = await fetchHtml(url, base + '/');
   const items = [];
   const seen = new Set();
-  const cardRe = /<div class="bav bav1">([\s\S]*?)<\/a>\s*<\/div>/gi;
+  const cardRe = /<div class="bav bav1">([\s\S]*?)(?=<div class="bav bav1">|<div class="paginador"|<footer|$)/gi;
   let m;
   while ((m = cardRe.exec(html)) && items.length < 36) {
     const block = m[1];
@@ -276,12 +453,12 @@ async function browsePdfDrive(q, page, adult) {
       || /<a\b[^>]*href="([^"]+)"/i.exec(block);
     if (!lm) continue;
     const itemUrl = absUrl(lm[1], base);
-    if (!itemUrl || seen.has(itemUrl) || /\/category\//i.test(itemUrl)) continue;
+    if (!itemUrl || seen.has(itemUrl) || /\/category\/|\/tag\//i.test(itemUrl)) continue;
     seen.add(itemUrl);
     const spanT = /<span class="title">([\s\S]*?)<\/span>/i.exec(block);
     const title = stripTags(spanT ? spanT[1] : (lm[2] || '')).replace(/\s+PDF$/i, '').trim();
     if (!title) continue;
-    const cover = firstImgSrc(block, base);
+    const cover = firstImgSrc(block, base, true);
     items.push({
       id: Buffer.from(itemUrl).toString('base64url'),
       source: 'pdfdrive',
@@ -303,27 +480,48 @@ async function detailPdfDrive(bookUrl) {
   const base = 'https://pdfdrive.com.co';
   const html = await fetchHtml(bookUrl, base + '/');
   const title = stripTags((/<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html) || [])[1] || '').replace(/\s+PDF$/i, '').trim() || 'Book';
-  const imgBox = html.match(/<div class="image-single">([\s\S]{0,1200})/i);
-  const cover = firstImgSrc((imgBox && imgBox[1]) || html, base);
+  const imgBox = html.match(/<div class="image-single">([\s\S]{0,1500})/i);
+  const cover = firstImgSrc((imgBox && imgBox[1]) || html, base, true);
   const desc = stripTags((/<div class="entry">([\s\S]{0,2500})/i.exec(html) || [])[1] || '').slice(0, 500);
   const files = [];
+  const seenFiles = new Set();
+  const pushFile = (u, ref, method) => {
+    if (!u || seenFiles.has(u) || BAD_EXT_RE.test(u) || /telegram|t\.me|asmonfernor|facebook|twitter|whatsapp/i.test(u)) return;
+    seenFiles.add(u);
+    files.push({ format: /\.epub/i.test(u) ? 'EPUB' : 'PDF', method: method || 'GET', url: u, referer: ref || bookUrl });
+  };
+
+  // Direct .pdf links embedded on book page itself
+  const pagePdfRe = /href="(https?:\/\/[^"]+\.(?:pdf|epub)[^"]*)"/gi;
+  let pm;
+  while ((pm = pagePdfRe.exec(html))) {
+    pushFile(absUrl(pm[1], base), bookUrl, 'GET');
+  }
+
   const dlPageUrl = bookUrl.replace(/\?.*$/, '') + '?download=links&opt=1';
   try {
     const dlHtml = await fetchHtml(dlPageUrl, bookUrl);
-    const listM = /id="list-downloadlinks"[\s\S]*?href="([^"]+)"/i.exec(dlHtml);
-    if (listM) {
-      const fu = absUrl(listM[1], base);
-      if (fu && !BAD_EXT_RE.test(fu) && !/telegram|t\.me|asmonfernor/i.test(fu)) {
-        files.push({ format: 'PDF', method: 'GET', url: fu, referer: dlPageUrl });
-      }
+    const listBox = (/id="list-downloadlinks"[\s\S]{0,2500}/i.exec(dlHtml) || [])[0] || '';
+    const linkRe = /href="([^"]+)"/gi;
+    let lm;
+    while ((lm = linkRe.exec(listBox))) {
+      pushFile(absUrl(lm[1], base), dlPageUrl, 'GET');
     }
-    const directRe = /href="(https:\/\/pdfdrive\.com\.co\/wp-content\/[^"]+\.(?:pdf|epub)[^"]*)"/gi;
+    const directRe = /href="(https?:\/\/pdfdrive\.com\.co\/wp-content\/[^"]+\.(?:pdf|epub)[^"]*)"/gi;
     let dm;
     while ((dm = directRe.exec(dlHtml))) {
-      const fu = absUrl(dm[1], base);
-      if (fu && !BAD_EXT_RE.test(fu)) files.push({ format: /\.epub/i.test(fu) ? 'EPUB' : 'PDF', method: 'GET', url: fu, referer: dlPageUrl });
+      pushFile(absUrl(dm[1], base), dlPageUrl, 'GET');
     }
   } catch (e) {}
+
+  files.push({
+    format: 'PDF',
+    method: 'CAPTURE',
+    url: dlPageUrl,
+    referer: bookUrl,
+    triggerJs: '(function(){try{var a=document.querySelector("#list-downloadlinks a, a.downloadAPK, a[href*=\\".pdf\\"]");if(a)a.click();}catch(e){}})()'
+  });
+
   return {
     source: 'pdfdrive',
     sourceName: 'PDF Drive',
@@ -362,14 +560,15 @@ async function browseOceanOfPdf(q, page, adult) {
     seen.add(itemUrl);
     const rawTitle = stripTags(linkM[2]).replace(/^\[(?:PDF|EPUB)[^\]]*\]\s*/i, '').trim();
     if (!rawTitle) continue;
-    const cover = firstImgSrc(block, base);
+    const cover = firstImgSrc(block, base, true);
     const fmts = /\bEPUB\b/i.test(block) ? ['PDF', 'EPUB'] : ['PDF'];
+    const authM = /Author:\s*<[^>]*>([^<]+)</i.exec(block) || /by\s+<a[^>]*>([^<]+)</i.exec(block);
     items.push({
       id: Buffer.from(itemUrl).toString('base64url'),
       source: 'oceanofpdf',
       sourceName: 'OceanofPDF',
       title: rawTitle,
-      author: '',
+      author: authM ? stripTags(authM[1]) : '',
       cover,
       url: itemUrl,
       format: fmts[0],
@@ -385,8 +584,9 @@ async function detailOceanOfPdf(bookUrl) {
   const base = 'https://oceanofpdf.com';
   const html = await fetchHtml(bookUrl, base + '/');
   const titleM = /<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html);
-  const title = stripTags(titleM ? titleM[1] : '').replace(/^\[(?:PDF|EPUB)[^\]]*\]\s*/i, '') || 'Book';
-  const cover = firstImgSrc(html.match(/<div[^>]*class="[^"]*entry-content[^"]*"[\s\S]{0,6000}/i)?.[0] || html, bookUrl);
+  const title = stripTags(titleM ? titleM[1] : '').replace(/^\[(?:PDF|EPUB)[^\]]*\]\s*/i, '').trim() || 'Book';
+  const contentBlock = (html.match(/<div[^>]*class="[^"]*entry-content[^"]*"[\s\S]{0,6000}/i) || [])[0] || html;
+  const cover = firstImgSrc(contentBlock, bookUrl, true);
   const desc = stripTags((/<div[^>]*class="[^"]*entry-content[^"]*"[^>]*>([\s\S]{0,3000})/i.exec(html) || [])[1] || '').slice(0, 500);
   const files = [];
   const formRe = /<form\b([^>]*)action="([^"]*Fetching_Resource\.php[^"]*)"[^>]*>([\s\S]*?)<\/form>/gi;
@@ -404,6 +604,13 @@ async function detailOceanOfPdf(bookUrl) {
     const fmt = /\.epub/i.test(String(inputs.filename || inputs.file || '')) ? 'EPUB' : 'PDF';
     files.push({ format: fmt, method: 'POST', url: actionUrl, formFields: inputs, referer: bookUrl });
   }
+  files.push({
+    format: (files[0] && files[0].format) || 'PDF',
+    method: 'CAPTURE',
+    url: bookUrl,
+    referer: bookUrl,
+    triggerJs: '(function(){try{var f=document.querySelector("form[action*=\\"Fetching_Resource\\"]");if(f){var b=f.querySelector("input[type=submit],button");if(b)b.click();else f.submit();}}catch(e){}})()'
+  });
   return {
     source: 'oceanofpdf',
     sourceName: 'OceanofPDF',
@@ -420,58 +627,122 @@ async function detailOceanOfPdf(bookUrl) {
   };
 }
 
-async function browseReadAnyBook(q, page, adult) {
-  const p = Math.max(1, Number(page) || 1);
-  const base = 'https://lib.readanybook.com';
-  const queryText = q || (adult ? 'erotica' : '');
-  const url = queryText
-    ? (base + '/search?q=' + encodeURIComponent(queryText) + (p > 1 ? ('&page=' + p) : ''))
-    : (base + (p > 1 ? ('/?page=' + p) : '/'));
-  const html = await fetchHtml(url, base + '/');
+function parseReadAnyBookCards(html, base) {
   const items = [];
   const seen = new Set();
-  const cardRe = /<(?:div|li|article)\b[^>]*class="[^"]*(?:book|item|preview|thumb)[^"]*"[^>]*>([\s\S]*?)<\/(?:div|li|article)>/gi;
+  const cardRe = /<(?:div|li|article)\b[^>]*class="[^"]*(?:book|item|preview|thumb|card)[^"]*"[^>]*>([\s\S]*?)<\/(?:div|li|article)>/gi;
   let m;
-  while ((m = cardRe.exec(html)) && items.length < 24) {
+  while ((m = cardRe.exec(html)) && items.length < 30) {
     const block = m[1];
-    const lm = /<a\b[^>]*href="([^"]*\/(?:ebook|book|read)[^"]*)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
+    const lm = /<a\b[^>]*href="([^"]*(?:\/ebook|\/book|\/read|\/en\/)[^"]*)"[^>]*>([\s\S]*?)<\/a>/i.exec(block);
     if (!lm) continue;
     const itemUrl = absUrl(lm[1], base);
-    if (!itemUrl || seen.has(itemUrl)) continue;
-    const title = stripTags(lm[2]) || attrOf(lm[0], 'title');
+    if (!itemUrl || seen.has(itemUrl) || /\/(?:login|register|genre|category|author)\/?$/i.test(itemUrl)) continue;
+    const hT = /<h[1-5][^>]*>([\s\S]*?)<\/h[1-5]>/i.exec(block) || /class="[^"]*title[^"]*"[^>]*>([\s\S]*?)<\//i.exec(block);
+    const title = stripTags(hT ? hT[1] : (attrOf(lm[0], 'title') || lm[2]));
     if (!title || title.length < 2) continue;
     seen.add(itemUrl);
+    const authM = /class="[^"]*author[^"]*"[^>]*>([\s\S]*?)<\//i.exec(block);
     items.push({
       id: Buffer.from(itemUrl).toString('base64url'),
       source: 'readanybook',
       sourceName: 'ReadAnyBook',
-      title,
-      author: '',
-      cover: firstImgSrc(block, base),
+      title: title.slice(0, 140),
+      author: authM ? stripTags(authM[1]) : '',
+      cover: firstImgSrc(block, base, true),
       url: itemUrl,
       format: 'EPUB',
-      formats: ['EPUB', 'PDF'],
+      formats: ['EPUB', 'PDF', 'HTML'],
       genre: 'Book · ReadAnyBook',
-      ref: base + '/'
+      ref: base
     });
   }
   return items;
 }
 
+async function browseReadAnyBook(q, page, adult) {
+  const p = Math.max(1, Number(page) || 1);
+  const bases = ['https://lib.readanybook.com/en/', 'https://www.readanybook.com/'];
+  const queryText = q || (adult ? 'erotica' : '');
+  let lastErr = null;
+  for (const base of bases) {
+    const origin = new URL(base).origin;
+    const urls = queryText
+      ? [
+          origin + '/en/search?q=' + encodeURIComponent(queryText) + (p > 1 ? ('&page=' + p) : ''),
+          origin + '/search?q=' + encodeURIComponent(queryText) + (p > 1 ? ('&page=' + p) : '')
+        ]
+      : [base + (p > 1 ? ('?page=' + p) : '')];
+    for (const u of urls) {
+      try {
+        const html = await fetchHtml(u, base);
+        const list = parseReadAnyBookCards(html, origin);
+        if (list.length > 0) return list;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+  }
+  if (lastErr) throw lastErr;
+  return [];
+}
+
+function extractReadAnyBookChapters(html, pageUrl) {
+  const cleanHtml = String(html || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<(?:nav|header|footer|aside|form)[\s\S]*?<\/(?:nav|header|footer|aside|form)>/gi, '');
+  const hM = /<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/i.exec(cleanHtml);
+  const mainM = /<(?:article|main)\b[^>]*>([\s\S]*?)<\/(?:article|main)>/i.exec(cleanHtml)
+    || /<div\b[^>]*class="[^"]*(?:reader|chapter|content|text-box|book-text|page-text)[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(cleanHtml);
+  const rawSection = mainM ? mainM[1] : cleanHtml;
+  const paragraphs = [...rawSection.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)]
+    .map((m) => stripTags(m[1]))
+    .filter((t) => t.length >= 25 && !/sign in|create account|login|cookie policy/i.test(t));
+  if (paragraphs.length < 2) return [];
+  const chapters = [];
+  const chunkSize = 18;
+  for (let i = 0; i < paragraphs.length; i += chunkSize) {
+    chapters.push({
+      no: chapters.length + 1,
+      title: (chapters.length === 0 && hM ? stripTags(hM[1]) : '') || ('Section ' + (chapters.length + 1)),
+      text: paragraphs.slice(i, i + chunkSize).join('\n\n')
+    });
+  }
+  return chapters;
+}
+
+function buildHtmlBookBundle(title, author, chapters) {
+  const safeTitle = escapeHtml(title || 'Book');
+  const safeAuthor = escapeHtml(author || 'ReadAnyBook');
+  const body = (chapters || []).map((c) => {
+    const paras = String(c.text || '').split(/\n{2,}/).filter(Boolean).map((p) => '<p>' + escapeHtml(p) + '</p>').join('\n');
+    return '<section data-chapter="' + Number(c.no || 1) + '"><h2>' + escapeHtml(c.title || 'Chapter') + '</h2>\n' + paras + '</section>';
+  }).join('\n');
+  return '<!doctype html><html lang="en"><head><meta charset="utf-8"><title>' + safeTitle + '</title></head><body><h1>' + safeTitle + '</h1><p class="author">' + safeAuthor + '</p>' + body + '</body></html>';
+}
+
 async function detailReadAnyBook(bookUrl) {
-  const base = 'https://lib.readanybook.com';
-  const html = await fetchHtml(bookUrl, base + '/');
+  const origin = (() => { try { return new URL(bookUrl).origin; } catch (e) { return 'https://lib.readanybook.com'; } })();
+  const html = await fetchHtml(bookUrl, origin + '/en/');
   const title = stripTags((/<h1[^>]*>([\s\S]*?)<\/h1>/i.exec(html) || [])[1] || '') || 'Book';
-  const cover = firstImgSrc(html, base);
+  const authM = /class="[^"]*author[^"]*"[^>]*>([\s\S]*?)<\//i.exec(html);
+  const author = authM ? stripTags(authM[1]) : '';
+  const cover = firstImgSrc(html, origin, true);
   const desc = stripTags((/<div[^>]*class="[^"]*(?:desc|summary|synopsis|about)[^"]*"[^>]*>([\s\S]{0,2500})/i.exec(html) || [])[1] || '').slice(0, 500);
   const files = [];
+  const seen = new Set();
   const linkRe = /<a\b[^>]*href="([^"]*(?:\.pdf|\.epub|\/download\/[^"]*|\/read\/[^"]*))"[^>]*>([\s\S]*?)<\/a>/gi;
   let lm;
   while ((lm = linkRe.exec(html))) {
     const fu = absUrl(lm[1], bookUrl);
-    if (!fu || BAD_EXT_RE.test(fu)) continue;
-    const fmt = /\.epub/i.test(fu + ' ' + lm[2]) ? 'EPUB' : /\.pdf/i.test(fu) ? 'PDF' : 'HTML';
+    if (!fu || seen.has(fu) || BAD_EXT_RE.test(fu)) continue;
+    seen.add(fu);
+    const fmt = /\.epub/i.test(fu + ' ' + lm[2]) ? 'EPUB' : /\.pdf/i.test(fu + ' ' + lm[2]) ? 'PDF' : 'HTML';
     files.push({ format: fmt, method: 'GET', url: fu, referer: bookUrl });
+  }
+  if (!files.some((f) => f.format === 'HTML')) {
+    files.push({ format: 'HTML', method: 'SCRAPE', url: bookUrl, referer: bookUrl });
   }
   return {
     source: 'readanybook',
@@ -479,11 +750,11 @@ async function detailReadAnyBook(bookUrl) {
     id: Buffer.from(bookUrl).toString('base64url'),
     url: bookUrl,
     title,
-    author: '',
+    author,
     cover,
     desc,
     format: (files[0] && files[0].format) || 'EPUB',
-    formats: files.length ? Array.from(new Set(files.map((f) => f.format))) : ['EPUB'],
+    formats: files.length ? Array.from(new Set(files.map((f) => f.format))) : ['EPUB', 'HTML'],
     files,
     ref: bookUrl
   };
@@ -496,30 +767,43 @@ const ADAPTER_MAP = {
   readanybook: { browse: browseReadAnyBook, detail: detailReadAnyBook }
 };
 
+function resolveSourceAndCategory(rawSource, rawCategory) {
+  let src = String(rawSource || 'all').toLowerCase().trim() || 'all';
+  let cat = String(rawCategory || '').toLowerCase().trim();
+  if (src === 'pdfroom-porn' || src === 'porn-comics') { src = 'pdfroom'; cat = 'porn-comics'; }
+  else if (src === 'pdfroom-erotica' || src === 'erotica') { src = 'pdfroom'; cat = 'erotica'; }
+  else if (src === 'pdfroom-velamma' || src === 'velamma') { src = 'pdfroom'; cat = 'velamma'; }
+  return { src, cat };
+}
+
 async function browse(opts) {
   const o = opts || {};
-  const src = String(o.source || 'all').toLowerCase().trim() || 'all';
+  const mapped = resolveSourceAndCategory(o.source, o.category);
+  const src = mapped.src;
+  const category = mapped.cat;
   const q = String(o.q || '').trim();
   const page = Math.max(1, Number(o.page) || 1);
   const adult = String(o.adult || '0') === '1' || o.adult === true;
 
   if (q && !adult && NSFW_BOOK_RE.test(q)) {
-    return { ok: true, source: src, q, page, adult: false, hasMore: false, items: [], sources: [] };
+    return { ok: true, source: src, category, q, page, adult: false, hasMore: false, items: [], sources: [] };
   }
 
-  const key = src + '|' + q.toLowerCase() + '|' + page + '|' + (adult ? '1' : '0');
+  const key = src + '|' + category + '|' + q.toLowerCase() + '|' + page + '|' + (adult ? '1' : '0');
   const cached = browseCache.get(key);
   if (cached && Date.now() - cached.ts < CACHE_TTL_MS) {
     return cached.data;
   }
 
-  const targetList = src === 'all' ? PROVIDERS.map((p) => p.id) : (ADAPTER_MAP[src] ? [src] : ['pdfroom']);
+  const targetList = src === 'all'
+    ? (adult ? ['pdfroom', 'oceanofpdf', 'readanybook'] : PROVIDERS.map((p) => p.id))
+    : (ADAPTER_MAP[src] ? [src] : ['pdfroom']);
   const resultsById = new Map();
   let dlTimer = null;
 
   const jobs = Promise.allSettled(targetList.map(async (id) => {
     try {
-      const list = await ADAPTER_MAP[id].browse(q, page, adult);
+      const list = await ADAPTER_MAP[id].browse(q, page, adult, id === 'pdfroom' ? category : '');
       resultsById.set(id, { id, ok: true, count: list.length, items: list });
     } catch (err) {
       resultsById.set(id, {
@@ -539,17 +823,24 @@ async function browse(opts) {
   ]);
   if (dlTimer) clearTimeout(dlTimer);
 
-  const rawItems = [];
+  const listsById = [];
   const sources = [];
   for (const id of targetList) {
     const entry = resultsById.get(id);
     if (entry) {
       sources.push({ id: entry.id, ok: entry.ok, blocked: !!entry.blocked, count: entry.count, error: entry.error || '' });
-      if (Array.isArray(entry.items)) {
-        for (const it of entry.items) rawItems.push(it);
-      }
+      if (Array.isArray(entry.items) && entry.items.length) listsById.push(entry.items);
     } else {
       sources.push({ id, ok: false, blocked: false, count: 0, error: 'timeout' });
+    }
+  }
+
+  // Round-robin interleave across reachable sources in "All Books" so no single source dominates row 1
+  const rawItems = [];
+  const maxLen = listsById.reduce((mx, arr) => Math.max(mx, arr.length), 0);
+  for (let i = 0; i < maxLen; i++) {
+    for (let k = 0; k < listsById.length; k++) {
+      if (listsById[k][i]) rawItems.push(listsById[k][i]);
     }
   }
 
@@ -563,15 +854,16 @@ async function browse(opts) {
     items.push(Object.assign({}, it, { adult: !!adult }));
   }
 
-  const hasMore = items.length >= 8;
-  const data = { ok: true, source: src, q, page, adult, hasMore, items, sources };
+  const hasMore = items.length >= 6;
+  const data = { ok: true, source: src, category, q, page, adult, hasMore, items, sources };
   if (items.length > 0) browseCache.set(key, { ts: Date.now(), data });
   return data;
 }
 
 async function detail(opts) {
   const o = opts || {};
-  const src = String(o.source || 'pdfroom').toLowerCase().trim();
+  const mapped = resolveSourceAndCategory(o.source, o.category);
+  const src = mapped.src === 'all' ? 'pdfroom' : mapped.src;
   const bookUrl = String(o.url || '').trim();
   if (!/^https?:\/\//i.test(bookUrl)) throw new Error('Book URL is required');
   const key = src + '|' + bookUrl;
@@ -582,102 +874,6 @@ async function detail(opts) {
   const data = await adapter.detail(bookUrl);
   detailCache.set(key, { ts: Date.now(), data });
   return data;
-}
-
-function validateFileBufferHeader(buf, url, contentType, contentDisposition) {
-  const rawName = String(contentDisposition || '') + ' ' + String(url || '');
-  if (BAD_EXT_RE.test(rawName)) {
-    return { ok: false, reason: 'Blocked executable file extension' };
-  }
-  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
-  if (!b.length) return { ok: false, reason: 'Empty file payload' };
-
-  let start = 0;
-  while (start < Math.min(16, b.length) && (b[start] === 0x20 || b[start] === 0x09 || b[start] === 0x0a || b[start] === 0x0d || b[start] === 0xef || b[start] === 0xbb || b[start] === 0xbf)) {
-    start++;
-  }
-  const slice = b.subarray(start, Math.min(b.length, start + 64));
-  const headStr = slice.toString('latin1');
-  if (headStr.startsWith('%PDF-')) {
-    return { ok: true, format: 'pdf', mime: 'application/pdf' };
-  }
-  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04) {
-    return { ok: true, format: 'epub', mime: 'application/epub+zip' };
-  }
-  const lower = headStr.toLowerCase().trimStart();
-  if (/^(?:<!doctype|<html|\{"|rate limit|error)/i.test(lower) || /text\/html/i.test(String(contentType || ''))) {
-    return { ok: false, reason: 'Upstream returned HTML/text instead of a valid PDF or EPUB' };
-  }
-  return { ok: false, reason: 'Invalid book magic header (expected PDF or EPUB)' };
-}
-
-async function resolveAndFetchBook(opts) {
-  const o = opts || {};
-  const src = String(o.source || 'pdfroom').toLowerCase().trim();
-  const targetUrl = String(o.url || '').trim();
-  const wantFmt = String(o.format || '').toUpperCase();
-  if (!/^https?:\/\//i.test(targetUrl)) throw new Error('Book URL is required');
-
-  const candidates = [];
-  if (/\.(?:pdf|epub)(?:[?#]|$)/i.test(targetUrl) || /Fetching_Resource\.php|openpdfs\.org/i.test(targetUrl)) {
-    candidates.push({ url: targetUrl, method: 'GET', format: /\.epub/i.test(targetUrl) ? 'EPUB' : 'PDF', referer: targetUrl });
-  }
-  let info = null;
-  try {
-    info = await detail({ source: src, url: targetUrl });
-    if (info && Array.isArray(info.files)) {
-      const sorted = info.files.slice().sort((a, b) => {
-        if (!wantFmt) return 0;
-        return (a.format === wantFmt ? 0 : 1) - (b.format === wantFmt ? 0 : 1);
-      });
-      sorted.forEach((f) => candidates.push(f));
-    }
-  } catch (e) {}
-
-  for (let i = 0; i < candidates.length; i++) {
-    const c = candidates[i];
-    if (!c || !c.url || BAD_EXT_RE.test(c.url)) continue;
-    try {
-      if (c.resolveScript) {
-        const dlPage = await fetchHtml(c.url, c.referer || targetUrl);
-        const mPdf = /fetch\(\s*["'](https?:\\?\/\\?\/[^"']+\.pdf[^"']*)["']/i.exec(dlPage)
-          || /href=["'](https?:\/\/[^"']+\.pdf[^"']*)["']/i.exec(dlPage);
-        if (mPdf && mPdf[1]) {
-          c.url = absUrl(mPdf[1], c.url);
-        } else {
-          continue;
-        }
-      }
-      const reqOpts = {
-        method: c.method || 'GET',
-        referer: c.referer || targetUrl,
-        timeoutMs: 22000,
-        accept: 'application/pdf,application/epub+zip,application/octet-stream,*/*'
-      };
-      if (c.method === 'POST' && c.formFields) {
-        reqOpts.body = new URLSearchParams(c.formFields).toString();
-        reqOpts.headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
-      }
-      const res = await httpRequest(c.url, reqOpts);
-      if (!res.ok) continue;
-      const ab = await res.arrayBuffer();
-      const buf = Buffer.from(ab);
-      if (buf.length < MIN_BOOK_BYTES) continue;
-      const ct = res.headers.get('content-type') || '';
-      const cd = res.headers.get('content-disposition') || '';
-      const check = validateFileBufferHeader(buf, c.url, ct, cd);
-      if (!check.ok) continue;
-      return {
-        ok: true,
-        buf,
-        format: check.format,
-        mime: check.mime,
-        url: c.url,
-        title: (info && info.title) || o.title || 'Book'
-      };
-    } catch (e) {}
-  }
-  throw new Error('Could not retrieve a verified PDF or EPUB file (size >= 8 KB) from ' + src);
 }
 
 /* Pure Node zlib ZIP + EPUB XHTML chapter extractor */
@@ -716,6 +912,209 @@ function readZipEntries(buf) {
     return null;
   };
   return { names: Array.from(map.keys()), read: readEntry };
+}
+
+function validateFileBufferHeader(buf, url, contentType, contentDisposition) {
+  const rawName = String(contentDisposition || '') + ' ' + String(url || '');
+  if (BAD_EXT_RE.test(rawName)) {
+    return { ok: false, reason: 'Blocked executable file extension' };
+  }
+  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf || []);
+  if (!b.length) return { ok: false, reason: 'Empty file payload' };
+
+  let start = 0;
+  while (start < Math.min(16, b.length) && (b[start] === 0x20 || b[start] === 0x09 || b[start] === 0x0a || b[start] === 0x0d || b[start] === 0xef || b[start] === 0xbb || b[start] === 0xbf)) {
+    start++;
+  }
+  const slice = b.subarray(start, Math.min(b.length, start + 64));
+  const headStr = slice.toString('latin1');
+  if (headStr.startsWith('%PDF-')) {
+    return { ok: true, format: 'pdf', mime: 'application/pdf' };
+  }
+  if (b.length >= 4 && b[0] === 0x50 && b[1] === 0x4b && b[2] === 0x03 && b[3] === 0x04) {
+    const zip = readZipEntries(b);
+    if (zip && Array.isArray(zip.names)) {
+      const badEntry = zip.names.find((n) => ZIP_EXEC_RE.test(String(n || '').trim()));
+      if (badEntry) {
+        return { ok: false, reason: 'Blocked executable entry inside archive: ' + badEntry };
+      }
+    }
+    return { ok: true, format: 'epub', mime: 'application/epub+zip' };
+  }
+  const lower = headStr.toLowerCase().trimStart();
+  if (/^(?:<!doctype|<html|\{"|rate limit|error)/i.test(lower) || /text\/html/i.test(String(contentType || ''))) {
+    return { ok: false, reason: 'Upstream returned HTML/text instead of a valid PDF or EPUB' };
+  }
+  return { ok: false, reason: 'Invalid book magic header (expected PDF or EPUB)' };
+}
+
+function getCachedFile(cacheKey) {
+  const hit = fileCache.get(cacheKey);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > FILE_CACHE_TTL_MS) {
+    fileCache.delete(cacheKey);
+    return null;
+  }
+  return hit.data;
+}
+
+function setCachedFile(cacheKey, data) {
+  if (!data || !data.buf) return;
+  if (fileCache.size >= 3) {
+    const oldest = fileCache.keys().next().value;
+    if (oldest) fileCache.delete(oldest);
+  }
+  fileCache.set(cacheKey, { ts: Date.now(), data });
+}
+
+async function resolveAndFetchBook(opts) {
+  const o = opts || {};
+  const mapped = resolveSourceAndCategory(o.source, o.category);
+  const src = mapped.src === 'all' ? 'pdfroom' : mapped.src;
+  const targetUrl = String(o.url || '').trim();
+  const wantFmt = String(o.format || '').toUpperCase();
+  if (!/^https?:\/\//i.test(targetUrl)) throw new Error('Book URL is required');
+
+  const cacheKey = src + '|' + wantFmt + '|' + targetUrl;
+  const cached = getCachedFile(cacheKey);
+  if (cached) return cached;
+
+  const candidates = [];
+  if (/\.(?:pdf|epub)(?:[?#]|$)/i.test(targetUrl) || /Fetching_Resource\.php|openpdfs\.org/i.test(targetUrl)) {
+    candidates.push({ url: targetUrl, method: 'GET', format: /\.epub/i.test(targetUrl) ? 'EPUB' : 'PDF', referer: targetUrl });
+  }
+  let info = null;
+  try {
+    info = await detail({ source: src, url: targetUrl });
+    if (info && Array.isArray(info.files)) {
+      const sorted = info.files.slice().sort((a, b) => {
+        if (!wantFmt) return 0;
+        return (a.format === wantFmt ? 0 : 1) - (b.format === wantFmt ? 0 : 1);
+      });
+      sorted.forEach((f) => candidates.push(f));
+    }
+  } catch (e) {}
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (!c || !c.url || BAD_EXT_RE.test(c.url)) continue;
+    try {
+      if (c.method === 'CAPTURE') {
+        if (typeof global.__superboxElectronCaptureFile !== 'function') continue;
+        const cap = await global.__superboxElectronCaptureFile(c.url, {
+          referer: c.referer || targetUrl,
+          triggerJs: c.triggerJs,
+          timeoutMs: 32000
+        });
+        if (!cap || !cap.ok || !cap.buffer || cap.buffer.length < MIN_BOOK_BYTES) continue;
+        const check = validateFileBufferHeader(cap.buffer, cap.directUrl || c.url, cap.mimeType, cap.fileName);
+        if (!check.ok) continue;
+        const out = {
+          ok: true,
+          buf: cap.buffer,
+          format: check.format,
+          mime: check.mime,
+          url: cap.directUrl || c.url,
+          title: (info && info.title) || o.title || 'Book'
+        };
+        setCachedFile(cacheKey, out);
+        return out;
+      }
+
+      if (c.method === 'SCRAPE' && src === 'readanybook') {
+        const html = await fetchHtml(c.url, c.referer || targetUrl);
+        const chapters = extractReadAnyBookChapters(html, c.url);
+        if (chapters.length) {
+          const title = (info && info.title) || o.title || 'Book';
+          const author = (info && info.author) || o.author || 'ReadAnyBook';
+          const bundleHtml = buildHtmlBookBundle(title, author, chapters);
+          const out = {
+            ok: true,
+            buf: Buffer.from(bundleHtml, 'utf8'),
+            format: 'html',
+            mime: 'text/html; charset=utf-8',
+            chapters,
+            url: c.url,
+            title
+          };
+          setCachedFile(cacheKey, out);
+          return out;
+        }
+        continue;
+      }
+
+      const reqOpts = {
+        method: c.method || 'GET',
+        referer: c.referer || targetUrl,
+        timeoutMs: 45000,
+        headers: { 'Accept': 'application/pdf,application/epub+zip,application/octet-stream,*/*' }
+      };
+      if (c.method === 'POST' && c.formFields) {
+        reqOpts.body = new URLSearchParams(c.formFields).toString();
+        reqOpts.headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      }
+      const res = await fetchBinaryViaSession(c.url, reqOpts);
+      if (res && res.ok && res.buf && res.buf.length >= MIN_BOOK_BYTES) {
+        const ct = (res.headers && res.headers['content-type']) || '';
+        const cd = (res.headers && res.headers['content-disposition']) || '';
+        const check = validateFileBufferHeader(res.buf, res.url || c.url, ct, cd);
+        if (check.ok) {
+          const out = {
+            ok: true,
+            buf: res.buf,
+            format: check.format,
+            mime: check.mime,
+            url: res.url || c.url,
+            title: (info && info.title) || o.title || 'Book'
+          };
+          setCachedFile(cacheKey, out);
+          return out;
+        }
+        // If PDF Drive / ReadAnyBook link returned an HTML landing page, try capturing via offscreen browser
+        if (/text\/html/i.test(ct) && typeof global.__superboxElectronCaptureFile === 'function') {
+          const cap = await global.__superboxElectronCaptureFile(res.url || c.url, {
+            referer: c.referer || targetUrl,
+            triggerJs: '(function(){try{var a=document.querySelector("a.downloadAPK,a[href*=\\".pdf\\"],a[href*=\\".epub\\"],a[download],button[id*=\\"download\\"]");if(a)a.click();}catch(e){}})()',
+            timeoutMs: 28000
+          });
+          if (cap && cap.ok && cap.buffer && cap.buffer.length >= MIN_BOOK_BYTES) {
+            const c2 = validateFileBufferHeader(cap.buffer, cap.directUrl || c.url, cap.mimeType, cap.fileName);
+            if (c2.ok) {
+              const out = {
+                ok: true,
+                buf: cap.buffer,
+                format: c2.format,
+                mime: c2.mime,
+                url: cap.directUrl || c.url,
+                title: (info && info.title) || o.title || 'Book'
+              };
+              setCachedFile(cacheKey, out);
+              return out;
+            }
+          }
+        }
+      }
+    } catch (e) {}
+  }
+
+  // Optional cross-source fallback if requested (e.g., when OceanofPDF is unreachable)
+  if (o.allowFallback && (o.title || (info && info.title))) {
+    const titleQ = String(o.title || (info && info.title) || '').trim();
+    if (titleQ) {
+      for (const altId of ['pdfroom', 'pdfdrive']) {
+        if (altId === src) continue;
+        try {
+          const br = await browse({ source: altId, q: titleQ, page: 1, adult: !!o.adult });
+          const first = br && Array.isArray(br.items) ? br.items[0] : null;
+          if (first && first.url) {
+            return await resolveAndFetchBook({ source: altId, url: first.url, format: o.format, title: first.title, allowFallback: false });
+          }
+        } catch (e) {}
+      }
+    }
+  }
+
+  throw new Error('Could not retrieve a verified PDF or EPUB file (size >= 8 KB) from ' + src);
 }
 
 function parseEpubChapters(buf) {
@@ -772,6 +1171,8 @@ function parseEpubChapters(buf) {
 
 module.exports = {
   PROVIDERS,
+  PDFROOM_NORMAL_CATS,
+  PDFROOM_ADULT_CATS,
   MIN_BOOK_BYTES,
   browse,
   detail,
