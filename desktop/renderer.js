@@ -2133,7 +2133,6 @@
     };
 
     var heroBar = el('form', 'torrent-hero-bar');
-    heroBar.setAttribute('data-glass', '');
     var heroInp = document.createElement('input');
     heroInp.type = 'text';
     heroInp.id = 'torrentHeroInput';
@@ -2330,10 +2329,26 @@
     });
 
     var c = content();
+    if (sec === 'home' && state.homeCache && state.homeCache.stage && (Date.now() - (state.homeCache.at || 0)) < 15 * 60 * 1000) {
+      if (rowIO) { try { rowIO.disconnect(); } catch (e) {} rowIO = null; }
+      if (vaultUnlocked) lockVault();
+      c.textContent = '';
+      c.appendChild(state.homeCache.stage);
+      syncHomePersonalShelves(state.homeCache.stage);
+      requestAnimationFrame(function () {
+        c.scrollTop = 0;
+        refreshLiquidGlass();
+        state.homeCache.stage.querySelectorAll('.row').forEach(function (rw) {
+          if (rw.__row && !rw.__loaded) hydrate(rw);
+          if (typeof rw.__syncNav === 'function') rw.__syncNav();
+        });
+      });
+      return;
+    }
     c.innerHTML = '';
     c.scrollTop = 0;
     if (rowIO) { try { rowIO.disconnect(); } catch (e) {} rowIO = null; }
-    if (!isPrivateSection(sec)) {
+    if (!isPrivateSection(sec) && vaultUnlocked) {
       lockVault();
     }
     if (sec === 'reading') {
@@ -7116,7 +7131,6 @@
 
     var page = el('div', 'settings-page view-enter');
     var nav = el('div', 'settings-nav');
-    nav.setAttribute('data-glass', '');
     var tabs = [
       ['interface', 'Interface & Glass'],
       ['player', 'Player & Subtitles'],
@@ -7137,7 +7151,6 @@
 
     var rightCol = el('div', 'settings-right');
     var panel = el('div', 'settings-panel');
-    panel.setAttribute('data-glass', '');
     rightCol.appendChild(panel);
     var labHost = el('div', 'settings-lab-host');
     rightCol.appendChild(labHost);

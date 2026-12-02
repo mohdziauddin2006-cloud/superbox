@@ -567,8 +567,79 @@ async function chromiumFetch(targetUrl, opts) {
   }
 }
 
+/**
+ * Loads an HTML page inside an offscreen, muted BrowserWindow using Chromium's
+ * native TLS stack & cookies. Fails fast without bypassing if an anti-bot or
+ * CAPTCHA gate is returned.
+ */
+async function fetchHtmlViaElectron(targetUrl, opts) {
+  opts = opts || {};
+  await app.whenReady();
+  await webHooksReady;
+  const timeoutMs = Math.max(2500, Math.min(10000, Number(opts.timeoutMs) || 8000));
+  return new Promise(function (resolve) {
+    let winOff = null;
+    let settled = false;
+    let timer = null;
+    const finish = function (res) {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (winOff && !winOff.isDestroyed()) {
+        try { winOff.destroy(); } catch (e) {}
+      }
+      resolve(res || { ok: false, status: 0, html: '', blocked: false });
+    };
+    try {
+      winOff = new BrowserWindow({
+        width: 1280,
+        height: 800,
+        show: false,
+        skipTaskbar: true,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+          autoplayPolicy: 'user-gesture-required',
+          backgroundThrottling: false,
+          spellcheck: false
+        }
+      });
+      try { winOff.setAudioMuted(true); } catch (e) {}
+      try { winOff.webContents.setAudioMuted(true); } catch (e) {}
+      timer = setTimeout(function () { finish({ ok: false, status: 408, html: '', error: 'timeout' }); }, timeoutMs);
+      winOff.webContents.on('did-finish-load', async function () {
+        if (settled || !winOff || winOff.isDestroyed()) return;
+        try {
+          const finalUrl = winOff.webContents.getURL() || targetUrl;
+          const html = await winOff.webContents.executeJavaScript('document.documentElement ? document.documentElement.outerHTML : ""');
+          const txt = String(html || '');
+          const isGate = /just a moment|cf-chl|verify you are human|challenge-platform\/h\/|attention required/i.test(txt.slice(0, 4500));
+          if (isGate || txt.length < 300) {
+            finish({ ok: false, status: 403, url: finalUrl, html: '', blocked: true });
+            return;
+          }
+          finish({ ok: true, status: 200, url: finalUrl, html: txt, blocked: false });
+        } catch (err) {
+          finish({ ok: false, status: 500, html: '', error: String((err && err.message) || err) });
+        }
+      });
+      winOff.webContents.on('did-fail-load', function (_e, code) {
+        if (code !== -3) finish({ ok: false, status: 0, html: '', error: 'load failed ' + code });
+      });
+      const loadOpts = opts.referer ? { httpReferrer: String(opts.referer) } : undefined;
+      winOff.loadURL(targetUrl, loadOpts).catch(function (e) {
+        finish({ ok: false, status: 0, html: '', error: String((e && e.message) || e) });
+      });
+    } catch (e) {
+      finish({ ok: false, status: 0, html: '', error: String((e && e.message) || e) });
+    }
+  });
+}
+
 global.__superboxEmbedExtract = extractFromEmbedWindow;
 global.__superboxChromiumFetch = chromiumFetch;
+global.__superboxFetchHtml = fetchHtmlViaElectron;
 
 /* Cloudflare challenge sniff: Electron's own network stack sees every
    subframe response, so a challenged embed (403/503 + cf-mitigated, or a

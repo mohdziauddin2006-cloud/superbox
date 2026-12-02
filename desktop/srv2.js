@@ -4593,7 +4593,7 @@ async function handle(req, res){
     else if (/(^|\.)hentai20\.io$/i.test(hh) || /(^|\.)hentai1\.io$/i.test(hh)) autoRef = 'https://hentai20.io/';
     else if (/(^|\.)oceanofpdf\.com$/i.test(hh)) autoRef = 'https://oceanofpdf.com/';
     else if (/(^|\.)readanybook\.com$/i.test(hh)) autoRef = 'https://www.readanybook.com/';
-    else if (/(^|\.)pdfdrive\.(?:com|to)$/i.test(hh)) autoRef = 'https://www.pdfdrive.com/';
+    else if (/(^|\.)pdfdrive\.(?:com|to|com\.co)$/i.test(hh)) autoRef = 'https://pdfdrive.com.co/';
     else if (/(^|\.)pdfroom\.com$/i.test(hh)) autoRef = 'https://pdfroom.com/';
   } catch (e) {}
   try {

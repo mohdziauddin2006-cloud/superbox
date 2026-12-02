@@ -204,7 +204,7 @@ async function main() {
       const labCards = lab ? Array.from(lab.querySelectorAll('[data-glass-lab]')) : [];
       const labLegacyGlass = lab ? Array.from(lab.querySelectorAll('[data-glass]')) : [];
       const allGlass = Array.from(document.querySelectorAll('[data-glass]'));
-      const allowSel = '#sideRail, #globalSearchForm, .detail-glass-pane, .settings-nav, .settings-panel, .torrent-hero-bar';
+      const allowSel = '#sideRail, #globalSearchForm, .detail-glass-pane';
       const nonAllow = allGlass.filter(el => !el.matches(allowSel)).length;
       const nested = allGlass.filter(el => {
         let p = el.parentElement;

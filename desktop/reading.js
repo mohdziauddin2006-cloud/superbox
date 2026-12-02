@@ -256,10 +256,10 @@
   var savedFitMode = lsGet('sb.read.fit', 'width');
   var BOOK_SOURCES = [
     { id: 'all', name: 'All Books', short: 'BOOK' },
-    { id: 'oceanofpdf', name: 'OceanofPDF', short: 'OPDF' },
-    { id: 'readanybook', name: 'ReadAnyBook', short: 'RAB' },
+    { id: 'pdfroom', name: 'PDF Room', short: 'PRMM' },
     { id: 'pdfdrive', name: 'PDF Drive', short: 'PDRV' },
-    { id: 'pdfroom', name: 'PDF Room', short: 'PRMM' }
+    { id: 'oceanofpdf', name: 'OceanofPDF', short: 'OPDF' },
+    { id: 'readanybook', name: 'ReadAnyBook', short: 'RAB' }
   ];
   var state = {
     adultMode: false,
@@ -351,18 +351,20 @@
         '&q=' + enc(state.q || '') +
         '&page=' + state.bookPage +
         '&adult=' + (state.adultMode ? '1' : '0'));
-      var r = await withTimeout(fetch(url, { cache: 'no-store', signal: ctl.signal }), 22000);
+      var r = await withTimeout(fetch(url, { cache: 'no-store', signal: ctl.signal }), 14000);
       var j = await r.json();
       if (req !== state.req) return;
       var list = (j && Array.isArray(j.items) ? j.items : []).map(function (it) {
         return Object.assign({}, it, { _isBook: true });
       });
+      state.bookSources = (j && Array.isArray(j.sources)) ? j.sources : [];
       state.items = append ? state.items.concat(list) : list;
       state.total = state.items.length;
-      state.more = list.length >= 12;
+      state.more = !!(j && j.hasMore) && list.length > 0;
     } catch (e) {
       if (req !== state.req) return;
       if (!append) state.items = [];
+      state.bookSources = [];
       state.total = state.items.length;
       state.more = false;
       if (e && e.name === 'AbortError') return;
@@ -401,7 +403,7 @@
   ];
 
   function isAdultSourceId(id) {
-    if (id === 'hentai20' || id === 'nhentai') return true;
+    if (id === 'hentai20' || id === 'nhentai' || id === 'md18') return true;
     var p = providerById(id);
     return !!(p && p.adult);
   }
@@ -911,7 +913,7 @@
   async function hentai20Catalog(opts) {
     opts = opts || {};
     var url = h20PageUrl(opts);
-    var j = await readNet(url, { ms: 30000 });
+    var j = await readNet(url, { ms: 16000 });
     var doc = h20Doc(j.body);
     if (!doc) throw new Error('Hentai20 returned no catalogue');
     var out = [], seen = {};
@@ -1370,6 +1372,58 @@
         { g: 'mosaic censorship', n: 'Censored' }, { g: 'full color', n: 'Full Color' }
       ],
       catalog: nhentaiCatalog, detail: nhentaiDetail, chapter: nhentaiChapter
+    },
+    {
+      id: 'md18', name: 'MangaDex 18+', short: 'MD+', ref: 'https://mangadex.org/',
+      home: 'https://mangadex.org/',
+      adult: true,
+      tabs: [{ c: 'followedCount', n: 'Popular' }, { c: 'latestUploadedChapter', n: 'Latest' }],
+      genres: [
+        { g: 'ecchi', n: 'Ecchi' }, { g: 'romance', n: 'Romance' },
+        { g: 'drama', n: 'Drama' }, { g: 'fantasy', n: 'Fantasy' },
+        { g: 'harem', n: 'Harem' }, { g: 'boys-love', n: 'BL' },
+        { g: 'girls-love', n: 'GL' }
+      ],
+      catalog: async function (opts) {
+        opts = opts || {};
+        var pageNum = Math.max(1, Number(opts.page) || 1);
+        var pairs = [
+          ['limit', '24'],
+          ['offset', String((pageNum - 1) * 24)],
+          ['includes[]', 'cover_art'],
+          ['includes[]', 'author'],
+          ['hasAvailableChapters', 'true'],
+          ['availableTranslatedLanguage[]', 'en'],
+          ['contentRating[]', 'erotica'],
+          ['contentRating[]', 'pornographic']
+        ];
+        if (opts.q) { pairs.push(['title', opts.q]); pairs.push(['order[relevance]', 'desc']); }
+        else { pairs.push(['order[' + (opts.tab === 'latestUploadedChapter' ? 'latestUploadedChapter' : 'followedCount') + ']', 'desc']); }
+        var j = await api('https://api.mangadex.org/manga?' + qs(pairs), 15000);
+        var items = (j.data || []).map(mdCard).map(function (c) {
+          c.source = 'md18';
+          c.mdId = c.id;
+          c.adult = true;
+          return c;
+        });
+        return { items: items, more: items.length >= 20 };
+      },
+      detail: async function (item) {
+        var fake = { id: item.mdId || item.id, chapters: [] };
+        await mdFeed(fake, 0, false);
+        var chs = (fake.chapters || []).map(function (c, i) {
+          return { id: c.id, no: Number(c.chapter) || (i + 1), title: (c.chapter ? ('Ch. ' + c.chapter) : 'Oneshot') + (c.title ? (' · ' + c.title) : ''), url: 'md://' + c.id };
+        });
+        return Object.assign({}, item, { source: 'md18', chapters: chs });
+      },
+      chapter: async function (_detail, chap) {
+        var cid = chap.id || String(chap.url || '').replace(/^md:\/\//, '');
+        var j = await api('https://api.mangadex.org/at-home/server/' + cid, 20000);
+        var host = j.baseUrl || '';
+        var hash = (j.chapter && j.chapter.hash) || '';
+        var files = (j.chapter && (j.chapter.data || j.chapter.dataSaver)) || [];
+        return files.map(function (f) { return host + '/data/' + hash + '/' + f; });
+      }
     }
   ];
   function activeProviders() {
@@ -2481,6 +2535,11 @@
       '.rd-sec{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 12px}',
       '.rd-sec h2{font-size:17px;font-weight:800;letter-spacing:-.015em;margin:0}',
       '.rd-sec .muted{color:#868e9f;font-size:12px}',
+      '.rd-card-wrap{position:relative;display:flex;flex-direction:column;width:100%;min-width:0}',
+      '.rd-card-dl{position:absolute;top:8px;right:8px;z-index:4;width:30px;height:30px;border-radius:50%;border:1px solid rgba(255,255,255,.22);background:rgba(10,14,24,.84);backdrop-filter:blur(10px);color:#f5c518;font-size:13px;font-weight:900;line-height:1;display:grid;place-items:center;cursor:pointer;box-shadow:0 6px 16px rgba(0,0,0,.45);transition:transform .16s cubic-bezier(0.22,1,0.36,1),background .16s ease-out,border-color .16s ease-out}',
+      '.rd-card-dl:hover{background:linear-gradient(135deg,#f5c518,#ff9f1c);color:#0b0c0f;border-color:transparent;transform:scale(1.08)}',
+      '.rd-shell.rd-adult .rd-card-dl{color:#ff80a8}',
+      '.rd-shell.rd-adult .rd-card-dl:hover{background:linear-gradient(135deg,#ff4d7d,#d946ef);color:#fff}',
       '.rd-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:20px;align-items:start}',
       '.rd-card{display:flex;flex-direction:column;width:100%;align-items:stretch;text-align:left;border:0;background:transparent;color:inherit;cursor:pointer;padding:0;min-width:0;transition:transform .2s cubic-bezier(0.22,1,0.36,1)}',
       '.rd-card:hover{transform:translate3d(0,-5px,0)}',
@@ -2731,7 +2790,7 @@
         '</div>' +
         '<div class="rd-toolbar-r2">' +
           (isBooks
-            ? '<div class="rd-filters-inline"><span class="rd-empty-sub" style="margin:0;color:#cbd5e1">OceanofPDF · ReadAnyBook · PDF Drive · PDF Room · In-app PDF/EPUB Reader</span><button type="button" class="rd-btn ghost" id="rdReset">Reset</button></div>'
+            ? '<div class="rd-filters-inline"><span class="rd-empty-sub" style="margin:0;color:#cbd5e1">PDF Room · PDF Drive · OceanofPDF · ReadAnyBook · In-app Reader &amp; Offline Downloads</span><button type="button" class="rd-btn ghost" id="rdReset">Reset</button></div>'
             : ('<div class="rd-rating" role="group" aria-label="Reading filter">' +
                 '<button data-rd-rating="safe" class="' + (state.rating === 'safe' ? 'on' : '') + '">All ages</button>' +
                 '<button data-rd-rating="teen" class="' + (state.rating === 'teen' ? 'on' : '') + '">Teen</button>' +
@@ -2749,6 +2808,7 @@
   }
 
   function genreChips() {
+    if (state.mode === 'books') return [];
     if (state.adultMode) {
       var ap = providerById(state.source);
       return [{ g: '', n: 'All genres' }].concat((ap && ap.genres) || []);
@@ -2844,9 +2904,18 @@
         : it.source === 'wt'
           ? (it.genre || it.author || 'WEBTOON')
           : [sourceName(it.source), it.adult ? '18+' : 'English'].filter(Boolean).join(' · ');
+    if (isBook) {
+      return '<div class="rd-card-wrap" data-rd-book-card="1">' +
+        '<button class="rd-card" type="button" data-rd-open="' + it.source + ':' + esc(it.id) + '">' +
+        '<span class="rd-cover">' + coverImgHtml(it.cover, it.ref || nativeRef(it.source), it.title, sourceName(it.source)) +
+        '<span class="rd-badge native">' + esc(badge) + '</span></span>' +
+        '<b>' + esc(it.title) + '</b><span>' + esc(sub || ' ') + '</span></button>' +
+        '<button class="rd-card-dl" type="button" data-rd-dl-card="' + it.source + ':' + esc(it.id) + '" title="Download ' + esc(it.format || 'PDF') + '" aria-label="Download ' + esc(it.title) + '">\u2193</button>' +
+        '</div>';
+    }
     return '<button class="rd-card" type="button" data-rd-open="' + it.source + ':' + esc(it.id) + '">' +
       '<span class="rd-cover">' + coverImgHtml(it.cover, it.ref || nativeRef(it.source), it.title, sourceName(it.source)) +
-      '<span class="rd-badge' + (it.source === 'wt' ? ' green' : (native || isBook) ? ' native' : '') + '">' + esc(badge) + '</span>' +
+      '<span class="rd-badge' + (it.source === 'wt' ? ' green' : native ? ' native' : '') + '">' + esc(badge) + '</span>' +
       (it.match ? '<span class="rd-match">' + esc(it.match) + '</span>' : '') + '</span>' +
       '<b>' + esc(it.title) + '</b><span>' + esc(sub || ' ') + '</span></button>';
   }
@@ -2883,32 +2952,41 @@
     if (!body) return;
     if (state.view === 'detail') { paintDetail(body); return; }
     syncContinueToggle();
-    var native = isNativeSource(state.source);
-    var label = sourceName(state.source);
-    if (state.mode === 'books') label = sourceName(state.bookSource || 'all');
-    var head = state.mode === 'books' ? '' : historyRow();
+    var isBooks = state.mode === 'books';
+    var native = !isBooks && isNativeSource(state.source);
+    var label = isBooks ? sourceName(state.bookSource || 'all') : sourceName(state.source);
+    var head = isBooks ? '' : historyRow();
     if (state.loading && !state.items.length) {
-      body.innerHTML = head + '<div class="rd-sec"><h2>' + esc(label + ' catalogue') + '</h2><span class="muted">Loading · ' + esc(native ? 'English' : langLabel(state.lang)) + '</span></div><div class="rd-grid">' + skeletonHtml(12) + '</div>';
+      body.innerHTML = head + '<div class="rd-sec"><h2>' + esc(label + ' catalogue') + '</h2><span class="muted">Loading · ' + esc(isBooks ? 'Books & PDFs' : (native ? 'English' : langLabel(state.lang))) + '</span></div><div class="rd-grid">' + skeletonHtml(12) + '</div>';
       return;
     }
     if (!state.items.length) {
-      var filtered = !!(state.q || state.genre || state.type || (!native && state.lang !== 'en'));
-      var why = state.q
-        ? 'Nothing matched that search' + (native ? ' on ' + esc(label) : ' in ' + esc(langLabel(state.lang))) + '.'
-        : native
-          ? 'No titles are visible on ' + esc(label) + ' right now.'
-          : 'No ' + esc(langLabel(state.lang)) + ' titles for this filter yet.';
+      var filtered = !!(state.q || state.genre || state.type || (!isBooks && !native && state.lang !== 'en'));
+      var why = isBooks
+        ? (state.q ? ('No books matched "' + esc(state.q) + '" right now.') : 'No books returned from ' + esc(label) + ' right now.')
+        : (state.q
+          ? 'Nothing matched that search' + (native ? ' on ' + esc(label) : ' in ' + esc(langLabel(state.lang))) + '.'
+          : native
+            ? 'No titles are visible on ' + esc(label) + ' right now.'
+            : 'No ' + esc(langLabel(state.lang)) + ' titles for this filter yet.');
+      var subHint = isBooks
+        ? 'Try All Books, PDF Room, PDF Drive, or search a title (some mirrors apply Cloudflare checks).'
+        : (native ? 'Try the search above or pick another provider.' : 'Try another language, type or genre.');
       body.innerHTML = head + '<div class="rd-empty">' + why +
-        '<br><span class="rd-empty-sub">' + (native ? 'Try the search above or pick another provider.' : 'Try another language, type or genre.') + '</span>' +
-        (filtered ? '<div class="rd-more"><button class="rd-btn" type="button" data-rd-reset="1">Reset filters</button></div>' : '') +
+        '<br><span class="rd-empty-sub">' + subHint + '</span>' +
+        '<div class="rd-more" style="gap:8px"><button class="rd-btn gold" type="button" data-rd-retry="1">Retry</button>' +
+        (filtered ? '<button class="rd-btn" type="button" data-rd-reset="1">Reset filters</button>' : '') + '</div>' +
         '</div>';
       return;
     }
     var heading;
-    if (state.q) heading = 'Results for “' + esc(state.q) + '”';
+    if (isBooks) {
+      heading = state.q
+        ? ('Book Results for “' + esc(state.q) + '”')
+        : ((state.adultMode ? '18+ ' : '') + (state.bookSource === 'all' ? 'Books & PDFs' : sourceName(state.bookSource)) + ' · Library');
+    } else if (state.q) heading = 'Results for “' + esc(state.q) + '”';
     else if (state.source === 'md') heading = ['Popular on MangaDex', state.type ? typeLabel(state.type) : '', esc(state.genre || ''), state.lang !== 'en' ? langLabel(state.lang) : ''].filter(Boolean).join(' · ');
     else if (state.source === 'wt') heading = ['WEBTOON', state.type === 'canvas' ? 'Canvas' : 'Originals', esc(state.genre || ''), WT_LOCALES[state.lang] ? langLabel(state.lang) : 'English'].filter(Boolean).join(' · ');
-    else if (state.mode === 'books') heading = esc((state.bookSource === 'all' ? 'Books & PDFs' : sourceName(state.bookSource)) + ' · Library');
     else heading = esc(label + ' · English catalogue' + (state.genre ? ' · ' + state.genre : ''));
     var aiKeyNow = state.source + '|' + state.q + '|' + (state.adultMode ? '18' : 'safe') + '|' +
       state.items.length + '|' + String((state.items[0] && (state.items[0].id || state.items[0].url)) || '');
@@ -3883,6 +3961,11 @@
       b.onclick = function () {
         var m = b.getAttribute('data-rd-libmode');
         if (!m || m === state.mode) return;
+        if (state.ctl) { try { state.ctl.abort(); } catch (e) {} state.ctl = null; }
+        state.req++;
+        state.loading = false;
+        state.view = 'browse';
+        state.detail = null;
         state.mode = m === 'books' ? 'books' : 'manga';
         state.items = [];
         state.q = '';
@@ -3896,6 +3979,9 @@
       b.onclick = function () {
         var s = b.getAttribute('data-rd-book-src');
         if (!s || s === state.bookSource) return;
+        if (state.ctl) { try { state.ctl.abort(); } catch (e) {} state.ctl = null; }
+        state.req++;
+        state.loading = false;
         state.bookSource = s;
         state.items = [];
         state.bookPage = 1;
@@ -4033,6 +4119,17 @@
         return;
       }
       if (e.target.closest('[data-rd-reset]')) { resetFilters(); return; }
+      if (e.target.closest('[data-rd-retry]')) { reload(); return; }
+      var dlCard = e.target.closest('[data-rd-dl-card]');
+      if (dlCard) {
+        e.preventDefault();
+        e.stopPropagation();
+        var dparts = String(dlCard.getAttribute('data-rd-dl-card')).split(':');
+        var dkey = dparts[0] + ':' + dparts.slice(1).join(':');
+        var dItem = state.items.filter(function (x) { return x.source + ':' + x.id === dkey; })[0];
+        if (dItem) queueBookDownload(dItem, dItem.format || 'PDF');
+        return;
+      }
       var chip = e.target.closest('[data-rd-genre]');
       if (chip) {
         state.genre = chip.getAttribute('data-rd-genre') || '';
@@ -4106,12 +4203,20 @@
   var publicApi = {
     render: function (host, opts) {
       root = host || root;
+      if (state.ctl) { try { state.ctl.abort(); } catch (e) {} state.ctl = null; }
+      state.req++;
+      state.loading = false;
       var wantAdult = !!(opts && opts.adult);
       var modeChanged = wantAdult !== state.adultMode;
       state.adultMode = wantAdult;
-      if (modeChanged) { state.q = ''; state.genre = ''; }
+      if (modeChanged || wantAdult) {
+        state.mode = (opts && opts.mode === 'books') ? 'books' : 'manga';
+        state.q = '';
+        state.genre = '';
+        state.bookPage = 1;
+      }
       if (wantAdult) {
-        state.source = (opts && (opts.source === 'nhentai' || opts.source === 'hentai20'))
+        state.source = (opts && (opts.source === 'nhentai' || opts.source === 'hentai20' || opts.source === 'md18'))
           ? opts.source : (lsGet('sb.read.adult.src', 'hentai20') || 'hentai20');
         if (!providerById(state.source)) state.source = 'hentai20';
         if (opts && opts.query) state.q = opts.query;

@@ -18,8 +18,8 @@
 
   var MAX_RECTS = 16;
   var STORAGE_KEY = 'sb.liquidGlass.v2';
-  var ALLOWLIST_SELECTOR = '#sideRail, #globalSearchForm, .detail-glass-pane, .settings-nav, .settings-panel, .torrent-hero-bar';
-  var DEFAULT_SELECTOR = '#sideRail[data-glass], #globalSearchForm[data-glass], .detail-glass-pane[data-glass], .settings-nav[data-glass], .settings-panel[data-glass], .torrent-hero-bar[data-glass]';
+  var ALLOWLIST_SELECTOR = '#sideRail, #globalSearchForm, .detail-glass-pane';
+  var DEFAULT_SELECTOR = '#sideRail[data-glass], #globalSearchForm[data-glass], .detail-glass-pane[data-glass]';
   var DEFAULTS = {
     bend: 1.4,
     rim: 38,
@@ -57,8 +57,10 @@
     count: 0,
     nodes: [],
     mouse: { x: 0.5, y: 0.35 },
-    res: { w: 1280, h: 720, dpr: 1 },
+    res: { w: 1280, h: 720, dpr: 1, rawDpr: 1 },
     startTs: performance.now(),
+    dprMql: null,
+    dprHandler: null,
     rafId: 0,
     paused: false,
     winFocused: true,
@@ -128,6 +130,7 @@
     'precision highp float;',
     'out vec4 fragColor;',
     'uniform vec2 uRes;',
+    'uniform vec2 uCanvasSize;',
     'uniform float uTime;',
     'uniform vec2 uMouse;',
     'uniform int uMode;',
@@ -232,7 +235,8 @@
     '}',
     '',
     'void main() {',
-    '  vec2 px = vec2(gl_FragCoord.x, uRes.y - gl_FragCoord.y);',
+    '  vec2 fragUv = gl_FragCoord.xy / max(uCanvasSize, vec2(1.0));',
+    '  vec2 px = vec2(fragUv.x * uRes.x, (1.0 - fragUv.y) * uRes.y);',
     '  vec3 base = sampleScene(px);',
     '  vec3 outCol = base;',
     '  vec2 mousePx = uMouse * uRes;',
@@ -545,22 +549,51 @@
     if (!state.canvas) return;
     var w = Math.max(1, Math.round(window.innerWidth || 1280));
     var h = Math.max(1, Math.round(window.innerHeight || 720));
-    var dpr = clamp(window.devicePixelRatio || 1, 1, state.cfg.maxDpr || 1.25);
+    var rawDpr = window.devicePixelRatio || 1;
+    var dpr = clamp(rawDpr, 1, state.cfg.maxDpr || 1.25);
     var pw = Math.max(1, Math.round(w * dpr));
     var ph = Math.max(1, Math.round(h * dpr));
-    if (state.canvas.width !== pw || state.canvas.height !== ph || state.res.w !== w || state.res.h !== h) {
+    if (state.canvas.width !== pw || state.canvas.height !== ph || state.res.w !== w || state.res.h !== h || state.res.rawDpr !== rawDpr) {
       state.canvas.width = pw;
       state.canvas.height = ph;
       state.res.w = w;
       state.res.h = h;
       state.res.dpr = dpr;
+      state.res.rawDpr = rawDpr;
+      if (state.gl) state.gl.viewport(0, 0, pw, ph);
       state.nodeDirty = true;
       state.needsFrame = true;
     }
   }
 
+  function watchDprChanges() {
+    if (state.dprMql && state.dprHandler) {
+      try { state.dprMql.removeEventListener('change', state.dprHandler); } catch (e) {}
+    }
+    state.dprMql = null;
+    state.dprHandler = null;
+    if (typeof window.matchMedia !== 'function') return;
+    try {
+      var mql = window.matchMedia('(resolution: ' + (window.devicePixelRatio || 1) + 'dppx)');
+      var onChange = function () {
+        resizeCanvas();
+        watchDprChanges();
+        requestImmediateDraw();
+      };
+      state.dprMql = mql;
+      state.dprHandler = onChange;
+      mql.addEventListener('change', onChange);
+    } catch (e) {}
+  }
+
   function drawFrame(now) {
     if (state.destroyed || !state.gl || !state.prog || state.cfg.engine !== 'webgl2') return;
+    var liveW = Math.max(1, Math.round(window.innerWidth || 1280));
+    var liveH = Math.max(1, Math.round(window.innerHeight || 720));
+    var liveDpr = window.devicePixelRatio || 1;
+    if (state.res.w !== liveW || state.res.h !== liveH || state.res.rawDpr !== liveDpr) {
+      resizeCanvas();
+    }
     measureRects();
 
     var gl = state.gl;
@@ -573,6 +606,7 @@
     var tSec = ((now - state.startTs) * 0.001) * (state.cfg.reducedMotion ? 0.25 : state.cfg.animSpeed);
 
     gl.uniform2f(u.uRes, state.res.w, state.res.h);
+    gl.uniform2f(u.uCanvasSize, state.canvas.width, state.canvas.height);
     gl.uniform1f(u.uTime, tSec);
     gl.uniform2f(u.uMouse, state.mouse.x, state.mouse.y);
     gl.uniform1i(u.uMode, useImg);
@@ -665,6 +699,7 @@
       state.vao = vao;
       state.uniforms = {
         uRes: gl.getUniformLocation(prog, 'uRes'),
+        uCanvasSize: gl.getUniformLocation(prog, 'uCanvasSize'),
         uTime: gl.getUniformLocation(prog, 'uTime'),
         uMouse: gl.getUniformLocation(prog, 'uMouse'),
         uMode: gl.getUniformLocation(prog, 'uMode'),
@@ -745,6 +780,7 @@
     window.addEventListener('scroll', onScrollOrLayout, { passive: true, capture: true });
     window.addEventListener('transitionend', onTransitionEnd, { passive: true, capture: true });
     window.addEventListener('resize', onResize, { passive: true });
+    watchDprChanges();
     window.addEventListener('load', refresh, { once: true });
     document.addEventListener('visibilitychange', onVisibilityChange);
     window.addEventListener('blur', onWindowBlur);
@@ -912,15 +948,18 @@
 
   function refresh() {
     bindScrollHosts();
+    resizeCanvas();
     state.nodeDirty = true;
     state.needsFrame = true;
     measureRects();
     if (state.cfg.engine === 'webgl2' && state.gl) {
+      drawFrame(performance.now());
       scheduleRender(true);
     }
   }
 
   function debugRects() {
+    resizeCanvas();
     state.nodeDirty = true;
     measureRects();
     return state.activeRects.map(function (r) {

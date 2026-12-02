@@ -90,7 +90,7 @@ function parseRgb(str) {
 
 async function assertGlassRectsMatchDom(cdp, label) {
   const snap = await cdp.evalJs(`(() => {
-    const ALLOW_SEL = '#sideRail, #globalSearchForm, .detail-glass-pane, .settings-nav, .settings-panel, .torrent-hero-bar';
+    const ALLOW_SEL = '#sideRail, #globalSearchForm, .detail-glass-pane';
     const rects = window.SBLiquidGlass && window.SBLiquidGlass.debugRects ? window.SBLiquidGlass.debugRects() : [];
     const issues = [];
     const seenEls = new Set();
@@ -143,7 +143,7 @@ async function assertGlassRectsMatchDom(cdp, label) {
     return { count: rects.length, issues };
   })()`);
   assert.equal(snap.issues.length, 0, `[${label}] Ghost/stale glass rect issues: ${snap.issues.join(' | ')}`);
-  assert.ok(snap.count >= 2 && snap.count <= 6, `[${label}] Active glass rect count must be 2..6, got ${snap.count}`);
+  assert.ok(snap.count >= 2 && snap.count <= 3, `[${label}] Active glass rect count must be 2..3, got ${snap.count}`);
 }
 
 async function main() {
