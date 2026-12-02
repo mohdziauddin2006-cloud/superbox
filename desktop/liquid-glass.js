@@ -7,28 +7,25 @@
                     warm golden-amber ribbons over deep midnight-obsidian).
      * uMode == 1 : Cover-mapped Backdrop Image (TMDB Detail Split-Pane or
                     Glass Lab Sample Photo Test).
-   Every visible non-nested [data-glass] panel is sampled via rounded-box SDF
-   normal, dual-edge Fresnel reflection, pointer specular shine, zoom magnification,
-   and RGB chromatic dispersion — refracting the live silk ribbons or artwork.
-
-   Adaptive Hardware Tiering:
-     * dedicated : Full WebGL2 at 60/120fps, maxDpr 1.25.
-     * igpu      : Frame-throttled WebGL2 (~26fps), maxDpr 1.0.
-     * low       : CSS Vivid Silk-Mesh fallback + native backdrop-filter blur(14px).
-   Auto-pauses continuous animation when player overlay opens, window blurs, or tab hides. */
+   Only the strict 6-element [data-glass] allowlist is sampled via rounded-box
+   SDF normal, dual-edge Fresnel reflection, pointer specular shine, zoom
+   magnification, and RGB chromatic dispersion.
+   Auto-pauses continuous animation when player overlay opens, window blurs, or
+   tab hides; falls back to CSS backdrop blur only if WebGL2 creation fails. */
 (function () {
   'use strict';
   if (window.LiquidGlass && window.SBLiquidGlass) return;
 
   var MAX_RECTS = 16;
   var STORAGE_KEY = 'sb.liquidGlass.v2';
+  var ALLOWLIST_SELECTOR = '#sideRail, #globalSearchForm, .detail-glass-pane, .settings-nav, .settings-panel, .torrent-hero-bar';
+  var DEFAULT_SELECTOR = '#sideRail[data-glass], #globalSearchForm[data-glass], .detail-glass-pane[data-glass], .settings-nav[data-glass], .settings-panel[data-glass], .torrent-hero-bar[data-glass]';
   var DEFAULTS = {
     bend: 1.4,
     rim: 38,
     rainbow: 0.22,
     zoom: 1.06,
-    shine: 0.9,
-    tier: 'dedicated'
+    shine: 0.9
   };
 
   var state = {
@@ -45,13 +42,11 @@
       rainbow: DEFAULTS.rainbow,
       zoom: DEFAULTS.zoom,
       shine: DEFAULTS.shine,
-      tier: DEFAULTS.tier,
       engine: 'webgl2',
       background: 'vivid',
       baseBackground: 'vivid',
-      selector: '[data-glass]',
+      selector: DEFAULT_SELECTOR,
       maxDpr: 1.25,
-      frameIntervalMs: 0,
       animSpeed: 1.0,
       reducedMotion: false
     },
@@ -64,9 +59,6 @@
     mouse: { x: 0.5, y: 0.35 },
     res: { w: 1280, h: 720, dpr: 1 },
     startTs: performance.now(),
-    lastFrameTs: 0,
-    lastMeasuredTs: 0,
-    syncUntilTs: 0,
     rafId: 0,
     paused: false,
     winFocused: true,
@@ -80,8 +72,7 @@
     ro: null,
     scrollHosts: [],
     resizeTimer: 0,
-    nodeDirty: true,
-    rectDirty: true
+    nodeDirty: true
   };
 
   function clamp(v, a, b) {
@@ -385,7 +376,6 @@
     if (state.ro || typeof ResizeObserver === 'undefined') return state.ro;
     try {
       state.ro = new ResizeObserver(function () {
-        state.rectDirty = true;
         state.needsFrame = true;
         if (state.cfg.engine === 'webgl2') requestImmediateDraw();
       });
@@ -396,30 +386,30 @@
   }
 
   function rebuildNodeCache() {
-    var sel = state.cfg.selector || '[data-glass]';
-    var list = Array.from(document.querySelectorAll(sel));
+    var rawList = Array.from(document.querySelectorAll('[data-glass]'));
     var next = [];
     var isGl = state.cfg.engine === 'webgl2';
     var ro = ensureResizeObserver();
     if (ro) {
       try { ro.disconnect(); } catch (e) {}
     }
-    for (var i = 0; i < list.length; i++) {
-      var el = list[i];
+    for (var i = 0; i < rawList.length; i++) {
+      var el = rawList[i];
       if (!el || !el.isConnected) continue;
-      if (el.closest && el.closest('#liveGlassLab')) {
-        if (el.style && el.style.background === 'transparent') el.style.background = '';
+      if ((el.closest && el.closest('#liveGlassLab')) || !el.matches(ALLOWLIST_SELECTOR)) {
+        try {
+          el.removeAttribute('data-glass');
+          if (el.style && el.style.background === 'transparent') el.style.background = '';
+        } catch (e) {}
         continue;
       }
-      if (hasGlassAncestor(el, sel)) continue;
+      if (hasGlassAncestor(el, ALLOWLIST_SELECTOR)) continue;
       if (isGl) {
         if (el.style.background !== 'transparent') el.style.background = 'transparent';
       } else if (el.style.background === 'transparent') {
         el.style.background = '';
       }
       var cs = getComputedStyle(el);
-      var opacityVal = parseFloat(cs.opacity);
-      if (!Number.isFinite(opacityVal)) opacityVal = 1;
       next.push({
         el: el,
         radii: [
@@ -431,8 +421,7 @@
         tint: readTintForNode(el),
         pos: cs.position || '',
         display: cs.display || '',
-        visibility: cs.visibility || '',
-        opacity: opacityVal
+        visibility: cs.visibility || ''
       });
       if (ro) {
         try { ro.observe(el); } catch (e) {}
@@ -440,7 +429,6 @@
     }
     state.nodes = next;
     state.nodeDirty = false;
-    state.rectDirty = true;
   }
 
   function measureRects() {
@@ -456,12 +444,7 @@
       if (el.closest && el.closest('.hidden, [hidden], [aria-hidden="true"], #liveGlassLab')) continue;
       if (el.offsetParent === null && entry.pos !== 'fixed') continue;
       if (entry.display === 'none' || entry.visibility === 'hidden') continue;
-      if (entry.opacity <= 0.08) {
-        var liveOp = parseFloat(getComputedStyle(el).opacity);
-        if (!Number.isFinite(liveOp)) liveOp = 1;
-        entry.opacity = liveOp;
-        if (liveOp <= 0.08) continue;
-      }
+      if (el.style && (el.style.display === 'none' || el.style.visibility === 'hidden')) continue;
       var r = el.getBoundingClientRect();
       if (r.width < 24 || r.height < 24) continue;
       if (r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) continue;
@@ -504,11 +487,17 @@
       state.rects[zOff + 1] = 0;
       state.rects[zOff + 2] = 0;
       state.rects[zOff + 3] = 0;
+      state.radii[zOff] = 0;
+      state.radii[zOff + 1] = 0;
+      state.radii[zOff + 2] = 0;
+      state.radii[zOff + 3] = 0;
+      state.tints[zOff] = 0;
+      state.tints[zOff + 1] = 0;
+      state.tints[zOff + 2] = 0;
+      state.tints[zOff + 3] = 0;
     }
     state.count = cnt;
     state.activeRects = active;
-    state.rectDirty = false;
-    state.lastMeasuredTs = performance.now();
   }
 
   function loadImageTexture(url) {
@@ -565,20 +554,14 @@
       state.res.w = w;
       state.res.h = h;
       state.res.dpr = dpr;
-      state.rectDirty = true;
+      state.nodeDirty = true;
       state.needsFrame = true;
     }
   }
 
-  function drawFrame(now, force) {
+  function drawFrame(now) {
     if (state.destroyed || !state.gl || !state.prog || state.cfg.engine !== 'webgl2') return;
-    var interval = state.cfg.frameIntervalMs || 0;
-    if (!force && interval > 0 && now - state.lastFrameTs < interval) return;
-    state.lastFrameTs = now;
-
-    if (state.rectDirty || now <= state.syncUntilTs || now - state.lastMeasuredTs > 220) {
-      measureRects();
-    }
+    measureRects();
 
     var gl = state.gl;
     var u = state.uniforms;
@@ -620,8 +603,7 @@
   function tick(now) {
     state.rafId = 0;
     if (state.destroyed || state.cfg.engine !== 'webgl2') return;
-    var force = state.needsFrame;
-    drawFrame(now, force);
+    drawFrame(now);
     if (!isAnimationSuspended()) {
       state.rafId = requestAnimationFrame(tick);
     }
@@ -652,7 +634,7 @@
   function applyRootAttrs() {
     var root = document.documentElement;
     if (!root) return;
-    root.setAttribute('data-glass-tier', state.cfg.tier);
+    root.removeAttribute('data-glass-tier');
     root.setAttribute('data-glass-engine', state.cfg.engine);
     root.setAttribute('data-live-bg', (state.cfg.background && state.cfg.background !== 'vivid') ? 'image' : 'vivid');
     if (state.canvas) {
@@ -668,7 +650,7 @@
         antialias: false,
         depth: false,
         stencil: false,
-        powerPreference: state.cfg.tier === 'dedicated' ? 'high-performance' : 'default'
+        powerPreference: 'high-performance'
       });
     } catch (e) {
       gl = null;
@@ -712,17 +694,14 @@
   }
 
   function onScrollOrLayout() {
-    state.rectDirty = true;
     if (state.cfg.engine === 'webgl2') {
-      measureRects();
-      drawFrame(performance.now(), true);
+      drawFrame(performance.now());
     }
   }
 
   function onTransitionEnd(e) {
     if (e && e.target && e.target.closest && e.target.closest('#liveGlassLab')) return;
     state.nodeDirty = true;
-    state.rectDirty = true;
     if (state.cfg.engine === 'webgl2') requestImmediateDraw();
   }
 
@@ -731,17 +710,13 @@
     state.resizeTimer = setTimeout(function () {
       resizeCanvas();
       state.nodeDirty = true;
-      state.rectDirty = true;
       requestImmediateDraw();
     }, 30);
   }
 
   function onVisibilityChange() {
     if (document.hidden) pauseLoop();
-    else {
-      state.rectDirty = true;
-      scheduleRender(true);
-    }
+    else scheduleRender(true);
   }
 
   function onWindowBlur() {
@@ -751,7 +726,6 @@
 
   function onWindowFocus() {
     state.winFocused = true;
-    state.rectDirty = true;
     scheduleRender(true);
   }
 
@@ -804,7 +778,6 @@
         }
         if (treeChanged) {
           state.nodeDirty = true;
-          state.rectDirty = true;
           requestImmediateDraw();
         }
       });
@@ -815,39 +788,6 @@
         attributeFilter: ['data-glass', 'class', 'hidden', 'aria-hidden', 'style']
       });
     } catch (e) {}
-  }
-
-  function applyHardwareTier(tier, opts) {
-    var t = (tier === 'dedicated' || tier === 'igpu' || tier === 'low') ? tier : 'igpu';
-    opts = opts || {};
-    state.cfg.tier = t;
-    state.cfg.reducedMotion = !!opts.reducedMotion;
-    if (t === 'low') {
-      state.cfg.engine = 'css';
-      state.cfg.frameIntervalMs = 0;
-      state.cfg.maxDpr = 1;
-      clearInlineGlassStyles();
-      pauseLoop();
-    } else if (t === 'dedicated') {
-      state.cfg.engine = state.gl ? 'webgl2' : 'css';
-      state.cfg.frameIntervalMs = 0;
-      state.cfg.maxDpr = 1.25;
-      state.cfg.animSpeed = 1.0;
-    } else {
-      state.cfg.engine = state.gl ? 'webgl2' : 'css';
-      state.cfg.frameIntervalMs = 38; // ~26 fps cap for integrated GPUs
-      state.cfg.maxDpr = 1.0;
-      state.cfg.animSpeed = 0.78;
-    }
-    applyRootAttrs();
-    resizeCanvas();
-    state.nodeDirty = true;
-    state.rectDirty = true;
-    if (state.cfg.engine === 'webgl2') {
-      drawFrame(performance.now(), true);
-      scheduleRender(true);
-    }
-    return getConfig();
   }
 
   function init(options) {
@@ -862,11 +802,13 @@
     state.cfg.rainbow = clamp(options.rainbow != null ? options.rainbow : (saved.rainbow != null ? saved.rainbow : DEFAULTS.rainbow), 0, 0.8);
     state.cfg.zoom = clamp(options.zoom != null ? options.zoom : (saved.zoom != null ? saved.zoom : DEFAULTS.zoom), 1, 1.4);
     state.cfg.shine = clamp(options.shine != null ? options.shine : (saved.shine != null ? saved.shine : DEFAULTS.shine), 0, 1.8);
-    if (options.selector) state.cfg.selector = options.selector;
     if (options.background) {
       state.cfg.background = options.background;
       state.cfg.baseBackground = options.background;
     }
+    try {
+      state.cfg.reducedMotion = !!options.reducedMotion || !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    } catch (e) {}
 
     var canvas = document.getElementById('liquidGlassCanvas');
     if (!canvas) {
@@ -886,18 +828,23 @@
     state.destroyed = false;
 
     if (!hasGl) {
-      state.cfg.tier = 'low';
       state.cfg.engine = 'css';
+      clearInlineGlassStyles();
       applyRootAttrs();
       return getConfig();
     }
 
+    state.cfg.engine = 'webgl2';
+    state.cfg.maxDpr = 1.25;
+    state.cfg.animSpeed = 1.0;
+    applyRootAttrs();
+    resizeCanvas();
     wireObservers();
-    applyHardwareTier(options.tier || state.cfg.tier, { reducedMotion: !!options.reducedMotion });
     if (state.cfg.background && state.cfg.background !== 'vivid') {
       loadImageTexture(state.cfg.background);
     }
-    drawFrame(performance.now(), true);
+    state.nodeDirty = true;
+    drawFrame(performance.now());
     scheduleRender(true);
     return getConfig();
   }
@@ -923,20 +870,19 @@
       }
       applyRootAttrs();
     }
-    if (opts.tier) {
-      applyHardwareTier(opts.tier, { reducedMotion: opts.reducedMotion });
-    }
     if (!flags.silentPersist) writePersisted();
     state.needsFrame = true;
     if (state.cfg.engine === 'webgl2') {
-      drawFrame(performance.now(), true);
+      drawFrame(performance.now());
       scheduleRender(true);
     }
     return getConfig();
   }
 
   function restoreBaseBackground() {
-    state.cfg.background = state.cfg.baseBackground || 'vivid';
+    var baseBg = state.cfg.baseBackground || 'vivid';
+    if (state.cfg.background === baseBg) return getConfig();
+    state.cfg.background = baseBg;
     if (state.cfg.background === 'vivid') {
       state.imgReady = false;
       state.pendingImgUrl = '';
@@ -946,7 +892,6 @@
     applyRootAttrs();
     state.needsFrame = true;
     if (state.cfg.engine === 'webgl2') {
-      drawFrame(performance.now(), true);
       scheduleRender(true);
     }
     return getConfig();
@@ -954,7 +899,7 @@
 
   function create(target, options) {
     var el = typeof target === 'string' ? document.querySelector(target) : target;
-    if (!el) return null;
+    if (!el || !el.matches(ALLOWLIST_SELECTOR)) return null;
     if (!el.hasAttribute('data-glass')) el.setAttribute('data-glass', '');
     if (options && typeof options === 'object') set(options, { silentPersist: true });
     refresh();
@@ -968,19 +913,15 @@
   function refresh() {
     bindScrollHosts();
     state.nodeDirty = true;
-    state.rectDirty = true;
     state.needsFrame = true;
-    state.syncUntilTs = performance.now() + 300;
+    measureRects();
     if (state.cfg.engine === 'webgl2' && state.gl) {
-      measureRects();
-      drawFrame(performance.now(), true);
       scheduleRender(true);
-    } else {
-      measureRects();
     }
   }
 
   function debugRects() {
+    state.nodeDirty = true;
     measureRects();
     return state.activeRects.map(function (r) {
       return {
@@ -1012,10 +953,8 @@
       rainbow: state.cfg.rainbow,
       zoom: state.cfg.zoom,
       shine: state.cfg.shine,
-      tier: state.cfg.tier,
       engine: state.cfg.engine,
       maxDpr: state.cfg.maxDpr,
-      frameIntervalMs: state.cfg.frameIntervalMs,
       background: state.cfg.background,
       activeCount: state.count,
       paused: isAnimationSuspended()
@@ -1062,7 +1001,6 @@
     getConfig: getConfig,
     reset: reset,
     destroy: destroy,
-    applyHardwareTier: applyHardwareTier,
     restoreBaseBackground: restoreBaseBackground,
     setTransientBackground: setTransientBackground
   };

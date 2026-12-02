@@ -279,13 +279,13 @@
     resetBtn.onclick = function () { previewActive = false; prevResetClick(); renderLabCanvas(); };
 
     var cardA = el('div', 'glass-lab-card');
-    cardA.setAttribute('data-glass', '');
+    cardA.setAttribute('data-glass-lab', '');
     cardA.appendChild(el('b', null, 'SDF Rim Refraction'));
     cardA.appendChild(el('span', null, 'Drag me across the isolated Glass Lab canvas'));
     makeDraggable(cardA, stage);
 
     var cardB = el('div', 'glass-lab-card glass-lab-pill');
-    cardB.setAttribute('data-glass', '');
+    cardB.setAttribute('data-glass-lab', '');
     cardB.appendChild(el('b', null, 'RGB Chromatic Lens'));
     cardB.appendChild(el('span', null, 'Dual-edge Fresnel & pointer shine'));
     makeDraggable(cardB, stage);

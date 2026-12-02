@@ -95,17 +95,15 @@ async function main() {
     assert.ok(bootToHomeCardsMs > 0 && bootToHomeCardsMs < 8000, `Home did not paint within budget (${bootToHomeCardsMs}ms)`);
     console.log(`AFTER_BOOT_TO_HOME_CARDS_MS: ${bootToHomeCardsMs}`);
 
-    // 1. Check Vivid shader, GPU tier, unclipped #sideRail & zero dead assets
-    const homeSnap = await cdp.evalJs(`(async () => {
-      const prof = await window.bridge.getHardwareProfile();
-      await window.SuperBoxUI.applyAutoGpuGlass('auto');
+    // 1. Check Vivid shader, unclipped #sideRail & zero hardware detection
+    const homeSnap = await cdp.evalJs(`(() => {
       const lg = window.SBLiquidGlass.getConfig();
       const rail = document.getElementById('sideRail');
       const railRect = rail?.getBoundingClientRect();
       const dlSpan = rail?.querySelector('button[data-sec="downloads"] span')?.getBoundingClientRect();
       const railText = rail ? rail.innerText : '';
       return {
-        prof,
+        hasHwApi: !!(window.bridge && window.bridge.getHardwareProfile),
         lg,
         hasVideoBg: !!document.getElementById('liveBgVideo'),
         dlClipped: !(railRect && dlSpan && dlSpan.left >= railRect.left - 1 && dlSpan.right <= railRect.right + 1),
@@ -113,10 +111,9 @@ async function main() {
         overflowX: document.documentElement.scrollWidth > window.innerWidth + 4
       };
     })()`);
-    console.log('Home & Hardware snapshot:', JSON.stringify({ tier: homeSnap.prof.tier, gpu: homeSnap.prof.gpuName, lgTier: homeSnap.lg.tier, bg: homeSnap.lg.background, activeCount: homeSnap.lg.activeCount }));
-    if (homeSnap.prof.hasDedicatedGpu) {
-      assert.equal(homeSnap.lg.tier, 'dedicated', 'Dedicated GPU must remain dedicated');
-    }
+    console.log('Home & Liquid Glass snapshot:', JSON.stringify({ engine: homeSnap.lg.engine, bg: homeSnap.lg.background, activeCount: homeSnap.lg.activeCount }));
+    assert.equal(homeSnap.hasHwApi, false, 'Hardware detection IPC must be removed');
+    assert.equal(homeSnap.lg.engine, 'webgl2', 'Vivid WebGL2 engine must run by default');
     assert.equal(homeSnap.lg.background, 'vivid', 'Default background must be vivid');
     assert.equal(homeSnap.hasVideoBg, false, 'Milky Way <video> must not exist');
     assert.equal(homeSnap.dlClipped, false, 'Downloads label on side rail must not clip');

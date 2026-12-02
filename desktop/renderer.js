@@ -1078,7 +1078,6 @@
     img.src = chain[0] || '';
     w.appendChild(img);
     if (it.badge) w.appendChild(el('div', 'badge', String(it.badge).slice(0, 10)));
-    if (it.match) w.appendChild(el('div', 'match-pill', String(it.match)));
     if (it.kind && it.kind !== 'live') {
       var cdl = el('button', 'card-dl-btn', '\u2193');
       cdl.type = 'button';
@@ -1110,7 +1109,7 @@
     var titleEl = el('div', 't', it.t || '');
     if (it.t) titleEl.title = it.t;
     meta.appendChild(titleEl);
-    var sub = [it.year, it.rating ? '\u2605 ' + it.rating : '', it.dur].filter(Boolean).join(' \u00B7 ');
+    var sub = [it.match, it.year, it.rating ? '\u2605 ' + it.rating : '', it.dur].filter(Boolean).join(' \u00B7 ');
     var subEl = el('div', 's', sub || '\u00A0');
     meta.appendChild(subEl);
     c.appendChild(meta);
@@ -1968,27 +1967,22 @@
     } catch (e) { return {}; }
   }
 
-  function renderHomeV2(stage) {
-    var cw = getContinueWatching();
-    if (cw.length) {
-      var cwWrap = el('div', 'row');
-      var cwHead = el('div', 'row-head');
-      cwHead.appendChild(el('h3', null, 'Continue Watching'));
-      var clrCw = el('button', 'row-see-all', 'Clear');
-      clrCw.type = 'button';
-      clrCw.onclick = function () { writeJsonLS(SFW_CONT_KEY, []); cwWrap.remove(); };
-      cwHead.appendChild(clrCw);
-      cwWrap.appendChild(cwHead);
-      var cwStrip = el('div', 'row-scroll');
-      cw.forEach(function (it) { cwStrip.appendChild(cardNode(it)); });
-      cwWrap.appendChild(cwStrip);
-      attachRowNav(cwWrap, cwStrip);
-      stage.appendChild(cwWrap);
-    }
-
+  function syncHomePersonalShelves(stage) {
+    if (!stage) return;
     var lib = getLibraryItems();
+    var cw = getContinueWatching();
+    var sig = (cw.map(function (x) { return x.tmdb || x.id || x.t || ''; }).join(',')) + '|' +
+      (lib.slice(0, 20).map(function (x) { return x.tmdb || x.id || x.t || ''; }).join(','));
+    if (stage.__personalSig === sig) return;
+    stage.__personalSig = sig;
+    var oldPersonal = stage.querySelectorAll('[data-home-personal="1"]');
+    for (var i = 0; i < oldPersonal.length; i++) {
+      try { oldPersonal[i].remove(); } catch (e) {}
+    }
+    var firstStatic = stage.firstChild;
     if (lib.length) {
       var libWrap = el('div', 'row');
+      libWrap.setAttribute('data-home-personal', '1');
       var libHead = el('div', 'row-head');
       libHead.appendChild(el('h3', null, 'My Library'));
       libWrap.appendChild(libHead);
@@ -1996,9 +1990,28 @@
       lib.slice(0, 20).forEach(function (it) { libStrip.appendChild(cardNode(it)); });
       libWrap.appendChild(libStrip);
       attachRowNav(libWrap, libStrip);
-      stage.appendChild(libWrap);
+      stage.insertBefore(libWrap, firstStatic);
+      firstStatic = libWrap;
     }
+    if (cw.length) {
+      var cwWrap = el('div', 'row');
+      cwWrap.setAttribute('data-home-personal', '1');
+      var cwHead = el('div', 'row-head');
+      cwHead.appendChild(el('h3', null, 'Continue Watching'));
+      var clrCw = el('button', 'row-see-all', 'Clear');
+      clrCw.type = 'button';
+      clrCw.onclick = function () { writeJsonLS(SFW_CONT_KEY, []); cwWrap.remove(); stage.__personalSig = ''; };
+      cwHead.appendChild(clrCw);
+      cwWrap.appendChild(cwHead);
+      var cwStrip = el('div', 'row-scroll');
+      cw.forEach(function (it) { cwStrip.appendChild(cardNode(it)); });
+      cwWrap.appendChild(cwStrip);
+      attachRowNav(cwWrap, cwStrip);
+      stage.insertBefore(cwWrap, firstStatic);
+    }
+  }
 
+  function renderHomeV2(stage) {
     var homeDefs = [
       { kind: 'tmdb', t: 'Popular \u2014 Movies', p: '/movie/popular', seeAll: 'movie' },
       { kind: 'tmdb', t: 'Popular \u2014 Series', p: '/tv/popular', seeAll: 'tv' },
@@ -2008,6 +2021,8 @@
       { kind: 'arc', t: 'Classic Cartoons', arc: 'classic_cartoons', seeAll: 'cartoons' }
     ];
     paintRows(stage, homeDefs);
+    syncHomePersonalShelves(stage);
+    state.homeCache = { stage: stage, at: Date.now() };
   }
 
   var DISCOVER_CATS = [
@@ -2348,13 +2363,28 @@
     if (sec === 'settings') { renderSettingsPage(c); return; }
     if (sec === 'adult' || sec === 'more-content') { renderPrivateHub('video', sub); refreshLiquidGlass(); return; }
 
-    var stage = el('div', 'view-enter');
     if (sec === 'home') {
-      c.appendChild(stage);
-      renderHomeV2(stage);
+      if (state.homeCache && state.homeCache.stage && (Date.now() - (state.homeCache.at || 0)) < 15 * 60 * 1000) {
+        c.appendChild(state.homeCache.stage);
+        syncHomePersonalShelves(state.homeCache.stage);
+        requestAnimationFrame(function () {
+          refreshLiquidGlass();
+          state.homeCache.stage.querySelectorAll('.row').forEach(function (rw) {
+            if (typeof rw.__syncNav === 'function') rw.__syncNav();
+          });
+        });
+        state.homeCache.stage.querySelectorAll('.row').forEach(function (rw) {
+          if (rw.__row && !rw.__loaded) hydrate(rw);
+        });
+        return;
+      }
+      var homeStage = el('div', 'view-enter');
+      c.appendChild(homeStage);
+      renderHomeV2(homeStage);
       refreshLiquidGlass();
       return;
     }
+    var stage = el('div', 'view-enter');
     stage.appendChild(pageHeaderBar(sec));
     c.appendChild(stage);
     paintRows(stage, rowsFor(sec));
@@ -2878,6 +2908,9 @@
         im.loading = 'lazy';
         im.decoding = 'async';
         var lc = SC.imgChain(ch.logo), li = 0;
+        im.onload = function () {
+          if (this.naturalWidth <= 2) this.onerror();
+        };
         im.onerror = function () {
           li++;
           if (li < lc.length && lc[li]) {
@@ -3427,12 +3460,13 @@
     if (window.SBLiquidGlass && window.SBLiquidGlass.refresh) window.SBLiquidGlass.refresh();
 
     /* AI Similar Results carousel preserved cleanly below split pane */
-    var simSec = el('div', 'similar-section wad-similar-sec');
+    var simSec = el('div', 'similar-section row wad-similar-sec');
     simSec.setAttribute('data-similar-host', 'detail');
     simSec.innerHTML = '<div class="similar-head"><div class="similar-title-wrap"><span class="ai-spark" aria-hidden="true">\u2726</span><h3>Similar Results</h3><span class="similar-sub">Local AI cosine similarity matched by title, synopsis, genres &amp; cast</span></div><span class="similar-badge">AI Match</span></div>';
-    var simTrack = el('div', 'similar-track');
+    var simTrack = el('div', 'similar-track row-scroll');
     simTrack.appendChild(buildSkelCards(6));
     simSec.appendChild(simTrack);
+    attachRowNav(simSec, simTrack);
     c.appendChild(simSec);
 
     var seedDoc = {
@@ -3460,6 +3494,7 @@
       simTrack.innerHTML = '';
       if (!items.length) { simTrack.appendChild(el('div', 'empty', 'No similar recommendations yet.')); return; }
       items.slice(0, 16).forEach(function (x) { simTrack.appendChild(cardNode(x)); });
+      if (typeof simSec.__syncNav === 'function') requestAnimationFrame(simSec.__syncNav);
     });
   }
 
@@ -7005,68 +7040,8 @@
     return sectionSearch(q, sec);
   }
 
-  /* ---------------- auto-GPU vivid shader glass & reading prefs ---------------- */
+  /* ---------------- reading prefs ---------------- */
   var CONT_HIDE_KEY = 'sb.read.hideContinue';
-  var GPU_OVERRIDE_KEY = 'sb.ui.gpuOverride';
-  var GPU_CACHED_TIER_KEY = 'sb.ui.hwTier';
-  var hwProfileState = { tier: 'dedicated', gpuName: 'Detecting\u2026', hasDedicatedGpu: false, totalMemGb: 0 };
-
-  function getGpuOverride() {
-    try {
-      var v = localStorage.getItem(GPU_OVERRIDE_KEY);
-      if (v === 'igpu' || v === 'low') return v;
-    } catch (e) {}
-    return 'auto';
-  }
-  function hwTierDescription(effectiveTier, profile) {
-    var gpu = (profile && profile.gpuName) ? profile.gpuName : 'System GPU';
-    var ram = (profile && profile.totalMemGb) ? (' \u00B7 ' + profile.totalMemGb + ' GB RAM') : '';
-    if (effectiveTier === 'dedicated') {
-      return 'Dedicated GPU (' + gpu + ram + ') \u2014 Vivid Rich-Color WebGL2 Glass';
-    }
-    if (effectiveTier === 'low') {
-      return 'Low-Power Mode (' + gpu + ram + ') \u2014 CSS Silk-Mesh Active';
-    }
-    return 'Integrated GPU (' + gpu + ram + ') \u2014 Frame-Throttled WebGL2 Glass';
-  }
-  async function applyAutoGpuGlass(overrideMode) {
-    var mode = overrideMode || getGpuOverride();
-    var prof = hwProfileState;
-    try {
-      if (window.bridge && typeof window.bridge.getHardwareProfile === 'function') {
-        prof = await window.bridge.getHardwareProfile();
-        if (prof && prof.tier) hwProfileState = prof;
-      }
-    } catch (e) {}
-    var effectiveTier = (mode === 'igpu' || mode === 'low') ? mode : (prof.tier || 'igpu');
-    try { localStorage.setItem(GPU_CACHED_TIER_KEY, effectiveTier); } catch (e) {}
-    var reducedMotion = false;
-    try {
-      reducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-    } catch (e) {}
-    var lg = window.LiquidGlass || window.SBLiquidGlass;
-    if (lg && typeof lg.applyHardwareTier === 'function') {
-      var applied = lg.applyHardwareTier(effectiveTier, {
-        reducedMotion: reducedMotion,
-        detectedTier: prof.tier || effectiveTier,
-        gpuName: prof.gpuName || 'System GPU',
-        totalMemGb: prof.totalMemGb || 0,
-        background: 'vivid'
-      });
-      if (applied && applied.tier) effectiveTier = applied.tier;
-    }
-    var badge = $('#hwProfileBadge');
-    if (badge) {
-      badge.textContent = hwTierDescription(effectiveTier, prof);
-      badge.className = 'st-pill ' + (effectiveTier === 'dedicated' ? 'instant' : (effectiveTier === 'low' ? '' : 'q'));
-    }
-    return { tier: effectiveTier, profile: prof, override: mode };
-  }
-  function setGpuOverride(mode) {
-    var clean = (mode === 'igpu' || mode === 'low') ? mode : 'auto';
-    try { localStorage.setItem(GPU_OVERRIDE_KEY, clean); } catch (e) {}
-    return applyAutoGpuGlass(clean);
-  }
   function isContinueHidden() {
     try { return localStorage.getItem(CONT_HIDE_KEY) === '1'; } catch (e) { return false; }
   }
@@ -7171,26 +7146,6 @@
 
     if (tab === 'interface') {
       panel.appendChild(el('h2', null, 'Interface & Live Liquid Glass'));
-
-      var lgCfg = (window.SBLiquidGlass && window.SBLiquidGlass.getConfig) ? window.SBLiquidGlass.getConfig() : {};
-      var effTier = lgCfg.tier || hwProfileState.tier || 'igpu';
-      var hwBadge = el('span', 'st-pill ' + (effTier === 'dedicated' ? 'instant' : (effTier === 'low' ? '' : 'q')), hwTierDescription(effTier, hwProfileState));
-      hwBadge.id = 'hwProfileBadge';
-      panel.appendChild(makeSetRow('Detected Hardware', 'Automatically adapts Vivid Rich-Color WebGL2 Liquid Glass for your GPU & RAM.', hwBadge));
-
-      var gpuSel = document.createElement('select');
-      gpuSel.className = 'picker';
-      gpuSel.id = 'gpuOverrideSel';
-      [['auto', 'Auto (Recommended)'], ['igpu', 'Throttled WebGL2 (iGPU)'], ['low', 'Low-Power (CSS Silk-Mesh)']].forEach(function (pair) {
-        var o = document.createElement('option'); o.value = pair[0]; o.textContent = pair[1]; gpuSel.appendChild(o);
-      });
-      gpuSel.value = getGpuOverride();
-      gpuSel.onchange = function () {
-        setGpuOverride(gpuSel.value).then(function (r) {
-          toast('Display mode: ' + (r.tier === 'dedicated' ? 'Vivid WebGL2 Full FPS' : (r.tier === 'low' ? 'Low-Power CSS' : 'Frame-Throttled WebGL2')));
-        });
-      };
-      panel.appendChild(makeSetRow('Graphics Mode Override', 'Force a lighter backdrop tier anytime to save battery or GPU load.', gpuSel));
 
       var zWrap = el('div', 'set-ctrl');
       var zCur = getZoomPct();
@@ -7466,16 +7421,9 @@
 
   /* ---------------- boot & backend UI hooks ---------------- */
   function boot() {
-    var cachedTier = 'dedicated';
-    try {
-      var ov = getGpuOverride();
-      if (ov === 'igpu' || ov === 'low') cachedTier = ov;
-      else cachedTier = localStorage.getItem(GPU_CACHED_TIER_KEY) || 'dedicated';
-    } catch (e) {}
     if (window.SBLiquidGlass && typeof window.SBLiquidGlass.init === 'function') {
-      window.SBLiquidGlass.init({ tier: cachedTier, background: 'vivid' });
+      window.SBLiquidGlass.init({ background: 'vivid' });
     }
-    applyAutoGpuGlass();
     applyZoomPct(getZoomPct());
 
     document.querySelectorAll('#sideRail button[data-sec]').forEach(function (b) {
@@ -7636,9 +7584,6 @@
         if (state.section === 'home') renderSection('home');
       },
       getSearchMode: function () { return state.searchMode; },
-      applyAutoGpuGlass: applyAutoGpuGlass,
-      setGpuOverride: setGpuOverride,
-      getHardwareProfile: function () { return hwProfileState; },
       openAgeGate: requireAge18,
       openVpnDrawer: openVpnPanel,
       closeVpnDrawer: closeVpnPanel,
@@ -7905,7 +7850,8 @@
     body.appendChild(meta);
 
     var acts = el('div', 'dl-done-actions');
-    var play = el('button', 'dl-act go', item.kind === 'reading' ? '\u25B6 Read' : '\u25B6 Play');
+    var isReadingKind = item.kind === 'reading' || item.kind === 'book';
+    var play = el('button', 'dl-act go', isReadingKind ? '\u25B6 Read' : '\u25B6 Play');
     play.type = 'button'; play.onclick = function () { playOffline(item); };
     var del = el('button', 'dl-act danger', 'Delete');
     del.type = 'button'; del.onclick = function () { openDlConfirm(item); };
@@ -8102,8 +8048,8 @@
     var privateOnly = host.dataset.priv === '1' && hasAge18();
     var kindFiltered = DL.items.filter(function (x) {
       if (!(privateOnly ? !!x.adult : !x.adult)) return false;
-      if (DL.mediaKind === 'reading') return x.kind === 'reading';
-      if (DL.mediaKind === 'video') return x.kind !== 'reading';
+      if (DL.mediaKind === 'reading') return x.kind === 'reading' || x.kind === 'book';
+      if (DL.mediaKind === 'video') return x.kind !== 'reading' && x.kind !== 'book';
       return true;
     });
     var visible = kindFiltered;
@@ -8197,7 +8143,7 @@
       pills.appendChild(b);
     });
     fRow.appendChild(pills);
-    var hasReadingForScope = DL.items.some(function (x) { return (privateOnly ? !!x.adult : !x.adult) && x.kind === 'reading'; });
+    var hasReadingForScope = DL.items.some(function (x) { return (privateOnly ? !!x.adult : !x.adult) && (x.kind === 'reading' || x.kind === 'book'); });
     if (privateOnly || hasReadingForScope) {
       var kpills = el('div', 'dl-filter-pills');
       [['all', 'All Media'], ['video', 'Videos'], ['reading', 'Reading']].forEach(function (pair) {
@@ -8729,6 +8675,18 @@
   }
   async function playOffline(item) {
     var B = await dlBase();
+    if (item && item.kind === 'book') {
+      if (window.READER && typeof window.READER.openOfflineBook === 'function') {
+        window.READER.openOfflineBook(item, B);
+        return;
+      }
+      if (window.READER && typeof window.READER.openOffline === 'function') {
+        window.READER.openOffline(item, B);
+        return;
+      }
+      toast('Book reader is initializing.');
+      return;
+    }
     if (item && item.kind === 'reading') {
       try {
         var mf = await fetch(B + item.playUrl).then(function (r) { return r.json(); });

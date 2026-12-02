@@ -3659,6 +3659,13 @@ async function handle(req, res){
         const item = await dl().startReading(p);
         return sendJSON(res, 200, { ok: true, item });
       }
+      if (path === '/api/dl/book' && req.method === 'POST') {
+        const raw = await reqBody(req, 256 * 1024, 8000);
+        let p = {};
+        try { p = JSON.parse(raw.toString('utf8') || '{}'); } catch (e) { return sendJSON(res, 400, { ok: false, error: 'bad json' }); }
+        const item = await dl().startBook(p);
+        return sendJSON(res, 200, { ok: true, item });
+      }
       if (path === '/api/dl/torrent' && req.method === 'POST') {
         const raw = await reqBody(req, 256 * 1024, 8000);
         let p = {};
@@ -3741,6 +3748,82 @@ async function handle(req, res){
       return sendJSON(res, 404, { ok: false, error: 'unknown download route' });
     } catch (e) {
       return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+
+  /* Books & PDFs aggregator (OceanofPDF, ReadAnyBook, PDF Drive, PDF Room). */
+  if (path === '/api/books/browse' && req.method === 'GET') {
+    try {
+      const books = require('./books');
+      const out = await books.browse({
+        source: u.searchParams.get('source') || 'all',
+        q: u.searchParams.get('q') || '',
+        page: u.searchParams.get('page') || 1,
+        adult: u.searchParams.get('adult') || '0'
+      });
+      return sendJSON(res, 200, out);
+    } catch (e) {
+      return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e), items: [] });
+    }
+  }
+  if (path === '/api/books/detail' && req.method === 'GET') {
+    try {
+      const books = require('./books');
+      const out = await books.detail({
+        source: u.searchParams.get('source') || 'oceanofpdf',
+        url: u.searchParams.get('url') || ''
+      });
+      return sendJSON(res, 200, Object.assign({ ok: true }, out));
+    } catch (e) {
+      return sendJSON(res, 500, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+  if (path === '/api/books/file' && req.method === 'GET') {
+    try {
+      const books = require('./books');
+      const got = await books.resolveAndFetchBook({
+        source: u.searchParams.get('source') || 'oceanofpdf',
+        url: u.searchParams.get('url') || '',
+        format: u.searchParams.get('format') || 'pdf'
+      });
+      const dlMode = u.searchParams.get('download') === '1';
+      const safeSlug = String(got.title || 'book').replace(/[^a-z0-9._-]+/gi, '_') + '.' + (got.format || 'pdf');
+      res.writeHead(200, {
+        'Content-Type': got.mime || 'application/pdf',
+        'Content-Length': got.buf.length,
+        'Content-Disposition': (dlMode ? 'attachment' : 'inline') + '; filename="' + safeSlug + '"',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*'
+      });
+      return res.end(got.buf);
+    } catch (e) {
+      return sendJSON(res, 422, { ok: false, error: String((e && e.message) || e) });
+    }
+  }
+  if (path === '/api/books/epub' && req.method === 'GET') {
+    try {
+      const books = require('./books');
+      const offlineId = String(u.searchParams.get('offlineId') || '').replace(/[^a-f0-9]/gi, '');
+      let buf = null, title = 'EPUB Book';
+      if (offlineId) {
+        const it = dl().get(offlineId);
+        if (!it || it.kind !== 'book') return sendJSON(res, 404, { ok: false, error: 'Offline book not found' });
+        const fpath = require('path').join(dl().ROOT, it.id, dl().extFor(it) === '.epub' ? 'media.epub' : 'media.pdf');
+        buf = await require('fs').promises.readFile(fpath);
+        title = it.title || title;
+      } else {
+        const got = await books.resolveAndFetchBook({
+          source: u.searchParams.get('source') || 'oceanofpdf',
+          url: u.searchParams.get('url') || '',
+          format: 'epub'
+        });
+        buf = got.buf;
+        title = got.title || title;
+      }
+      const chapters = books.parseEpubChapters(buf);
+      return sendJSON(res, 200, { ok: chapters.length > 0, title, chapters });
+    } catch (e) {
+      return sendJSON(res, 422, { ok: false, error: String((e && e.message) || e), chapters: [] });
     }
   }
 
@@ -4508,6 +4591,10 @@ async function handle(req, res){
     else if (/(^|\.)tapas\.io$/i.test(hh)) autoRef = 'https://tapas.io/';
     else if (/(^|\.)nhentai\.net$/i.test(hh)) autoRef = 'https://nhentai.net/';
     else if (/(^|\.)hentai20\.io$/i.test(hh) || /(^|\.)hentai1\.io$/i.test(hh)) autoRef = 'https://hentai20.io/';
+    else if (/(^|\.)oceanofpdf\.com$/i.test(hh)) autoRef = 'https://oceanofpdf.com/';
+    else if (/(^|\.)readanybook\.com$/i.test(hh)) autoRef = 'https://www.readanybook.com/';
+    else if (/(^|\.)pdfdrive\.(?:com|to)$/i.test(hh)) autoRef = 'https://www.pdfdrive.com/';
+    else if (/(^|\.)pdfroom\.com$/i.test(hh)) autoRef = 'https://pdfroom.com/';
   } catch (e) {}
   try {
     if (path === '/img'){
@@ -4516,7 +4603,7 @@ async function handle(req, res){
          renderer console (and into Chromium's terminal log). */
       const blank = function () {
         const px = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
-        res.writeHead(200, {'Content-Type':'image/gif', 'Content-Length':px.length, 'Cache-Control':'public, max-age=600'});
+        res.writeHead(200, {'Content-Type':'image/gif', 'Content-Length':px.length, 'Cache-Control':'no-store'});
         res.end(px);
       };
       if (!/^https?:/i.test(url)) return blank();

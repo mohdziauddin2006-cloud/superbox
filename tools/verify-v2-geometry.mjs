@@ -90,10 +90,16 @@ function parseRgb(str) {
 
 async function assertGlassRectsMatchDom(cdp, label) {
   const snap = await cdp.evalJs(`(() => {
+    const ALLOW_SEL = '#sideRail, #globalSearchForm, .detail-glass-pane, .settings-nav, .settings-panel, .torrent-hero-bar';
     const rects = window.SBLiquidGlass && window.SBLiquidGlass.debugRects ? window.SBLiquidGlass.debugRects() : [];
     const issues = [];
     const seenEls = new Set();
     const glassNodes = Array.from(document.querySelectorAll('[data-glass]'));
+    for (const n of glassNodes) {
+      if (!n.matches(ALLOW_SEL)) {
+        issues.push('Forbidden non-allowlist [data-glass] element: ' + (n.id || n.className || n.tagName));
+      }
+    }
     for (const r of rects) {
       const candidates = glassNodes.filter(el => {
         if (r.id && el.id === r.id) return true;
@@ -112,6 +118,7 @@ async function assertGlassRectsMatchDom(cdp, label) {
       }
       seenEls.add(el);
       if (!el.isConnected) issues.push('Detached rect: ' + (r.id || r.className));
+      if (!el.matches(ALLOW_SEL)) issues.push('Rect outside strict allowlist: ' + (r.id || r.className));
       if (el.closest('.hidden, [hidden], [aria-hidden="true"], #liveGlassLab')) {
         issues.push('Forbidden/hidden ancestor for rect: ' + (r.id || r.className));
       }
@@ -131,12 +138,12 @@ async function assertGlassRectsMatchDom(cdp, label) {
         Math.abs(br.width - r.width),
         Math.abs(br.height - r.height)
       );
-      if (dx > 2) issues.push('Rect delta > 2px (' + dx.toFixed(2) + 'px) on ' + (r.id || r.className));
+      if (dx > 1.5) issues.push('Rect delta > 1.5px (' + dx.toFixed(2) + 'px) on ' + (r.id || r.className));
     }
     return { count: rects.length, issues };
   })()`);
   assert.equal(snap.issues.length, 0, `[${label}] Ghost/stale glass rect issues: ${snap.issues.join(' | ')}`);
-  assert.ok(snap.count >= 2, `[${label}] Expected >= 2 active glass rects, got ${snap.count}`);
+  assert.ok(snap.count >= 2 && snap.count <= 6, `[${label}] Active glass rect count must be 2..6, got ${snap.count}`);
 }
 
 async function main() {
@@ -221,8 +228,12 @@ async function main() {
           const overflowX = document.documentElement.scrollWidth > window.innerWidth + 1;
           let extra = {};
           if (sec === 'reading') {
-            const firstCover = document.querySelector('#rdBody .rd-cover, #rdBody .rd-card');
-            extra.firstCoverTop = firstCover ? firstCover.getBoundingClientRect().top : 9999;
+            const firstCover = document.querySelector('#rdBody .rd-cover');
+            const r = firstCover ? firstCover.getBoundingClientRect() : null;
+            extra.firstCoverTop = r ? r.top : 9999;
+            extra.coverW = r ? r.width : 0;
+            extra.coverH = r ? r.height : 0;
+            extra.hasBookSwitch = document.querySelectorAll('[data-rd-libmode]').length === 2;
             extra.limitY = window.innerHeight * 0.65;
           }
           if (sec === 'downloads') {
@@ -239,6 +250,8 @@ async function main() {
         assert.equal(secCheck.overflowX, false, `Horizontal overflow on ${sec} at ${vw}x${vh}`);
         if (sec === 'reading') {
           assert.ok(secCheck.extra.firstCoverTop < secCheck.extra.limitY, `Reading first card below 65% fold at ${vw}x${vh}: top=${secCheck.extra.firstCoverTop} limit=${secCheck.extra.limitY}`);
+          assert.ok(secCheck.extra.coverW >= 140 && secCheck.extra.coverH >= 200, `Reading cover collapsed (${secCheck.extra.coverW}x${secCheck.extra.coverH}) at ${vw}x${vh}`);
+          assert.equal(secCheck.extra.hasBookSwitch, true, 'Reading must render Manga & Comics / Books & PDFs switcher');
         }
         if (sec === 'downloads' && secCheck.extra.dlDeltaY != null) {
           assert.ok(secCheck.extra.dlDeltaY <= 8, `Downloads Settings button misaligned with heading by ${secCheck.extra.dlDeltaY}px`);
@@ -306,10 +319,17 @@ async function main() {
       await assertGlassRectsMatchDom(cdp, `vpn-closed@${vw}x${vh}`);
     }
 
-    // break-ui worst-case stress check on Home cards
-    console.log('[GEOM] Running break-ui worst-case stress check...');
-    await cdp.evalJs(`(() => { window.SuperBoxUI.renderSection('home'); return true; })()`);
-    await sleep(300);
+    // break-ui worst-case stress check & instant Home return (< 100ms, zero flash)
+    console.log('[GEOM] Checking instant cached Home return & break-ui worst-case stress check...');
+    const homeRetMs = await cdp.evalJs(`(() => {
+      const t0 = performance.now();
+      window.SuperBoxUI.renderSection('home');
+      const card = document.querySelector('#content .row-scroll .card');
+      return { ms: performance.now() - t0, hasCard: !!card };
+    })()`);
+    assert.equal(homeRetMs.hasCard, true, 'Instant Home return must render real cards immediately');
+    assert.ok(homeRetMs.ms < 100, `Cached Home return took ${homeRetMs.ms.toFixed(1)}ms >= 100ms`);
+    await sleep(200);
     const breakCheck = await cdp.evalJs(`(() => {
       const strip = document.querySelector('#content .row-scroll');
       const baseCard = strip ? strip.querySelector('.card') : null;

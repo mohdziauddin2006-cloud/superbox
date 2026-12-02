@@ -900,6 +900,11 @@ body[data-sec="adult-reading"] .nav-indicator {
   stroke-linejoin: round;
   display: block;
 }
+.row:not(:hover) .row-nav:not(.is-edge) {
+  opacity: 0.42;
+  pointer-events: auto;
+  transform: translateY(-50%) scale(0.96);
+}
 .row:hover .row-nav:not(.is-edge),
 .row:focus-within .row-nav:not(.is-edge) {
   opacity: 1;
@@ -1173,12 +1178,15 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 .ch:active { transform: scale(0.97); }
 .ch .logo {
   width: 44px; height: 44px; border-radius: 10px;
-  background: rgba(10, 13, 22, 0.78);
+  background: linear-gradient(145deg, rgba(28, 36, 62, 0.88), rgba(14, 18, 32, 0.92));
   border: 1px solid rgba(255, 255, 255, 0.14);
   display: grid; place-items: center; overflow: hidden; flex: 0 0 auto;
-  font-size: 11px; font-weight: 800; color: #cbd5e1;
+  font-size: 11px; font-weight: 850; color: #e2e8f0; letter-spacing: 0.04em;
 }
-.ch .logo img { width: 100%; height: 100%; object-fit: contain; padding: 5px; }
+.ch .logo img {
+  width: 100%; height: 100%; object-fit: cover; padding: 0; border-radius: 9px;
+  background: rgba(12, 16, 28, 0.85);
+}
 .ch-meta { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .ch-sub { font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .live-cat-pills { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 14px; }
@@ -1804,8 +1812,14 @@ body[data-sec="adult-reading"] .subnav .chip.active {
   display: flex;
   gap: 14px;
   overflow-x: auto;
-  padding: 6px 2px 12px;
+  overflow-y: visible;
+  padding: 6px 8px 12px 6px;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  scroll-snap-type: x proximity;
 }
+.similar-track::-webkit-scrollbar { display: none; width: 0; height: 0; }
+.similar-section .row-nav { top: calc(50% + 14px); }
 
 /* ============================================================================
    18+ READING ISOLATED PAGE (Hentai20 / nHentai Switcher)
@@ -1852,9 +1866,9 @@ body[data-sec="adult-reading"] .subnav .chip.active {
   display: grid;
   place-items: center;
   padding: 20px;
-  background: rgba(4, 6, 14, 0.45);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(6, 8, 18, 0.26);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   animation: sbFadeIn 200ms ease-out both;
 }
 @keyframes sbFadeIn { from { opacity: 0; } to { opacity: 1; } }
@@ -1866,12 +1880,13 @@ body[data-sec="adult-reading"] .subnav .chip.active {
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
   padding: 16px 26px 24px;
-  border-radius: 22px;
-  background: linear-gradient(160deg, rgba(16, 20, 34, 0.84), rgba(10, 13, 24, 0.90));
-  backdrop-filter: blur(36px) saturate(190%);
-  -webkit-backdrop-filter: blur(36px) saturate(190%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  border-radius: 24px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.12) 0%, rgba(22, 26, 48, 0.34) 50%, rgba(12, 16, 32, 0.44) 100%);
+  backdrop-filter: blur(44px) saturate(210%) brightness(1.06);
+  -webkit-backdrop-filter: blur(44px) saturate(210%) brightness(1.06);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   animation: sbSpringPop 240ms var(--ease-spring) both;
 }
 /* Always-visible close affordance: the sheet scrolls, this bar does not. */
@@ -2008,12 +2023,12 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 .vpn-actions select { flex: 1; background: #0d1018; border: 1px solid var(--line-2); border-radius: 11px; padding: 10px; color: #fff; }
 .vpn-note { margin-top: 10px; font-size: 11.5px; color: #ff8a9b; min-height: 16px; }
 
-/* Slide-Over VPN Control Drawer — CSS Frosted Obsidian Glass (Zero Poster Bleed) */
+/* Slide-Over VPN Control Drawer — Luminous Translucent Blurry Frosted Glass */
 .vpn-backdrop {
   position: fixed;
   inset: 0;
   z-index: 9500;
-  background: rgba(4, 6, 14, 0.45);
+  background: rgba(6, 8, 18, 0.26);
   backdrop-filter: blur(8px);
   -webkit-backdrop-filter: blur(8px);
   opacity: 0;
@@ -2024,14 +2039,14 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 
 .vpn-panel {
   position: fixed;
-  top: 12px;
-  right: 12px;
-  bottom: 12px;
+  top: 14px;
+  right: 14px;
+  bottom: 14px;
   width: 392px;
-  max-width: calc(100vw - 24px);
-  border-radius: 22px;
+  max-width: calc(100vw - 28px);
+  border-radius: 24px;
   z-index: 9510;
-  transform: translateX(calc(100% + 28px));
+  transform: translateX(calc(100% + 32px));
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -2050,13 +2065,14 @@ body[data-sec="adult-reading"] .subnav .chip.active {
   display: flex;
   flex-direction: column;
   padding: 20px 20px 16px;
-  border-radius: 22px;
-  background: linear-gradient(160deg, rgba(16, 20, 34, 0.84), rgba(10, 13, 24, 0.90));
-  backdrop-filter: blur(36px) saturate(190%);
-  -webkit-backdrop-filter: blur(36px) saturate(190%);
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.22);
-  color: #f3f5fa;
+  border-radius: 24px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.12) 0%, rgba(22, 26, 48, 0.34) 50%, rgba(12, 16, 32, 0.44) 100%);
+  backdrop-filter: blur(44px) saturate(210%) brightness(1.06);
+  -webkit-backdrop-filter: blur(44px) saturate(210%) brightness(1.06);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+  color: #f8fafc;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
   overflow: hidden;
 }
 .vpn-panel-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: 14px; }
@@ -2072,8 +2088,10 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 .vpn-hero-status {
   padding: 14px;
   border-radius: 16px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   margin-bottom: 12px;
 }
 .vpn-power-wrap { display: flex; justify-content: center; margin-bottom: 14px; }
@@ -2137,8 +2155,10 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 }
 .vpn-live-meta div {
   padding: 9px 11px; border-radius: 14px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   min-width: 0;
 }
 .vpn-live-meta span { display: block; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.09em; color: #9aa6be; }
@@ -2148,8 +2168,11 @@ body[data-sec="adult-reading"] .subnav .chip.active {
 .vpn-switch-row {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
   padding: 11px 13px; border-radius: 14px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.12); cursor: pointer; margin-bottom: 12px;
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  cursor: pointer; margin-bottom: 12px;
 }
 .vpn-switch-row > span:first-child { display: flex; flex-direction: column; min-width: 0; }
 .vpn-switch-row b { font-size: 13px; font-weight: 750; }
@@ -2196,12 +2219,14 @@ body[data-sec="adult-reading"] .subnav .chip.active {
   text-align: left;
   padding: 10px 12px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.045);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  color: #f3f5fa;
+  background: rgba(255, 255, 255, 0.075);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #f8fafc;
   transition: transform 180ms var(--ease-spring), border-color 180ms ease-out, background 180ms ease-out;
 }
-.vpn-server:hover { background: rgba(255, 255, 255, 0.085); border-color: rgba(255, 255, 255, 0.18); transform: translateX(2px); }
+.vpn-server:hover { background: rgba(255, 255, 255, 0.13); border-color: rgba(255, 255, 255, 0.24); transform: translateX(2px); }
 .vpn-server.on {
   background: rgba(52, 211, 153, 0.11);
   border-color: rgba(52, 211, 153, 0.42);
@@ -2333,7 +2358,7 @@ html[data-glass-engine="css"] #appBg {
     radial-gradient(48% 42% at 76% 78%, rgba(235, 168, 36, 0.18), transparent 70%),
     linear-gradient(145deg, #060812 0%, #0b1024 48%, #070914 100%);
 }
-html[data-glass-tier="low"] [data-glass] {
+html[data-glass-engine="css"] [data-glass] {
   background: rgba(14, 17, 26, 0.78);
   backdrop-filter: blur(14px) saturate(145%);
   -webkit-backdrop-filter: blur(14px) saturate(145%);
@@ -3217,20 +3242,37 @@ html[data-glass-tier="low"] [data-glass] {
   -webkit-backdrop-filter: blur(22px) saturate(160%);
 }
 
-/* Scrim-backed Overlays & Player Chrome (cohesive 22px frosted obsidian glass, zero [data-glass]) */
+/* Scrim-backed Player Chrome & Luminous Translucent Frosted Modals (zero [data-glass]) */
 .pbar,
-.p-torrent-hud,
-.p-source-sheet,
-#vaultPassModal .modal-card,
-#ageGateModal .modal-card,
-#updateModal .update-box,
-#dlDelModal .dl-del-card {
+.p-torrent-hud {
   border-radius: 22px;
   background: linear-gradient(160deg, rgba(16, 20, 34, 0.84), rgba(10, 13, 24, 0.90));
   backdrop-filter: blur(36px) saturate(190%);
   -webkit-backdrop-filter: blur(36px) saturate(190%);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 28px 80px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.p-source-sheet,
+#pSourceSheet,
+#vaultPassModal .modal-card,
+#ageGateModal .modal-card,
+#updateModal .update-box,
+#dlDelModal .dl-del-card {
+  border-radius: 24px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.12) 0%, rgba(22, 26, 48, 0.34) 50%, rgba(12, 16, 32, 0.44) 100%);
+  backdrop-filter: blur(44px) saturate(210%) brightness(1.06);
+  -webkit-backdrop-filter: blur(44px) saturate(210%) brightness(1.06);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.34), inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+#vaultPassModal.modal-backdrop,
+#ageGateModal.modal-backdrop {
+  background: rgba(6, 8, 18, 0.26);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
 #sourcesOverlayClose {
@@ -3250,7 +3292,7 @@ html[data-glass-tier="low"] [data-glass] {
   position: relative;
   z-index: 1;
   display: grid;
-  grid-template-columns: 88px minmax(0, 1fr);
+  grid-template-columns: 92px minmax(0, 1fr);
   height: 100vh;
   width: 100vw;
   overflow: hidden;
@@ -3264,7 +3306,7 @@ html[data-glass-tier="low"] [data-glass] {
 }
 
 .side-rail {
-  width: 88px;
+  width: 92px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3322,7 +3364,7 @@ html[data-glass-tier="low"] [data-glass] {
   border: 1px solid transparent;
   background: transparent;
   color: #cbd5e1;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0;
   white-space: nowrap;
@@ -3547,8 +3589,8 @@ html[data-glass-tier="low"] [data-glass] {
   inset: 0;
   z-index: 1;
   background:
-    linear-gradient(90deg, rgba(8, 10, 16, 0.92) 0%, rgba(8, 10, 16, 0.72) 48%, rgba(8, 10, 16, 0.12) 100%),
-    linear-gradient(180deg, rgba(8, 10, 16, 0.18) 0%, rgba(8, 10, 16, 0.72) 100%);
+    linear-gradient(90deg, rgba(8, 10, 16, 0.92) 0%, rgba(8, 10, 16, 0.70) 48%, rgba(8, 10, 16, 0.14) 100%),
+    linear-gradient(180deg, rgba(8, 10, 16, 0.76) 0%, rgba(8, 10, 16, 0.14) 24%, rgba(8, 10, 16, 0.18) 66%, rgba(8, 10, 16, 0.86) 100%);
   pointer-events: none;
 }
 .detail-split {
@@ -3873,6 +3915,7 @@ html[data-glass-tier="low"] [data-glass] {
   align-self: start;
   position: sticky;
   top: 16px;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 5px;

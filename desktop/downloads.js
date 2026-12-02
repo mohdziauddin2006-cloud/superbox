@@ -23,7 +23,8 @@ const MIME = {
   '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac',
   '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.opus': 'audio/opus',
   '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
-  '.gif': 'image/gif', '.json': 'application/json; charset=utf-8'
+  '.gif': 'image/gif', '.json': 'application/json; charset=utf-8',
+  '.pdf': 'application/pdf', '.epub': 'application/epub+zip'
 };
 
 function dataRoot() {
@@ -170,13 +171,20 @@ function guessKind(url, type, headText) {
 }
 
 function extFor(item) {
+  if (item && item.kind === 'book') {
+    const fmt = String(item.format || '').toLowerCase();
+    if (fmt === 'epub' || /\.epub(?:[?#]|$)/i.test(String(item.url || ''))) return '.epub';
+    return '.pdf';
+  }
   const ct = String((item && item.type) || '').toLowerCase();
+  if (ct.includes('pdf')) return '.pdf';
+  if (ct.includes('epub')) return '.epub';
   if (ct.includes('webm')) return '.webm';
   if (ct.includes('matroska') || ct.includes('mkv')) return '.mkv';
   if (ct.includes('quicktime')) return '.mov';
   if (ct.includes('audio/mpeg')) return '.mp3';
   if (ct.includes('audio/mp4')) return '.m4a';
-  const m = String((item && (item.fileName || item.url)) || '').match(/\.(mp4|m4v|webm|mov|mkv|mp3|m4a|aac|flac|opus|ogg)(?:[?#]|$)/i);
+  const m = String((item && (item.fileName || item.url)) || '').match(/\.(mp4|m4v|webm|mov|mkv|mp3|m4a|aac|flac|opus|ogg|pdf|epub)(?:[?#]|$)/i);
   if (m) return '.' + m[1].toLowerCase();
   return item && item.kind === 'audio' ? '.m4a' : '.mp4';
 }
@@ -786,7 +794,7 @@ function publicItem(it) {
     'createdAt', 'updatedAt', 'error', 'segments', 'segmentsDone', 'duration', 'size', 'live',
     'poster', 'localPoster', 'quality', 'qualities', 'variant', 'page', 'ref', 'adult',
     'activeWorkers', 'maxWorkers', 'interfaces', 'season', 'episode', 'seriesTitle',
-    'source', 'readingSeriesId', 'chapterId', 'chapterTitle', 'infohash', 'magnet', 'fileName', 'pagesCount']) {
+    'source', 'readingSeriesId', 'chapterId', 'chapterTitle', 'infohash', 'magnet', 'fileName', 'pagesCount', 'author', 'format']) {
     if (it[k] !== undefined) o[k] = it[k];
   }
   o.totalHuman = humanBytes(it.total || (it.status === 'completed' ? it.received : 0));
@@ -1992,6 +2000,80 @@ async function startReading(opts) {
   return publicItem(it);
 }
 
+async function startBook(opts) {
+  hydrate();
+  const o = opts || {};
+  const bookUrl = String(o.url || o.bookUrl || '').trim();
+  if (!/^https?:\/\//i.test(bookUrl)) throw new Error('Book download requires a valid http(s) URL');
+  const adultFlag = !!o.adult;
+  const fmt = String(o.format || 'PDF').toLowerCase() === 'epub' ? 'epub' : 'pdf';
+  const existing = Array.from(state.items.values()).find(
+    (x) => x.kind === 'book' &&
+      String(x.url || '') === bookUrl &&
+      String(x.format || 'pdf') === fmt &&
+      !!x.adult === adultFlag &&
+      x.status !== 'error' && x.status !== 'cancelled'
+  );
+  if (existing) return publicItem(existing);
+
+  const id = uid();
+  const cleanTitle = safeName(o.title || 'Book');
+  const it = {
+    id,
+    title: cleanTitle,
+    author: o.author ? safeName(o.author) : '',
+    source: String(o.source || 'oceanofpdf').slice(0, 32),
+    url: bookUrl,
+    kind: 'book',
+    format: fmt,
+    type: fmt === 'epub' ? 'application/epub+zip' : 'application/pdf',
+    status: 'queued',
+    total: 0,
+    received: 0,
+    speed: 0,
+    eta: 0,
+    poster: String(o.cover || o.poster || '').slice(0, 500),
+    localPoster: '',
+    quality: fmt.toUpperCase() + (o.source ? (' · ' + String(o.source)) : ''),
+    adult: adultFlag,
+    ref: String(o.ref || o.referer || bookUrl),
+    activeWorkers: 0,
+    maxWorkers: 1,
+    createdAt: now(),
+    updatedAt: now(),
+    error: ''
+  };
+  state.items.set(id, it);
+  const dir = itemDir(id);
+  ensureDir(dir);
+  saveMeta(it);
+  persist(true);
+  bus.emit('change', publicItem(it));
+  pumpQueue();
+  return publicItem(it);
+}
+
+async function downloadBook(it, gen) {
+  const books = require('./books');
+  if (it._paused || it._gen !== gen) throw Object.assign(new Error('Paused'), { code: 'PAUSED' });
+  const got = await books.resolveAndFetchBook({
+    source: it.source,
+    url: it.url,
+    format: it.format,
+    title: it.title
+  });
+  if (it._paused || it._gen !== gen) throw Object.assign(new Error('Paused'), { code: 'PAUSED' });
+  it.format = got.format || it.format || 'pdf';
+  it.type = got.mime || (it.format === 'epub' ? 'application/epub+zip' : 'application/pdf');
+  it.quality = it.format.toUpperCase() + (it.source ? (' · ' + it.source) : '');
+  const dir = itemDir(it.id);
+  ensureDir(dir);
+  const outPath = path.join(dir, 'media' + extFor(it));
+  writeAtomic(outPath, got.buf);
+  it.total = got.buf.length;
+  it.received = got.buf.length;
+}
+
 async function startTorrentDownload(opts) {
   hydrate();
   const o = opts || {};
@@ -2285,6 +2367,8 @@ async function run(it) {
     cachePoster(it).catch(() => {});
     if (it.kind === 'reading') {
       await downloadReading(it, gen);
+    } else if (it.kind === 'book') {
+      await downloadBook(it, gen);
     } else if (it.kind === 'torrent') {
       await downloadTorrent(it, gen);
     } else if (it.kind === 'hls') {
@@ -2503,7 +2587,7 @@ function events(req, res) {
 hydrate();
 
 module.exports = {
-  start, startReading, startTorrentDownload, pause, resume, pauseAll, resumeAll, cancel, remove, list, get, publicItem,
+  start, startReading, startBook, startTorrentDownload, pause, resume, pauseAll, resumeAll, cancel, remove, list, get, publicItem,
   sniff, sniffList, sniffClear, setActiveMedia, getActiveMedia, normalizeHeaderBag,
   inspectStream, probeStreamForPicker, isSegmentUrl,
   isVirtualOrLanName, isDisallowedIp,

@@ -68,6 +68,9 @@ async function searchTorrents(params) {
     return { ok: false, error: 'Missing query or imdbId', results: [], sourcesOk: 0, sourcesTotal: 0, partial: false, sourceStats: [] };
   }
 
+  const hardDeadlineMs = Math.max(1500, Math.min(8500, Number(p.hardTimeoutMs || 8200)));
+  const tStart = Date.now();
+
   // Resolve IMDb ID server-side if plain title was provided (bounded <= 2.2s)
   if (!imdbId && !p.skipImdbResolve && rawQ) {
     const resMeta = await resolveImdbFromTitle(rawQ, type, p.tmdbId);
@@ -99,29 +102,46 @@ async function searchTorrents(params) {
     }
   }
 
+  const remainingMs = Math.max(1500, hardDeadlineMs - (Date.now() - tStart));
   const effectiveQ = buildQueryVariants(rawQ || imdbId, { season, episode });
   const ctx = {
     type,
     imdbId,
     season,
     episode,
-    timeoutMs: p.timeoutMs || 8000,
+    timeoutMs: Math.min(Number(p.timeoutMs || 7000), remainingMs),
     fetchImpl: p.fetchImpl
   };
 
   const adapters = (p.adapters || getAllAdapters()).filter((a) => !a.isEnabled || a.isEnabled(ctx));
-  const settled = await Promise.allSettled(adapters.map((a) => runAdapterWithTelemetry(a, effectiveQ, ctx)));
+  const partialCollected = new Map();
+  let timerId = null;
+  const tasks = Promise.allSettled(
+    adapters.map((a) =>
+      runAdapterWithTelemetry(a, effectiveQ, ctx).then((v) => {
+        if (v && a && a.name) partialCollected.set(a.name, v);
+        return v;
+      })
+    )
+  );
+  await Promise.race([
+    tasks,
+    new Promise((resolve) => { timerId = setTimeout(resolve, remainingMs); })
+  ]);
+  if (timerId) clearTimeout(timerId);
 
   const rawItems = [];
   const sourceStats = [];
   let sourcesOk = 0;
 
-  for (const res of settled) {
-    if (res.status === 'fulfilled' && res.value) {
-      const v = res.value;
+  for (const a of adapters) {
+    const v = partialCollected.get(a.name);
+    if (v) {
       if (v.ok) sourcesOk++;
       sourceStats.push({ source: v.source, ok: v.ok, count: v.count, ms: v.ms, error: v.error || '' });
       if (Array.isArray(v.items)) rawItems.push(...v.items);
+    } else {
+      sourceStats.push({ source: a.name, ok: false, count: 0, ms: remainingMs, error: 'deadline_timeout' });
     }
   }
 

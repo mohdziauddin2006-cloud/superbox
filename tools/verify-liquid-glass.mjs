@@ -150,15 +150,13 @@ async function main() {
     assert.ok(bootSnap.glassCount >= 2 && bootSnap.glassCount <= 12, `[data-glass] count must be 2..12, got ${bootSnap.glassCount}`);
     assert.equal(bootSnap.nestedCount, 0, 'Zero nested [data-glass] elements allowed');
 
-    console.log('[LG 2/5] Checking Auto-GPU hardware detection, Vivid shader & tier switching (dedicated -> igpu -> low)...');
+    console.log('[LG 2/5] Checking zero hardware detection, Vivid WebGL2 default, player auto-pause & translucent blurry VPN drawer...');
     const hwCheck = await cdp.evalJs(`(async () => {
-      const prof = await window.bridge.getHardwareProfile();
-      const autoApplied = await window.SuperBoxUI.applyAutoGpuGlass('auto');
-      await new Promise(r => setTimeout(r, 150));
-
-      window.SBLiquidGlass.applyHardwareTier('dedicated', { gpuName: prof.gpuName, detectedTier: prof.tier });
-      await new Promise(r => setTimeout(r, 200));
-      const dedCfg = window.SBLiquidGlass.getConfig();
+      const hasBridgeHw = !!(window.bridge && window.bridge.getHardwareProfile);
+      const hasApplyTier = !!(window.SBLiquidGlass && window.SBLiquidGlass.applyHardwareTier);
+      const cfg = window.SBLiquidGlass.getConfig();
+      const tierAttr = document.documentElement.getAttribute('data-glass-tier');
+      const engineAttr = document.documentElement.getAttribute('data-glass-engine');
       const hasLeftoverVideo = !!document.getElementById('liveBgVideo');
 
       // Player open pauses WebGL2 RAF
@@ -168,20 +166,6 @@ async function main() {
       document.getElementById('pClose').click();
       await new Promise(r => setTimeout(r, 150));
 
-      // Simulated iGPU tier -> throttled WebGL2 shader (frameIntervalMs >= 30, maxDpr === 1)
-      window.SBLiquidGlass.applyHardwareTier('igpu');
-      await new Promise(r => setTimeout(r, 150));
-      const igpuCfg = window.SBLiquidGlass.getConfig();
-
-      // Simulated Low tier -> WebGL2 disabled, CSS Silk-Mesh fallback
-      window.SBLiquidGlass.applyHardwareTier('low');
-      await new Promise(r => setTimeout(r, 120));
-      const lowTierAttr = document.documentElement.getAttribute('data-glass-tier');
-      const lowEngine = document.documentElement.getAttribute('data-glass-engine');
-
-      // Restore detected auto tier + test VPN drawer frosted obsidian (zero [data-glass] bleed-through)
-      await window.SuperBoxUI.applyAutoGpuGlass('auto');
-      await new Promise(r => setTimeout(r, 150));
       window.SuperBoxUI.openVpnDrawer();
       await new Promise(r => setTimeout(r, 250));
       const vpnPanel = document.getElementById('vpnPanel');
@@ -189,32 +173,24 @@ async function main() {
       const vpnOpenHasGlass = !!(vpnPanel && vpnPanel.hasAttribute('data-glass'));
       const vpnOpenVisible = !!(vpnPanel && vpnPanel.classList.contains('open'));
       const vpnCardBlur = vpnCard ? (getComputedStyle(vpnCard).backdropFilter || '') : '';
-      const vpnLg = window.SBLiquidGlass.getConfig();
       window.SuperBoxUI.closeVpnDrawer();
-      await new Promise(r => setTimeout(r, 350));
+      await new Promise(r => setTimeout(r, 320));
       const vpnClosedHasGlass = !!(vpnPanel && vpnPanel.hasAttribute('data-glass'));
-      return { prof, autoApplied, dedCfg, hasLeftoverVideo, whilePlay, igpuCfg, lowTierAttr, lowEngine, vpnOpenHasGlass, vpnOpenVisible, vpnCardBlur, vpnLg, vpnClosedHasGlass };
+      return { hasBridgeHw, hasApplyTier, cfg, tierAttr, engineAttr, hasLeftoverVideo, whilePlay, vpnOpenHasGlass, vpnOpenVisible, vpnCardBlur, vpnClosedHasGlass };
     })()`);
-    console.log('  Hardware profile:', JSON.stringify(hwCheck.prof));
-    assert.ok(hwCheck.prof && ['dedicated', 'igpu', 'low'].includes(hwCheck.prof.tier), 'Hardware tier must be valid');
-    if (hwCheck.prof.hasDedicatedGpu) {
-      assert.equal(hwCheck.autoApplied.tier, 'dedicated', 'Dedicated GPU must remain dedicated in auto mode');
-    }
+    assert.equal(hwCheck.hasBridgeHw, false, 'bridge.getHardwareProfile must be removed');
+    assert.equal(hwCheck.hasApplyTier, false, 'SBLiquidGlass.applyHardwareTier must be removed');
+    assert.equal(hwCheck.tierAttr, null, 'data-glass-tier attribute must not exist');
+    assert.equal(hwCheck.engineAttr, 'webgl2', 'Vivid WebGL2 engine must be active by default');
     assert.equal(hwCheck.hasLeftoverVideo, false, '#liveBgVideo must be removed');
-    assert.equal(hwCheck.dedCfg.tier, 'dedicated');
-    assert.equal(hwCheck.dedCfg.background, 'vivid');
+    assert.equal(hwCheck.cfg.background, 'vivid');
     assert.equal(hwCheck.whilePlay.paused, true, 'WebGL2 loop must pause when player opens');
-    assert.equal(hwCheck.igpuCfg.tier, 'igpu');
-    assert.equal(hwCheck.igpuCfg.maxDpr, 1);
-    assert.ok(hwCheck.igpuCfg.frameIntervalMs >= 30, 'iGPU tier must frame-throttle WebGL2');
-    assert.equal(hwCheck.lowTierAttr, 'low');
-    assert.equal(hwCheck.lowEngine, 'css');
     assert.equal(hwCheck.vpnOpenVisible, true, '#vpnPanel must open cleanly');
-    assert.equal(hwCheck.vpnOpenHasGlass, false, 'Open #vpnPanel must NOT carry [data-glass] (uses CSS Frosted Obsidian Glass)');
+    assert.equal(hwCheck.vpnOpenHasGlass, false, 'Open #vpnPanel must NOT carry [data-glass]');
     assert.ok(hwCheck.vpnCardBlur.includes('blur'), 'Open #vpnPanel card must apply frosted backdrop blur');
     assert.equal(hwCheck.vpnClosedHasGlass, false, 'Closed #vpnPanel must not carry [data-glass]');
 
-    console.log('[LG 3/5] Checking Settings Hardware Badge, Override & Glass Lab persistence...');
+    console.log('[LG 3/5] Checking Settings clean controls, [data-glass-lab] isolation & Glass Lab persistence...');
     await cdp.evalJs(`(() => { window.SuperBoxUI.openSettings(); return true; })()`);
     await sleep(300);
     const labCheck = await cdp.evalJs(`(() => {
@@ -225,8 +201,11 @@ async function main() {
       const railRect = document.getElementById('sideRail')?.getBoundingClientRect();
       const spanRect = railDl?.getBoundingClientRect();
       const dlNotClipped = !!(railRect && spanRect && spanRect.right <= railRect.right + 1 && spanRect.left >= railRect.left - 1);
-      const cards = lab ? Array.from(lab.querySelectorAll('[data-glass]')) : [];
+      const labCards = lab ? Array.from(lab.querySelectorAll('[data-glass-lab]')) : [];
+      const labLegacyGlass = lab ? Array.from(lab.querySelectorAll('[data-glass]')) : [];
       const allGlass = Array.from(document.querySelectorAll('[data-glass]'));
+      const allowSel = '#sideRail, #globalSearchForm, .detail-glass-pane, .settings-nav, .settings-panel, .torrent-hero-bar';
+      const nonAllow = allGlass.filter(el => !el.matches(allowSel)).length;
       const nested = allGlass.filter(el => {
         let p = el.parentElement;
         while (p && p !== document.documentElement) {
@@ -250,11 +229,13 @@ async function main() {
       const resetCfg = window.LiquidGlass.getConfig();
       return {
         hasLab: !!lab,
-        hasHwBadge: !!(hwBadge && hwBadge.textContent.trim()),
-        hasGpuSel: !!(gpuSel && gpuSel.options.length === 3),
+        hasHwBadge: !!hwBadge,
+        hasGpuSel: !!gpuSel,
         dlNotClipped,
-        labCardCount: cards.length,
+        labCardCount: labCards.length,
+        labLegacyGlass: labLegacyGlass.length,
         allGlassCount: allGlass.length,
+        nonAllow,
         nested,
         persistedBend,
         cfgBend,
@@ -263,11 +244,13 @@ async function main() {
       };
     })()`);
     assert.equal(labCheck.hasLab, true, '#liveGlassLab must mount in Settings -> Interface');
-    assert.equal(labCheck.hasHwBadge, true, 'Settings must show detected hardware badge');
-    assert.equal(labCheck.hasGpuSel, true, 'Settings must offer Auto / Static / Low-Power override');
+    assert.equal(labCheck.hasHwBadge, false, '#hwProfileBadge must be removed from Settings');
+    assert.equal(labCheck.hasGpuSel, false, '#gpuOverrideSel must be removed from Settings');
     assert.equal(labCheck.dlNotClipped, true, 'Side rail Downloads label must fit without horizontal clipping');
-    assert.ok(labCheck.labCardCount >= 2, 'Glass Lab must provide draggable [data-glass] cards');
-    assert.ok(labCheck.allGlassCount <= 12, `Settings [data-glass] count must be <= 12, got ${labCheck.allGlassCount}`);
+    assert.ok(labCheck.labCardCount >= 2, 'Glass Lab must provide draggable [data-glass-lab] cards');
+    assert.equal(labCheck.labLegacyGlass, 0, '#liveGlassLab must NOT carry [data-glass]');
+    assert.equal(labCheck.nonAllow, 0, 'Every [data-glass] node must belong to strict 6-element allowlist');
+    assert.ok(labCheck.allGlassCount <= 6, `Settings [data-glass] count must be <= 6, got ${labCheck.allGlassCount}`);
     assert.equal(labCheck.nested, 0, 'Settings + Glass Lab must have ZERO nested [data-glass]');
     assert.equal(labCheck.persistedBend, '2.75');
     assert.equal(labCheck.cfgBend, 2.75);

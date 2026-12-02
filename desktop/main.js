@@ -611,6 +611,7 @@ function createWindow() {
          agents without ever sharing the app's renderer. */
       webSecurity: false, allowRunningInsecureContent: true,
       backgroundThrottling: false, domStorageEnabled: true,
+      plugins: true,
       spellcheck: false
     }
   });
@@ -1054,90 +1055,6 @@ app.whenReady().then(function () {
 });
 
 ipcMain.handle('open-external', function (_e, url) { return shell.openExternal(url); });
-
-let cachedHardwareProfile = null;
-async function detectHardwareProfile() {
-  if (cachedHardwareProfile) return cachedHardwareProfile;
-  const totalMemGb = Math.round((os.totalmem() / (1024 * 1024 * 1024)) * 10) / 10;
-  const cpuCores = Array.isArray(os.cpus()) ? os.cpus().length : 1;
-  let gpus = [];
-  let glRenderer = '';
-  let glVendor = '';
-  try {
-    const info = await app.getGPUInfo('complete');
-    if (info && Array.isArray(info.gpuDevice)) gpus = info.gpuDevice;
-    if (info && info.auxAttributes) {
-      glRenderer = String(info.auxAttributes.glRenderer || '').trim();
-      glVendor = String(info.auxAttributes.glVendor || '').trim();
-    }
-  } catch (e) {}
-
-  const swRe = /swiftshader|llvmpipe|microsoft basic render|software|gdi generic/i;
-  const dgpuRe = /nvidia|geforce|\brtx\b|\bgtx\b|quadro|radeon\s+rx|radeon\s+pro|intel.*arc|\barc\s+a\d|apple\s+m\d/i;
-  const igpuRe = /intel|iris|uhd|hd graphics|amd|radeon|vega|apple/i;
-
-  const described = gpus.map(function (d) {
-    const rawName = String((d && (d.deviceString || d.description || d.driverVendor)) || '').trim();
-    const vid = Number(d && d.vendorId) || 0;
-    const isSw = swRe.test(rawName);
-    const isDedicated = !isSw && (dgpuRe.test(rawName) || vid === 0x10de);
-    const isHardware = !isSw && (isDedicated || igpuRe.test(rawName) || vid === 0x8086 || vid === 0x1002 || vid === 0x106b);
-    const label = rawName || (vid === 0x10de ? 'NVIDIA Dedicated GPU' : (vid ? ('GPU 0x' + vid.toString(16)) : 'Unknown GPU'));
-    return {
-      name: label,
-      vendorId: vid,
-      deviceId: Number(d && d.deviceId) || 0,
-      active: !!(d && d.active),
-      isSw: isSw,
-      isDedicated: isDedicated,
-      isHardware: isHardware
-    };
-  });
-
-  const glText = (glRenderer + ' ' + glVendor).trim();
-  const glIsSw = !!glText && swRe.test(glText);
-  const glIsDedicated = !!glText && !glIsSw && dgpuRe.test(glText);
-  const glIsHardware = !!glText && !glIsSw && (glIsDedicated || igpuRe.test(glText));
-
-  const dgpuHit = described.find(function (g) { return g.isDedicated; });
-  const hwHit = dgpuHit || described.find(function (g) { return g.isHardware; }) || described[0] || null;
-  const hasDedicatedGpu = !!dgpuHit || glIsDedicated;
-  const hasAnyHardware = !!described.some(function (g) { return g.isHardware; }) || glIsHardware;
-
-  let tier = 'igpu';
-  if ((!hasAnyHardware && (described.length > 0 || glIsSw)) || totalMemGb < 5.5) {
-    tier = 'low';
-  } else if (hasDedicatedGpu) {
-    tier = 'dedicated';
-  } else if (!hasAnyHardware && totalMemGb < 8) {
-    tier = 'low';
-  }
-
-  let gpuName = hwHit ? hwHit.name : 'Integrated Graphics';
-  if (dgpuHit) {
-    gpuName = dgpuHit.name;
-    if (/^NVIDIA Dedicated GPU$|^GPU 0x10de$/i.test(gpuName) && glIsDedicated && glRenderer) {
-      gpuName = glRenderer.replace(/^ANGLE\s*\([^,]*,\s*/i, '').replace(/\s*Direct3D.*$/i, '').trim() || gpuName;
-    }
-  } else if (glIsDedicated && glRenderer) {
-    gpuName = glRenderer.replace(/^ANGLE\s*\([^,]*,\s*/i, '').replace(/\s*Direct3D.*$/i, '').trim() || glRenderer;
-  }
-
-  cachedHardwareProfile = {
-    tier: tier,
-    gpuName: gpuName,
-    hasDedicatedGpu: hasDedicatedGpu,
-    glRenderer: glRenderer,
-    totalMemGb: totalMemGb,
-    cpuCores: cpuCores,
-    gpus: described.slice(0, 4)
-  };
-  return cachedHardwareProfile;
-}
-
-ipcMain.handle('get-hardware-profile', async function () {
-  return detectHardwareProfile();
-});
 
 /* ------------------------------------------------------------------ updater
    The renderer can ask for a release asset, but it never gets a filesystem or
