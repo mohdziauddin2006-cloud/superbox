@@ -162,11 +162,12 @@ async function main() {
       assert.equal(ok, true, `Settings tab ${tab} failed to render`);
     }
 
-    // 4. VPN Drawer: [data-glass] optical attach/detach + ping sync + close
+    // 4. VPN Drawer: Frosted Obsidian Glass (zero [data-glass]) + ping sync + close
     const vpnSnap = await cdp.evalJs(`(async () => {
       document.getElementById('vpnChip')?.click();
-      await new Promise(r => setTimeout(r, 420));
+      await new Promise(r => setTimeout(r, 360));
       const p = document.getElementById('vpnPanel');
+      const card = p ? p.querySelector('.vpn-panel-card') : null;
       const bd = document.getElementById('vpnBackdrop');
       const chipPing = document.getElementById('vpnChipPing')?.textContent?.trim() || '';
       const panelPing = document.getElementById('vpnPanelPing')?.textContent?.trim() || '';
@@ -174,13 +175,13 @@ async function main() {
         open: !!(p && p.classList.contains('open')),
         hasGlass: !!(p && p.hasAttribute('data-glass')),
         pos: p ? getComputedStyle(p).position : '',
-        bdBlur: bd ? getComputedStyle(bd).backdropFilter : '',
-        activeCount: window.SBLiquidGlass.getConfig().activeCount,
+        cardBlur: card ? (getComputedStyle(card).backdropFilter || '') : '',
+        bdBg: bd ? getComputedStyle(bd).backgroundColor : '',
         chipPing,
         panelPing
       };
       document.getElementById('vpnPanelClose')?.click();
-      await new Promise(r => setTimeout(r, 420));
+      await new Promise(r => setTimeout(r, 340));
       return {
         openInfo,
         closedHasGlass: !!(p && p.hasAttribute('data-glass')),
@@ -188,11 +189,10 @@ async function main() {
       };
     })()`);
     assert.equal(vpnSnap.openInfo.open, true, '#vpnPanel must open cleanly');
-    assert.equal(vpnSnap.openInfo.hasGlass, true, 'Open #vpnPanel must carry [data-glass]');
+    assert.equal(vpnSnap.openInfo.hasGlass, false, 'Open #vpnPanel must NOT carry [data-glass]');
     assert.equal(vpnSnap.openInfo.pos, 'fixed', 'Open #vpnPanel must keep fixed positioning');
-    assert.ok(vpnSnap.openInfo.bdBlur === 'none' || vpnSnap.openInfo.bdBlur === '', 'VPN backdrop scrim must not blur canvas');
-    assert.ok(vpnSnap.openInfo.activeCount >= 3, 'WebGL2 must refract #vpnPanel');
-    assert.equal(vpnSnap.closedHasGlass, false, 'Closed #vpnPanel must detach [data-glass]');
+    assert.ok(vpnSnap.openInfo.cardBlur.includes('blur'), '#vpnPanel card must apply frosted obsidian backdrop-filter');
+    assert.equal(vpnSnap.closedHasGlass, false, 'Closed #vpnPanel must not carry [data-glass]');
     assert.equal(vpnSnap.closedOpen, false, '#vpnPanel must close cleanly');
 
     // 5. Split Detail + More Content unlock & auto-relock + Muted PLAYit check

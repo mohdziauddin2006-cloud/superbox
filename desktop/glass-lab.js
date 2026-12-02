@@ -220,14 +220,68 @@
     grid.appendChild(resetWrap);
     lab.appendChild(grid);
 
-    // Interactive Preview Stage with Draggable [data-glass] Cards (never nested!)
+    // Interactive Preview Stage with Isolated Stage Canvas + Draggable Lens Cards
     var stage = el('div', 'glass-lab-stage');
     stage.id = 'liveGlassLabStage';
+    var stageCanvas = document.createElement('canvas');
+    stageCanvas.className = 'glass-lab-canvas';
+    stageCanvas.setAttribute('aria-hidden', 'true');
+    stage.appendChild(stageCanvas);
+
+    var photoImg = null;
+    function renderLabCanvas() {
+      if (!stageCanvas.isConnected) return;
+      var w = Math.max(320, Math.round(stage.clientWidth || 680));
+      var h = Math.max(180, Math.round(stage.clientHeight || 210));
+      if (stageCanvas.width !== w || stageCanvas.height !== h) {
+        stageCanvas.width = w;
+        stageCanvas.height = h;
+      }
+      var ctx = stageCanvas.getContext('2d');
+      if (!ctx) return;
+      if (previewActive && photoImg && photoImg.complete && photoImg.naturalWidth > 0) {
+        ctx.drawImage(photoImg, 0, 0, w, h);
+      } else {
+        var g = ctx.createLinearGradient(0, 0, w, h);
+        g.addColorStop(0, '#090d1f');
+        g.addColorStop(0.45, '#192252');
+        g.addColorStop(0.8, '#0b2b36');
+        g.addColorStop(1, '#090c18');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, w, h);
+        var o1 = ctx.createRadialGradient(w * 0.22, h * 0.3, 8, w * 0.22, h * 0.3, w * 0.36);
+        o1.addColorStop(0, 'rgba(138, 46, 219, 0.52)');
+        o1.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = o1;
+        ctx.fillRect(0, 0, w, h);
+        var o2 = ctx.createRadialGradient(w * 0.78, h * 0.72, 8, w * 0.78, h * 0.72, w * 0.34);
+        o2.addColorStop(0, 'rgba(13, 158, 138, 0.48)');
+        o2.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = o2;
+        ctx.fillRect(0, 0, w, h);
+        var o3 = ctx.createRadialGradient(w * 0.55, h * 0.2, 6, w * 0.55, h * 0.2, w * 0.22);
+        o3.addColorStop(0, 'rgba(245, 197, 24, 0.34)');
+        o3.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        ctx.fillStyle = o3;
+        ctx.fillRect(0, 0, w, h);
+      }
+    }
+
+    var imgLoader = new Image();
+    imgLoader.onload = function () { photoImg = imgLoader; renderLabCanvas(); };
+    imgLoader.src = photoUrl;
+
+    var prevLiveClick = liveBtn.onclick;
+    liveBtn.onclick = function () { prevLiveClick(); renderLabCanvas(); };
+    var prevPhotoClick = photoBtn.onclick;
+    photoBtn.onclick = function () { prevPhotoClick(); renderLabCanvas(); };
+    var prevResetClick = resetBtn.onclick;
+    resetBtn.onclick = function () { previewActive = false; prevResetClick(); renderLabCanvas(); };
 
     var cardA = el('div', 'glass-lab-card');
     cardA.setAttribute('data-glass', '');
     cardA.appendChild(el('b', null, 'SDF Rim Refraction'));
-    cardA.appendChild(el('span', null, 'Drag me across the live WebGL2 shader canvas'));
+    cardA.appendChild(el('span', null, 'Drag me across the isolated Glass Lab canvas'));
     makeDraggable(cardA, stage);
 
     var cardB = el('div', 'glass-lab-card glass-lab-pill');
@@ -241,7 +295,8 @@
     lab.appendChild(stage);
 
     container.appendChild(lab);
-    if (lg && lg.refresh) setTimeout(function () { lg.refresh(); }, 30);
+    requestAnimationFrame(renderLabCanvas);
+    if (lg && lg.refresh) setTimeout(function () { lg.refresh(); renderLabCanvas(); }, 30);
     return lab;
   }
 

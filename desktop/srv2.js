@@ -5083,6 +5083,9 @@ function start(i){
   s.listen(PORTS[i], '127.0.0.1', () => {
     LIVE_PORT = PORTS[i];
     try { require('./torrent/engine').setServerPort(LIVE_PORT); } catch (e) {}
+    setTimeout(() => {
+      try { require('./livetv').queryChannels({ limit: 1 }).catch(() => {}); } catch (e) {}
+    }, 1200);
     /* Iron-wall embed isolation: ALSO listen on the 127.0.0.2 loopback alias.
        Chromium treats it as a different site, so proxied provider/player pages
        run in their own renderer process - a hung or crashing player page can

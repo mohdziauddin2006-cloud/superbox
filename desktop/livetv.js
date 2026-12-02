@@ -390,7 +390,18 @@ async function queryChannels(params) {
   let usedCache = hadCache;
 
   if (!hadCache) {
-    await refreshAll();
+    const refreshPromise = refreshAll();
+    const fastWait = new Promise((resolve) => {
+      const iv = setInterval(() => {
+        if (memState.channels.length >= 60) {
+          clearInterval(iv);
+          resolve();
+        }
+      }, 120);
+      setTimeout(() => { clearInterval(iv); resolve(); }, 2200);
+    });
+    await Promise.race([refreshPromise, fastWait]);
+    refreshPromise.catch(() => {});
     usedCache = false;
   } else if (age > CACHE_TTL_MS) {
     refreshAll().catch(() => {});

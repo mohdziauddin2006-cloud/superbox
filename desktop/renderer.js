@@ -320,6 +320,10 @@
       if (window.READER && window.READER.close) window.READER.close();
     } catch (e) {}
   }
+  function refreshLiquidGlass() {
+    var lg = window.SBLiquidGlass || window.LiquidGlass;
+    if (lg && typeof lg.refresh === 'function') lg.refresh();
+  }
   function closePassGate() {
     var m = $('#vaultPassModal');
     if (m) m.classList.add('hidden');
@@ -334,6 +338,7 @@
       var eo = eye.querySelector('.eye-open'); if (eo) eo.classList.remove('hidden');
       var es = eye.querySelector('.eye-shut'); if (es) es.classList.add('hidden');
     }
+    refreshLiquidGlass();
   }
   function closeAgeGate(returnHome) {
     var m = $('#ageGateModal');
@@ -342,6 +347,7 @@
     if (returnHome && !vaultUnlocked && isPrivateSection(state.section)) {
       renderSection('home');
     }
+    refreshLiquidGlass();
   }
   function openAgeConfirm(onOk) {
     var m = $('#ageGateModal');
@@ -352,6 +358,7 @@
     if (t) t.textContent = '18+ Age Verification';
     if (sub) sub.textContent = 'Please confirm that you are 18 years or older to access More Content. Access locks automatically when you return to Home or close SuperBox.';
     m.classList.remove('hidden');
+    refreshLiquidGlass();
     var okBtn = $('#ageGateConfirm');
     if (okBtn) setTimeout(function () { try { okBtn.focus(); } catch (e) {} }, 30);
   }
@@ -371,6 +378,7 @@
       var es = eye.querySelector('.eye-shut'); if (es) es.classList.add('hidden');
     }
     m.classList.remove('hidden');
+    refreshLiquidGlass();
     requestAnimationFrame(function () {
       if (pInp) try { pInp.focus(); } catch (e) {}
     });
@@ -801,6 +809,8 @@
       next.classList.toggle('is-edge', atEnd);
       prev.disabled = atStart;
       next.disabled = atEnd;
+      strip.classList.toggle('has-left-fade', !atStart && maxScroll > 4);
+      strip.classList.toggle('has-right-fade', !atEnd && maxScroll > 4);
     };
     prev.onclick = function (ev) {
       ev.stopPropagation();
@@ -1097,9 +1107,12 @@
     w.appendChild(el('div', 'play-badge', '\u25B6'));
     c.appendChild(w);
     var meta = el('div', 'meta');
-    meta.appendChild(el('div', 't', it.t || ''));
+    var titleEl = el('div', 't', it.t || '');
+    if (it.t) titleEl.title = it.t;
+    meta.appendChild(titleEl);
     var sub = [it.year, it.rating ? '\u2605 ' + it.rating : '', it.dur].filter(Boolean).join(' \u00B7 ');
-    if (sub) meta.appendChild(el('div', 's', sub));
+    var subEl = el('div', 's', sub || '\u00A0');
+    meta.appendChild(subEl);
     c.appendChild(meta);
     c.onclick = function () { openItem(it); };
     var pfTimer = 0;
@@ -1613,17 +1626,6 @@
       }
     }).catch(function () {});
   }
-  function syncVpnGlassFrames(durationMs) {
-    var lg = window.SBLiquidGlass || window.LiquidGlass;
-    if (!lg || typeof lg.refresh !== 'function') return;
-    lg.refresh();
-    var endAt = performance.now() + (durationMs || 380);
-    function step() {
-      if (lg && typeof lg.refresh === 'function') lg.refresh();
-      if (performance.now() < endAt) requestAnimationFrame(step);
-    }
-    requestAnimationFrame(step);
-  }
   var vpnCloseTimer = 0;
   function openVpnPanel() {
     var panel = $('#vpnPanel');
@@ -1632,7 +1634,7 @@
     clearTimeout(vpnCloseTimer);
     if (bd && bd.parentElement !== document.body) document.body.appendChild(bd);
     if (panel.parentElement !== document.body) document.body.appendChild(panel);
-    panel.setAttribute('data-glass', '');
+    panel.removeAttribute('data-glass');
     panel.classList.remove('hidden');
     if (bd) bd.classList.remove('hidden');
     void panel.offsetWidth;
@@ -1643,14 +1645,7 @@
       if (chip) chip.setAttribute('aria-expanded', 'true');
     } catch (e) {}
     paintVpnPanel(vpnLastStatus);
-    syncVpnGlassFrames(380);
-    var onEnd = function (ev) {
-      if (ev && ev.target !== panel) return;
-      panel.removeEventListener('transitionend', onEnd);
-      var lg = window.SBLiquidGlass || window.LiquidGlass;
-      if (lg && typeof lg.refresh === 'function') lg.refresh();
-    };
-    panel.addEventListener('transitionend', onEnd);
+    refreshLiquidGlass();
     refreshVpnPing(true);
   }
   function closeVpnPanel() {
@@ -1665,10 +1660,9 @@
         panel.removeAttribute('data-glass');
         panel.classList.add('hidden');
         if (bd) bd.classList.add('hidden');
-        var lg = window.SBLiquidGlass || window.LiquidGlass;
-        if (lg && typeof lg.refresh === 'function') lg.refresh();
+        refreshLiquidGlass();
       }
-    }, 340);
+    }, 280);
     try {
       var chip = $('#vpnChip');
       if (chip) chip.setAttribute('aria-expanded', 'false');
@@ -2055,6 +2049,7 @@
     var grid = el('div', 'poster-grid');
     page.appendChild(grid);
     c.appendChild(page);
+    refreshLiquidGlass();
 
     async function paintDiscoverGrid() {
       grid.innerHTML = '';
@@ -2328,33 +2323,42 @@
     }
     if (sec === 'reading') {
       if (window.READER) window.READER.render(c);
+      refreshLiquidGlass();
       return;
     }
     if (sec === 'adult-reading') {
-      return renderPrivateHub('reading', sub);
+      renderPrivateHub('reading', sub);
+      refreshLiquidGlass();
+      return;
     }
     if (sec === 'private-search') {
-      return renderPrivateHub('search', sub);
+      renderPrivateHub('search', sub);
+      refreshLiquidGlass();
+      return;
     }
     if (sec === 'private-downloads') {
-      return renderPrivateHub('downloads', sub);
+      renderPrivateHub('downloads', sub);
+      refreshLiquidGlass();
+      return;
     }
-    if (sec === 'downloads') { renderDownloadsPage(); return; }
-    if (sec === 'livetv') return renderLive();
-    if (sec === 'discover') return renderDiscoverPage(c);
-    if (sec === 'torrents') return renderTorrentsPage(c);
-    if (sec === 'settings') return renderSettingsPage(c);
-    if (sec === 'adult' || sec === 'more-content') return renderPrivateHub('video', sub);
+    if (sec === 'downloads') { renderDownloadsPage(); refreshLiquidGlass(); return; }
+    if (sec === 'livetv') { renderLive(); refreshLiquidGlass(); return; }
+    if (sec === 'discover') { renderDiscoverPage(c); return; }
+    if (sec === 'torrents') { renderTorrentsPage(c); return; }
+    if (sec === 'settings') { renderSettingsPage(c); return; }
+    if (sec === 'adult' || sec === 'more-content') { renderPrivateHub('video', sub); refreshLiquidGlass(); return; }
 
     var stage = el('div', 'view-enter');
     if (sec === 'home') {
       c.appendChild(stage);
       renderHomeV2(stage);
+      refreshLiquidGlass();
       return;
     }
     stage.appendChild(pageHeaderBar(sec));
     c.appendChild(stage);
     paintRows(stage, rowsFor(sec));
+    refreshLiquidGlass();
   }
 
   function vaultLabel(id) {
@@ -2751,10 +2755,50 @@
       });
     }
 
+    var LIVE_LS_CACHE_KEY = 'sb.livetv.cache.v1';
+    function readLiveCache() {
+      try {
+        var raw = JSON.parse(localStorage.getItem(LIVE_LS_CACHE_KEY) || 'null');
+        if (raw && Array.isArray(raw.channels) && raw.channels.length) return raw;
+      } catch (e) {}
+      return null;
+    }
+    function writeLiveCache(res) {
+      try {
+        if (!res || !Array.isArray(res.channels) || !res.channels.length) return;
+        localStorage.setItem(LIVE_LS_CACHE_KEY, JSON.stringify({
+          at: Date.now(),
+          total: res.total || res.channels.length,
+          sourcesOk: res.sourcesOk || 0,
+          sourcesTotal: res.sourcesTotal || 3,
+          hasMore: !!res.hasMore,
+          countries: (res.countries || []).slice(0, 80),
+          categories: (res.categories || []).slice(0, 20),
+          channels: res.channels.slice(0, 60)
+        }));
+      } catch (e) {}
+    }
+
     async function fetchLivePage(append) {
       if (liveQueryState.loading) return;
       liveQueryState.loading = true;
-      if (!append) showChannelSkeletons();
+      var isDefaultFirstPage = !append && liveQueryState.country === 'all' && liveQueryState.category === 'all' && !liveQueryState.q && (liveQueryState.page || 1) === 1;
+      var paintedCache = false;
+      if (isDefaultFirstPage) {
+        var cachedLive = readLiveCache();
+        if (cachedLive) {
+          liveChs = cachedLive.channels;
+          liveQueryState.hasMore = !!cachedLive.hasMore;
+          liveQueryState.total = Number(cachedLive.total || liveChs.length);
+          if (statsPill.isConnected) {
+            statsPill.textContent = liveQueryState.total + ' channels · ' + (cachedLive.sourcesOk || 1) + '/' + (cachedLive.sourcesTotal || 3) + ' sources';
+          }
+          paintFacets(cachedLive.countries, cachedLive.categories);
+          paintLiveGrid(fetchLivePage);
+          paintedCache = true;
+        }
+      }
+      if (!append && !paintedCache) showChannelSkeletons();
       try {
         var B = await SC.base();
         var usp = new URLSearchParams();
@@ -2766,16 +2810,19 @@
         var res = await fetch(B + '/api/livetv/channels?' + usp.toString(), { cache: 'no-store' }).then(function (r) { return r.json(); });
         if (!grid.isConnected) return;
         var incoming = (res && Array.isArray(res.channels)) ? res.channels : [];
-        liveChs = append ? liveChs.concat(incoming) : incoming;
-        liveQueryState.hasMore = !!(res && res.hasMore);
-        liveQueryState.total = Number((res && res.total) || liveChs.length);
-        if (statsPill.isConnected) {
-          statsPill.textContent = liveQueryState.total + ' channels · ' + (res.sourcesOk || 0) + '/' + (res.sourcesTotal || 3) + ' sources';
+        if (incoming.length || !paintedCache) {
+          liveChs = append ? liveChs.concat(incoming) : incoming;
+          liveQueryState.hasMore = !!(res && res.hasMore);
+          liveQueryState.total = Number((res && res.total) || liveChs.length);
+          if (statsPill.isConnected) {
+            statsPill.textContent = liveQueryState.total + ' channels · ' + (res.sourcesOk || 0) + '/' + (res.sourcesTotal || 3) + ' sources';
+          }
+          if (!append) paintFacets(res && res.countries, res && res.categories);
+          paintLiveGrid(fetchLivePage);
+          if (isDefaultFirstPage && incoming.length) writeLiveCache(res);
         }
-        if (!append) paintFacets(res && res.countries, res && res.categories);
-        paintLiveGrid(fetchLivePage);
       } catch (e) {
-        if (grid.isConnected && !append) {
+        if (grid.isConnected && !append && !paintedCache) {
           liveChs = [];
           paintLiveGrid(fetchLivePage);
         }
@@ -7265,6 +7312,7 @@
       posSel.value = st.position;
       posSel.onchange = function () { st.position = posSel.value; updateSubPreview(); };
       panel.appendChild(makeSetRow('Vertical Placement', 'Anchor captions near bottom, center, or top.', posSel));
+      refreshLiquidGlass();
       return;
     }
 
@@ -7314,6 +7362,7 @@
         if (sum.torznabUrl) tzUrl.value = sum.torznabUrl;
         if (sum.torznabConfigured) tzKey.placeholder = 'Configured (enter new key to replace)';
       });
+      refreshLiquidGlass();
       return;
     }
 
@@ -7332,6 +7381,7 @@
         statusTxt.textContent = (st && st.ok) ? ('Connected \u00B7 ' + (st.regionLabel || st.country || 'Active')) : 'Disconnected (Direct)';
         if (st && st.ok) statusTxt.className = 'st-pill instant';
       }).catch(function () { if (statusTxt.isConnected) statusTxt.textContent = 'Unavailable'; });
+      refreshLiquidGlass();
       return;
     }
 
@@ -7348,6 +7398,7 @@
         else dlJson('/api/dl/open-folder', {}).catch(function () {});
       };
       panel.appendChild(makeSetRow('Storage Directory', 'Open the local downloads directory on disk.', openDir));
+      refreshLiquidGlass();
       return;
     }
 
@@ -7369,6 +7420,7 @@
         sGrid.appendChild(item);
       });
       panel.appendChild(sGrid);
+      refreshLiquidGlass();
       return;
     }
 
@@ -7381,6 +7433,7 @@
     chkUpd.type = 'button';
     chkUpd.onclick = openSourcesDirectory;
     panel.appendChild(makeSetRow('Sources Reference', 'Inspect active provider & catalog endpoints.', chkUpd));
+    refreshLiquidGlass();
   }
 
   function openSettings() {
@@ -8111,10 +8164,7 @@
     // 1. Sleek Hairline Header + Filter Strip
     var headBar = el('section', 'dl-bar-top');
     var titleRow = el('div', 'dl-headbar');
-    var titleWrap = el('div', 'dl-title-wrap');
-    titleWrap.appendChild(el('h1', null, privateOnly ? 'Private Downloads' : 'Downloads'));
-    titleWrap.appendChild(el('p', 'dl-sub-line', summaryText));
-    titleRow.appendChild(titleWrap);
+    titleRow.appendChild(el('h1', null, privateOnly ? 'Private Downloads' : 'Downloads'));
 
     var topActs = el('div', 'dl-top-actions');
     var gearBtn = el('button', 'dl-gear-btn');
@@ -8126,6 +8176,7 @@
     topActs.appendChild(gearBtn);
     titleRow.appendChild(topActs);
     headBar.appendChild(titleRow);
+    headBar.appendChild(el('p', 'dl-sub-line', summaryText));
 
     var fRow = el('div', 'dl-filter-row');
     var pills = el('div', 'dl-filter-pills');

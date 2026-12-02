@@ -2358,72 +2358,73 @@
     var s = document.createElement('style');
     s.id = 'sbReaderCss';
     s.textContent = [
-      '.rd-shell{max-width:1460px;margin:0 auto;padding:8px 0 80px;animation:rdFadeUp .36s cubic-bezier(0.22,1,0.36,1) both}',
-      '@keyframes rdFadeUp{from{opacity:0;transform:translate3d(0,10px,0)}to{opacity:1;transform:translate3d(0,0,0)}}',
-      '.rd-hero{display:flex;align-items:flex-end;justify-content:space-between;gap:20px;flex-wrap:wrap;margin:0 0 18px;padding:20px 24px;border-radius:24px;background:linear-gradient(135deg,rgba(18,22,34,.82),rgba(10,12,20,.74));border:1px solid rgba(255,255,255,.1);backdrop-filter:blur(28px) saturate(180%);-webkit-backdrop-filter:blur(28px) saturate(180%);box-shadow:0 18px 46px rgba(0,0,0,.38),inset 0 1px 0 rgba(255,255,255,.07)}',
-      '.rd-shell.rd-adult .rd-hero{background:linear-gradient(135deg,rgba(36,14,26,.86),rgba(14,10,20,.8));border-color:rgba(255,77,125,.28)}',
-      '.rd-hero h1{font-size:clamp(26px,3.6vw,40px);line-height:1;letter-spacing:-.04em;margin:0 0 8px;font-weight:900}',
-      '.rd-hero h1 em{font-style:normal;color:#f5c518}',
-      '.rd-shell.rd-adult .rd-hero h1 em{color:#ff5c8a}',
-      '.rd-hero p{color:#9aa2b2;margin:0;max-width:620px;font-size:13.5px;line-height:1.55}',
-      '.rd-hero .rd-stat{display:flex;gap:8px;flex-wrap:wrap}',
-      '.rd-stat span{border:1px solid rgba(255,255,255,.12);background:rgba(16,20,32,.58);backdrop-filter:blur(16px);border-radius:999px;padding:6px 12px;font-size:11px;font-weight:700;color:#cbd5e1;letter-spacing:.03em}',
-      '.rd-stat span.safe-pill{border-color:rgba(52,211,153,.32);background:rgba(16,20,32,.62);color:#a7f3d0}',
-      '.rd-stat span.adult-pill{border-color:rgba(255,77,125,.38);background:rgba(255,77,125,.14);color:#ff8aad}',
-      '.rd-source-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 14px}',
-      '.rd-source{display:inline-flex;align-items:center;flex-wrap:wrap;background:rgba(16,20,32,.62);border:1px solid rgba(255,255,255,.13);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);box-shadow:inset 0 1px 0 rgba(255,255,255,.14);border-radius:16px;padding:4px;gap:4px}',
-      '.rd-source button{border:0;background:transparent;color:#cbd5e1;font-weight:750;font-size:12.5px;padding:8px 15px;border-radius:12px;cursor:pointer;transition:transform .22s cubic-bezier(0.22,1,0.36,1),background .22s ease,color .22s ease}',
-      '.rd-source button:hover{color:#fff;background:rgba(255,255,255,.07)}',
-      '.rd-source button.on{background:linear-gradient(135deg,#f5c518,#ff9f1c);color:#0b0c0f;box-shadow:0 4px 16px rgba(245,197,24,.28)}',
-      '.rd-shell.rd-adult .rd-source button.on{background:linear-gradient(135deg,#ff4d7d,#d946ef);color:#fff;box-shadow:0 4px 18px rgba(255,77,125,.34)}',
-      '.rd-source select{border:1px solid rgba(255,255,255,.14);background:rgba(16,20,32,.68);backdrop-filter:blur(16px);color:#eef2fa;font-weight:700;font-size:12px;padding:8px 12px;border-radius:12px;cursor:pointer;outline:none;max-width:190px}',
+      '.rd-shell{width:100%;max-width:none;margin:0;padding:4px 0 68px;animation:rdFadeUp .22s cubic-bezier(0.22,1,0.36,1) both}',
+      '@keyframes rdFadeUp{from{opacity:0;transform:translate3d(0,8px,0)}to{opacity:1;transform:translate3d(0,0,0)}}',
+      '.rd-head-glass{display:flex;flex-direction:column;gap:10px;margin:0 0 18px;padding:12px 16px;border-radius:20px;background:linear-gradient(155deg,rgba(16,20,34,.74),rgba(10,13,24,.84));border:1px solid rgba(255,255,255,.14);box-shadow:0 16px 40px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.14)}',
+      '.rd-shell.rd-adult .rd-head-glass{background:linear-gradient(155deg,rgba(36,14,26,.82),rgba(14,10,20,.88));border-color:rgba(255,77,125,.26)}',
+      '.rd-toolbar-r1{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between}',
+      '.rd-title-compact{display:flex;align-items:center;gap:10px;flex:0 0 auto}',
+      '.rd-title-compact h1{font-size:20px;line-height:1.1;letter-spacing:-.025em;margin:0;font-weight:850;white-space:nowrap}',
+      '.rd-title-compact h1 em{font-style:normal;color:#f5c518}',
+      '.rd-shell.rd-adult .rd-title-compact h1 em{color:#ff5c8a}',
+      '.rd-toolbar-r2{display:flex;align-items:center;gap:8px;min-width:0}',
+      '.rd-source{display:inline-flex;align-items:center;flex-wrap:wrap;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.11);border-radius:12px;padding:3px;gap:3px;min-width:0}',
+      '.rd-source button{border:0;background:transparent;color:#cbd5e1;font-weight:700;font-size:12px;padding:6px 11px;border-radius:9px;cursor:pointer;white-space:nowrap;transition:transform .16s cubic-bezier(0.22,1,0.36,1),background .16s ease-out,color .16s ease-out}',
+      '.rd-source button:hover{color:#fff;background:rgba(255,255,255,.08)}',
+      '.rd-source button:active{transform:scale(.97)}',
+      '.rd-source button.on{background:linear-gradient(135deg,#f5c518,#ff9f1c);color:#0b0c0f;box-shadow:0 4px 14px rgba(245,197,24,.24)}',
+      '.rd-shell.rd-adult .rd-source button.on{background:linear-gradient(135deg,#ff4d7d,#d946ef);color:#fff;box-shadow:0 4px 16px rgba(255,77,125,.3)}',
+      '.rd-source select{border:1px solid rgba(255,255,255,.12);background:rgba(12,15,24,.82);color:#eef2fa;font-weight:700;font-size:11.5px;padding:6px 10px;border-radius:9px;cursor:pointer;outline:none;max-width:155px}',
       '.rd-source select option{background:#121419;color:#eceef2}',
-      '.rd-tabs{display:inline-flex;gap:4px;background:rgba(16,20,32,.64);border:1px solid rgba(255,255,255,.12);backdrop-filter:blur(18px);border-radius:14px;padding:4px;margin:0 0 16px}',
-      '.rd-tabs button{border:0;background:transparent;color:#9aa0aa;font-weight:700;font-size:12px;padding:8px 15px;border-radius:10px;cursor:pointer;transition:background .2s ease,color .2s ease}',
+      '.rd-tabs{display:inline-flex;gap:3px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.11);border-radius:11px;padding:3px;flex:0 0 auto}',
+      '.rd-tabs button{border:0;background:transparent;color:#9aa0aa;font-weight:700;font-size:11.5px;padding:6px 11px;border-radius:8px;cursor:pointer;transition:background .16s ease-out,color .16s ease-out}',
       '.rd-tabs button.on{background:#2a1b1b;color:#ff8b7a;box-shadow:inset 0 0 0 1px #5c2b2b}',
-      '.rd-adult-badge{border:1px solid #5a2424;background:#1c1111;color:#ff9a8b;border-radius:999px;padding:9px 14px;font-size:11.5px;font-weight:800;letter-spacing:.05em;text-transform:uppercase}',
-      '.rd-tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 14px}',
-      '.rd-filters{display:flex;gap:9px;flex-wrap:wrap;align-items:center;margin:0 0 15px}',
-      '.rd-filters label{display:flex;align-items:center;gap:8px;background:rgba(16,20,32,.60);border:1px solid rgba(255,255,255,.12);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);box-shadow:inset 0 1px 0 rgba(255,255,255,.10);border-radius:12px;padding:7px 11px;font-size:10.5px;font-weight:800;color:#94a3b8;letter-spacing:.05em;text-transform:uppercase}',
-      '.rd-filters select{background:transparent;border:0;color:#eceef2;font-size:12.5px;font-weight:650;outline:none;max-width:190px;cursor:pointer}',
-      '.rd-filters select option{background:#121419;color:#eceef2}',
-      '.rd-filters .rd-btn{padding:8px 12px;font-size:11.5px}',
+      '.rd-adult-badge{border:1px solid #5a2424;background:#1c1111;color:#ff9a8b;border-radius:999px;padding:6px 11px;font-size:11px;font-weight:800;letter-spacing:.04em;text-transform:uppercase;flex:0 0 auto;white-space:nowrap}',
+      '.rd-filters-inline{display:flex;align-items:center;gap:6px;flex:0 0 auto}',
+      '.rd-filters-inline label{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.11);border-radius:10px;padding:5px 9px;font-size:10px;font-weight:800;color:#94a3b8;letter-spacing:.04em;text-transform:uppercase;white-space:nowrap}',
+      '.rd-filters-inline select{background:transparent;border:0;color:#eceef2;font-size:12px;font-weight:650;outline:none;max-width:128px;cursor:pointer}',
+      '.rd-filters-inline select option{background:#121419;color:#eceef2}',
+      '.rd-filters-inline .rd-btn{padding:6px 11px;font-size:11.5px;border-radius:10px}',
       '.rd-show-cont-btn.hidden{display:none!important}',
-      '.rd-fnote{color:#94a3b8;font-size:11.5px;margin-left:auto}',
-      '.rd-search{flex:1 1 320px;display:flex;align-items:center;gap:8px;min-width:240px;padding:5px 6px 5px 14px;border-radius:16px;background:rgba(16,20,32,.62);border:1px solid rgba(255,255,255,.14);backdrop-filter:blur(22px) saturate(165%);-webkit-backdrop-filter:blur(22px) saturate(165%);box-shadow:inset 0 1px 0 rgba(255,255,255,.14);transition:border-color .22s ease,box-shadow .22s ease}',
+      '.rd-search{flex:1 1 230px;max-width:360px;min-width:190px;display:flex;align-items:center;gap:6px;padding:4px 4px 4px 12px;border-radius:12px;background:rgba(8,10,18,.68);border:1px solid rgba(255,255,255,.14);transition:border-color .18s ease-out,box-shadow .18s ease-out}',
       '.rd-search:focus-within{border-color:rgba(245,197,24,.55);box-shadow:0 0 0 3px rgba(245,197,24,.12)}',
       '.rd-shell.rd-adult .rd-search:focus-within{border-color:rgba(255,77,125,.58);box-shadow:0 0 0 3px rgba(255,77,125,.14)}',
-      '.rd-search input{flex:1;background:transparent;border:0;color:#fff;padding:6px 2px;font-size:13.5px;outline:none;min-width:0}',
-      '.rd-btn{border:1px solid rgba(255,255,255,.14);background:rgba(16,20,32,.58);backdrop-filter:blur(16px);color:#eef1f8;border-radius:12px;padding:9px 15px;font-size:12.5px;font-weight:750;cursor:pointer;transition:transform .22s cubic-bezier(0.22,1,0.36,1),background .22s ease,border-color .22s ease}',
+      '.rd-search input{flex:1;background:transparent;border:0;color:#fff;padding:5px 2px;font-size:13px;outline:none;min-width:0}',
+      '.rd-btn{border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.06);color:#eef1f8;border-radius:10px;padding:7px 13px;font-size:12px;font-weight:750;cursor:pointer;white-space:nowrap;transition:transform .16s cubic-bezier(0.22,1,0.36,1),background .16s ease-out,border-color .16s ease-out}',
       '.rd-btn:hover{border-color:rgba(255,255,255,.26);background:rgba(255,255,255,.12);transform:translateY(-1px)}',
-      '.rd-btn.gold{background:linear-gradient(135deg,#f5c518,#ff9f1c);border-color:transparent;color:#0b0c0f;box-shadow:0 6px 18px rgba(245,197,24,.24)}',
-      '.rd-shell.rd-adult .rd-btn.gold{background:linear-gradient(135deg,#ff4d7d,#d946ef);color:#fff;box-shadow:0 6px 20px rgba(255,77,125,.3)}',
-      '.rd-btn.ghost{background:rgba(16,20,32,.46)}',
-      '.rd-rating{display:flex;gap:6px;flex-wrap:wrap}',
-      '.rd-rating button{border:1px solid rgba(255,255,255,.12);background:rgba(16,20,32,.54);backdrop-filter:blur(14px);color:#cbd5e1;border-radius:999px;padding:8px 14px;font-size:11.5px;font-weight:750;cursor:pointer;transition:transform .2s cubic-bezier(0.22,1,0.36,1),background .2s ease,border-color .2s ease,color .2s ease}',
+      '.rd-btn:active{transform:scale(.97)}',
+      '.rd-btn.gold{background:linear-gradient(135deg,#f5c518,#ff9f1c);border-color:transparent;color:#0b0c0f;box-shadow:0 4px 14px rgba(245,197,24,.22)}',
+      '.rd-shell.rd-adult .rd-btn.gold{background:linear-gradient(135deg,#ff4d7d,#d946ef);color:#fff;box-shadow:0 4px 16px rgba(255,77,125,.28)}',
+      '.rd-btn.ghost{background:rgba(255,255,255,.045)}',
+      '.rd-rating{display:inline-flex;gap:4px;flex:0 0 auto}',
+      '.rd-rating button{border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.045);color:#cbd5e1;border-radius:999px;padding:6px 11px;font-size:11.5px;font-weight:750;cursor:pointer;white-space:nowrap;transition:transform .16s cubic-bezier(0.22,1,0.36,1),background .16s ease-out,border-color .16s ease-out,color .16s ease-out}',
+      '.rd-rating button:active{transform:scale(.97)}',
       '.rd-rating button.on{border-color:rgba(245,197,24,.48);color:#0b0c0f;background:linear-gradient(135deg,#f5c518,#ff9f1c)}',
-      '.rd-chips{display:flex;gap:7px;flex-wrap:wrap;margin:0 0 20px}',
-      '.rd-chips button{border:1px solid rgba(255,255,255,.11);background:rgba(16,20,32,.52);backdrop-filter:blur(14px);color:#cbd5e1;border-radius:999px;padding:7px 13px;font-size:12px;font-weight:650;cursor:pointer;white-space:nowrap;transition:transform .2s cubic-bezier(0.22,1,0.36,1),background .2s ease,color .2s ease,border-color .2s ease}',
-      '.rd-chips button:hover{border-color:rgba(255,255,255,.22);color:#fff;transform:translateY(-1px)}',
+      '.rd-chips{flex:1 1 auto;min-width:0;display:flex;align-items:center;gap:6px;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;-ms-overflow-style:none;padding:2px 24px 2px 2px;mask-image:linear-gradient(90deg,#000 0%,#000 calc(100% - 28px),transparent 100%);-webkit-mask-image:linear-gradient(90deg,#000 0%,#000 calc(100% - 28px),transparent 100%)}',
+      '.rd-chips::-webkit-scrollbar{display:none;width:0;height:0}',
+      '.rd-chips button{flex:0 0 auto;border:1px solid rgba(255,255,255,.11);background:rgba(255,255,255,.05);color:#cbd5e1;border-radius:999px;padding:6px 12px;font-size:11.5px;font-weight:650;cursor:pointer;white-space:nowrap;transition:transform .16s cubic-bezier(0.22,1,0.36,1),background .16s ease-out,color .16s ease-out,border-color .16s ease-out}',
+      '.rd-chips button:hover{border-color:rgba(255,255,255,.24);color:#fff;transform:translateY(-1px)}',
+      '.rd-chips button:active{transform:scale(.97)}',
       '.rd-chips button.on{background:linear-gradient(135deg,#f5c518,#ff9f1c);border-color:transparent;color:#0b0c0f;font-weight:800}',
       '.rd-shell.rd-adult .rd-chips button.on{background:linear-gradient(135deg,#ff4d7d,#d946ef);color:#fff}',
-      '.rd-sec{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 13px}',
+      '.rd-sec{display:flex;align-items:center;justify-content:space-between;gap:14px;margin:0 0 12px}',
       '.rd-sec h2{font-size:17px;font-weight:800;letter-spacing:-.015em;margin:0}',
       '.rd-sec .muted{color:#868e9f;font-size:12px}',
-      '.rd-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:16px}',
-      '.rd-card{text-align:left;border:0;background:transparent;color:inherit;cursor:pointer;padding:0;min-width:0;transition:transform .34s cubic-bezier(0.22,1,0.36,1)}',
-      '.rd-card:hover{transform:translate3d(0,-6px,0)}',
-      '.rd-cover{position:relative;display:block;aspect-ratio:2/3;border-radius:14px;overflow:hidden;background:#12151f;border:1px solid rgba(255,255,255,.08);box-shadow:0 12px 28px rgba(0,0,0,.42);transition:border-color .24s ease,box-shadow .3s ease}',
-      '.rd-cover img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .48s cubic-bezier(0.22,1,0.36,1),opacity .3s}',
-      '.rd-card:hover .rd-cover img{transform:scale(1.06)}',
-      '.rd-card:hover .rd-cover{border-color:rgba(245,197,24,.5);box-shadow:0 20px 42px rgba(0,0,0,.62),0 0 24px rgba(245,197,24,.15)}',
-      '.rd-shell.rd-adult .rd-card:hover .rd-cover{border-color:rgba(255,77,125,.55);box-shadow:0 20px 42px rgba(0,0,0,.65),0 0 24px rgba(255,77,125,.2)}',
-      '.rd-badge{position:absolute;left:8px;top:8px;background:rgba(8,10,16,.84);backdrop-filter:blur(10px);border:1px solid rgba(255,255,255,.14);border-radius:7px;padding:3px 7px;font-size:9.5px;font-weight:800;letter-spacing:.08em;color:#f5c518}',
+      '.rd-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(168px,1fr));gap:18px}',
+      '.rd-card{text-align:left;border:0;background:transparent;color:inherit;cursor:pointer;padding:0;min-width:0;transition:transform .2s cubic-bezier(0.22,1,0.36,1)}',
+      '.rd-card:hover{transform:translate3d(0,-5px,0)}',
+      '.rd-card:active{transform:scale(.98)}',
+      '.rd-cover{position:relative;display:block;aspect-ratio:2/3;border-radius:12px;overflow:hidden;background:#12151f;border:1px solid rgba(255,255,255,.08);box-shadow:0 10px 24px rgba(0,0,0,.38);transition:border-color .18s ease-out,box-shadow .2s ease-out}',
+      '.rd-cover img{width:100%;height:100%;object-fit:cover;display:block;transition:transform .24s cubic-bezier(0.22,1,0.36,1),opacity .2s ease-out}',
+      '.rd-card:hover .rd-cover img{transform:scale(1.04)}',
+      '.rd-card:hover .rd-cover{border-color:rgba(245,197,24,.5);box-shadow:0 18px 36px rgba(0,0,0,.56),0 0 20px rgba(245,197,24,.14)}',
+      '.rd-shell.rd-adult .rd-card:hover .rd-cover{border-color:rgba(255,77,125,.55);box-shadow:0 18px 36px rgba(0,0,0,.6),0 0 20px rgba(255,77,125,.2)}',
+      '.rd-badge{position:absolute;left:8px;top:8px;background:rgba(8,10,16,.84);border:1px solid rgba(255,255,255,.14);border-radius:7px;padding:3px 7px;font-size:9.5px;font-weight:800;letter-spacing:.08em;color:#f5c518}',
       '.rd-badge.green{color:#41e88a;border-color:rgba(65,232,138,.32)}',
       '.rd-badge.native{color:#f5c518;border-color:rgba(245,197,24,.34)}',
       '.rd-badge.adult{color:#ff7fa3;border-color:rgba(255,77,125,.42)}',
-      '.rd-card b{display:block;font-size:13px;font-weight:750;line-height:1.32;margin:9px 0 3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}',
-      '.rd-card span{display:block;color:#858d9e;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.rd-card b{display:block;font-size:13px;font-weight:750;line-height:1.35;height:18px;margin:8px 0 2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+      '.rd-card span{display:block;color:#858d9e;font-size:11.5px;line-height:1.35;height:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
       '.rd-skel .rd-cover{background:linear-gradient(110deg,#12151f 25%,#1e2434 45%,#12151f 65%);background-size:220% 100%;animation:rdShim 1.35s ease-in-out infinite}',
       '@keyframes rdShim{0%{background-position:100% 0}100%{background-position:-120% 0}}',
       '.rd-empty{color:#9199aa;padding:42px 16px;text-align:center;border:1px dashed rgba(255,255,255,.12);border-radius:20px;background:rgba(255,255,255,.025)}',
@@ -2603,53 +2604,59 @@
         return '<button type="button" data-rd-tab="' + t.c + '" class="' + (state.tab === t.c ? 'on' : '') + '">' + esc(t.n) + '</button>';
       }).join('');
       return '<div class="rd-shell rd-adult">' +
-        '<div class="rd-hero"><div><h1>18+ <em>Reading</em></h1>' +
-        '<p>Adult manga and doujinshi from Hentai20 and nHentai. This room is isolated from the general Reading room, stays inside the 18+ vault, and is never shown in Kids or All Ages mode.</p></div>' +
-        '<div class="rd-stat"><span>18+ only</span><span>English only</span><span>VPN routed</span><span>Native reader</span></div></div>' +
-        '<div class="rd-source" role="tablist">' + srcBtns + '</div>' +
-        (tabBtns ? '<div class="rd-tabs" role="group" aria-label="Catalogue">' + tabBtns + '</div>' : '') +
-        '<div class="rd-tools"><form class="rd-search" id="rdForm" data-scoped-search="adult-reading">' +
-        '<input id="rdSearch" type="search" autocomplete="off" placeholder="' + esc(placeholder) + '" value="' + esc(state.q) + '">' +
-        '<span class="ai-search-pill" aria-label="AI Smart Search"><i aria-hidden="true">✦</i> AI Smart Search</span>' +
-        '<button class="rd-btn gold" type="submit">Search</button></form>' +
-        '<span class="rd-adult-badge">Age-gated · 18+</span></div>' +
-        '<div class="rd-filters">' +
-        langFilter +
-        '<button type="button" class="rd-btn ghost" id="rdReset">Reset filters</button>' +
-        '<button type="button" class="rd-btn ghost rd-show-cont-btn hidden" id="rdShowContBtn" data-rd-show-cont="1">Show Continue</button>' +
-        '<span class="rd-fnote">' + note + ' · strict English metadata</span>' +
+        '<div class="rd-head-glass">' +
+          '<div class="rd-toolbar-r1">' +
+            '<div class="rd-title-compact"><h1>18+ <em>Reading</em></h1></div>' +
+            '<div class="rd-source" role="tablist">' + srcBtns + '</div>' +
+            '<form class="rd-search" id="rdForm" data-scoped-search="adult-reading">' +
+              '<input id="rdSearch" type="search" autocomplete="off" placeholder="' + esc(placeholder) + '" value="' + esc(state.q) + '">' +
+              '<button class="rd-btn gold" type="submit">Search</button>' +
+            '</form>' +
+          '</div>' +
+          '<div class="rd-toolbar-r2">' +
+            (tabBtns ? '<div class="rd-tabs" role="group" aria-label="Catalogue">' + tabBtns + '</div>' : '') +
+            '<div class="rd-filters-inline">' +
+              langFilter +
+              '<button type="button" class="rd-btn ghost" id="rdReset">Reset</button>' +
+              '<button type="button" class="rd-btn ghost rd-show-cont-btn hidden" id="rdShowContBtn" data-rd-show-cont="1">Continue</button>' +
+              '<span class="rd-adult-badge">18+</span>' +
+            '</div>' +
+            '<div class="rd-chips" id="rdChips"></div>' +
+          '</div>' +
         '</div>' +
-        '<div class="rd-chips" id="rdChips"></div>' +
         '<div id="rdBody"></div></div>';
     }
     return '<div class="rd-shell" data-reading-mode="safe">' +
-      '<div class="rd-hero"><div><h1>Reading <em>Room</em></h1>' +
-      '<p>Manga, manhwa and webcomics across native providers with Webtoon, Single Page, and 2-Page Spread reading modes. Strictly family-safe with zero 18+ content.</p></div>' +
-      '<div class="rd-stat"><span class="safe-pill">Kid-Safe Catalog</span><span>3 Reader Modes</span><span>VPN routed</span><span>Offline cache</span></div></div>' +
-      '<div class="rd-source-bar"><div class="rd-source" role="tablist" aria-label="Reading sources">' +
-      '<button data-rd-source="md" role="tab" aria-selected="' + (state.source === 'md') + '" class="' + (state.source === 'md' ? 'on' : '') + '">MangaDex</button>' +
-      '<button data-rd-source="wt" role="tab" aria-selected="' + (state.source === 'wt') + '" class="' + (state.source === 'wt' ? 'on' : '') + '">WEBTOON</button>' +
-      quickNative.map(function (p) {
-        return '<button data-rd-source="' + p.id + '" role="tab" aria-selected="' + (state.source === p.id) + '" class="' + (state.source === p.id ? 'on' : '') + '">' + esc(p.name) + '</button>';
-      }).join('') +
-      '<select id="rdSourceSel" aria-label="More reading sources"><option value="">More sources…</option>' + nativeOpts + '</select>' +
-      '</div></div>' +
-      '<div class="rd-tools"><form class="rd-search" id="rdForm" data-scoped-search="reading">' +
-      '<input id="rdSearch" type="search" autocomplete="off" placeholder="' + esc(placeholder) + '" value="' + esc(state.q) + '">' +
-      '<span class="ai-search-pill" aria-label="AI Smart Search"><i aria-hidden="true">✦</i> AI Smart Search</span>' +
-      '<button class="rd-btn gold" type="submit">Search</button></form>' +
-      '<div class="rd-rating" role="group" aria-label="Reading filter">' +
-      '<button data-rd-rating="safe" class="' + (state.rating === 'safe' ? 'on' : '') + '">All ages</button>' +
-      '<button data-rd-rating="teen" class="' + (state.rating === 'teen' ? 'on' : '') + '">Teen</button>' +
-      '</div></div>' +
-      '<div class="rd-filters">' +
-      langFilter +
-      '<label>' + (state.source === 'md' ? 'Type' : 'Format') + '<select id="rdType" aria-label="Title type"' + (native ? ' disabled' : '') + '>' + optionHtml(typesForSource(), state.type) + '</select></label>' +
-      '<button type="button" class="rd-btn ghost" id="rdReset">Reset filters</button>' +
-      '<button type="button" class="rd-btn ghost rd-show-cont-btn hidden" id="rdShowContBtn" data-rd-show-cont="1">Show Continue</button>' +
-      '<span class="rd-fnote">' + note + '</span>' +
+      '<div class="rd-head-glass">' +
+        '<div class="rd-toolbar-r1">' +
+          '<div class="rd-title-compact"><h1>Reading <em>Room</em></h1></div>' +
+          '<div class="rd-source" role="tablist" aria-label="Reading sources">' +
+            '<button data-rd-source="md" role="tab" aria-selected="' + (state.source === 'md') + '" class="' + (state.source === 'md' ? 'on' : '') + '">MangaDex</button>' +
+            '<button data-rd-source="wt" role="tab" aria-selected="' + (state.source === 'wt') + '" class="' + (state.source === 'wt' ? 'on' : '') + '">WEBTOON</button>' +
+            quickNative.map(function (p) {
+              return '<button data-rd-source="' + p.id + '" role="tab" aria-selected="' + (state.source === p.id) + '" class="' + (state.source === p.id ? 'on' : '') + '">' + esc(p.name) + '</button>';
+            }).join('') +
+            '<select id="rdSourceSel" aria-label="More reading sources"><option value="">More…</option>' + nativeOpts + '</select>' +
+          '</div>' +
+          '<form class="rd-search" id="rdForm" data-scoped-search="reading">' +
+            '<input id="rdSearch" type="search" autocomplete="off" placeholder="' + esc(placeholder) + '" value="' + esc(state.q) + '">' +
+            '<button class="rd-btn gold" type="submit">Search</button>' +
+          '</form>' +
+        '</div>' +
+        '<div class="rd-toolbar-r2">' +
+          '<div class="rd-rating" role="group" aria-label="Reading filter">' +
+            '<button data-rd-rating="safe" class="' + (state.rating === 'safe' ? 'on' : '') + '">All ages</button>' +
+            '<button data-rd-rating="teen" class="' + (state.rating === 'teen' ? 'on' : '') + '">Teen</button>' +
+          '</div>' +
+          '<div class="rd-filters-inline">' +
+            langFilter +
+            '<label>' + (state.source === 'md' ? 'Type' : 'Format') + '<select id="rdType" aria-label="Title type"' + (native ? ' disabled' : '') + '>' + optionHtml(typesForSource(), state.type) + '</select></label>' +
+            '<button type="button" class="rd-btn ghost" id="rdReset">Reset</button>' +
+            '<button type="button" class="rd-btn ghost rd-show-cont-btn hidden" id="rdShowContBtn" data-rd-show-cont="1">Continue</button>' +
+          '</div>' +
+          '<div class="rd-chips" id="rdChips"></div>' +
+        '</div>' +
       '</div>' +
-      '<div class="rd-chips" id="rdChips"></div>' +
       '<div id="rdBody"></div></div>';
   }
 

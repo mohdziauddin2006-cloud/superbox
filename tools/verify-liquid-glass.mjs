@@ -179,18 +179,21 @@ async function main() {
       const lowTierAttr = document.documentElement.getAttribute('data-glass-tier');
       const lowEngine = document.documentElement.getAttribute('data-glass-engine');
 
-      // Restore detected auto tier + test VPN drawer dynamic [data-glass]
+      // Restore detected auto tier + test VPN drawer frosted obsidian (zero [data-glass] bleed-through)
       await window.SuperBoxUI.applyAutoGpuGlass('auto');
       await new Promise(r => setTimeout(r, 150));
       window.SuperBoxUI.openVpnDrawer();
       await new Promise(r => setTimeout(r, 250));
       const vpnPanel = document.getElementById('vpnPanel');
-      const vpnOpenHasGlass = !!(vpnPanel && vpnPanel.hasAttribute('data-glass') && vpnPanel.classList.contains('open'));
+      const vpnCard = vpnPanel ? vpnPanel.querySelector('.vpn-panel-card') : null;
+      const vpnOpenHasGlass = !!(vpnPanel && vpnPanel.hasAttribute('data-glass'));
+      const vpnOpenVisible = !!(vpnPanel && vpnPanel.classList.contains('open'));
+      const vpnCardBlur = vpnCard ? (getComputedStyle(vpnCard).backdropFilter || '') : '';
       const vpnLg = window.SBLiquidGlass.getConfig();
       window.SuperBoxUI.closeVpnDrawer();
-      await new Promise(r => setTimeout(r, 400));
+      await new Promise(r => setTimeout(r, 350));
       const vpnClosedHasGlass = !!(vpnPanel && vpnPanel.hasAttribute('data-glass'));
-      return { prof, autoApplied, dedCfg, hasLeftoverVideo, whilePlay, igpuCfg, lowTierAttr, lowEngine, vpnOpenHasGlass, vpnLg, vpnClosedHasGlass };
+      return { prof, autoApplied, dedCfg, hasLeftoverVideo, whilePlay, igpuCfg, lowTierAttr, lowEngine, vpnOpenHasGlass, vpnOpenVisible, vpnCardBlur, vpnLg, vpnClosedHasGlass };
     })()`);
     console.log('  Hardware profile:', JSON.stringify(hwCheck.prof));
     assert.ok(hwCheck.prof && ['dedicated', 'igpu', 'low'].includes(hwCheck.prof.tier), 'Hardware tier must be valid');
@@ -206,9 +209,10 @@ async function main() {
     assert.ok(hwCheck.igpuCfg.frameIntervalMs >= 30, 'iGPU tier must frame-throttle WebGL2');
     assert.equal(hwCheck.lowTierAttr, 'low');
     assert.equal(hwCheck.lowEngine, 'css');
-    assert.equal(hwCheck.vpnOpenHasGlass, true, 'Open #vpnPanel must carry [data-glass]');
-    assert.ok(hwCheck.vpnLg.activeCount >= 3, 'Open #vpnPanel must be included in active WebGL2 glass rects');
-    assert.equal(hwCheck.vpnClosedHasGlass, false, 'Closed #vpnPanel must detach [data-glass]');
+    assert.equal(hwCheck.vpnOpenVisible, true, '#vpnPanel must open cleanly');
+    assert.equal(hwCheck.vpnOpenHasGlass, false, 'Open #vpnPanel must NOT carry [data-glass] (uses CSS Frosted Obsidian Glass)');
+    assert.ok(hwCheck.vpnCardBlur.includes('blur'), 'Open #vpnPanel card must apply frosted backdrop blur');
+    assert.equal(hwCheck.vpnClosedHasGlass, false, 'Closed #vpnPanel must not carry [data-glass]');
 
     console.log('[LG 3/5] Checking Settings Hardware Badge, Override & Glass Lab persistence...');
     await cdp.evalJs(`(() => { window.SuperBoxUI.openSettings(); return true; })()`);
