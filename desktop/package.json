@@ -89,7 +89,7 @@
       "identity": null,
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
-      "x64ArchFiles": "**/node_modules/{onnxruntime-node,@img,ffmpeg-static}/**",
+      "x64ArchFiles": "**/node_modules/{onnxruntime-node,@img,ffmpeg-static,@napi-rs}/**",
       "artifactName": "SuperBox-${version}-mac-${arch}.${ext}",
       "target": [
         {

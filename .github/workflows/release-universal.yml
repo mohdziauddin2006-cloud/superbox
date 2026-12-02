@@ -148,10 +148,10 @@ jobs:
       - name: Normalize Linux asset filenames
         run: |
           set -euo pipefail
-          for f in dist/SuperBox-*-linux-x64.AppImage; do [ -f "$f" ] && mv -f "$f" "${f/-linux-x64.AppImage/-linux-x86_64.AppImage}"; done
-          for f in dist/SuperBox-*-linux-x64.deb; do [ -f "$f" ] && mv -f "$f" "${f/-linux-x64.deb/-linux-amd64.deb}"; done
-          for f in dist/SuperBox-*-linux-x64.rpm; do [ -f "$f" ] && mv -f "$f" "${f/-linux-x64.rpm/-linux-x86_64.rpm}"; done
-          for f in dist/SuperBox-*-linux-arm64.rpm; do [ -f "$f" ] && mv -f "$f" "${f/-linux-arm64.rpm/-linux-aarch64.rpm}"; done
+          for f in dist/SuperBox-*-linux-x64.AppImage; do if [ -f "$f" ]; then mv -f "$f" "${f/-linux-x64.AppImage/-linux-x86_64.AppImage}"; fi; done
+          for f in dist/SuperBox-*-linux-x64.deb; do if [ -f "$f" ]; then mv -f "$f" "${f/-linux-x64.deb/-linux-amd64.deb}"; fi; done
+          for f in dist/SuperBox-*-linux-x64.rpm; do if [ -f "$f" ]; then mv -f "$f" "${f/-linux-x64.rpm/-linux-x86_64.rpm}"; fi; done
+          for f in dist/SuperBox-*-linux-arm64.rpm; do if [ -f "$f" ]; then mv -f "$f" "${f/-linux-arm64.rpm/-linux-aarch64.rpm}"; fi; done
       - name: Verify Linux ${{ matrix.arch }} payload
         run: |
           set -euo pipefail
