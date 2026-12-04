@@ -19,6 +19,10 @@ on:
         description: 'Run only macOS Universal build'
         required: false
         default: 'false'
+      attach_win_x64_only:
+        description: 'Attach only Windows x64 artifact from attach_run_id'
+        required: false
+        default: 'false'
   push:
     tags:
       - 'v*'
@@ -189,6 +193,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download macOS universal artifacts
+        if: ${{ inputs.attach_win_x64_only != 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: superbox-macos-universal
@@ -196,6 +201,7 @@ jobs:
           github-token: ${{ github.token }}
           path: release-files
       - name: Download Windows ARM64 artifact
+        if: ${{ inputs.attach_win_x64_only != 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: superbox-windows
@@ -203,7 +209,17 @@ jobs:
           run-id: ${{ inputs.attach_run_id }}
           github-token: ${{ github.token }}
           path: release-files
+      - name: Download Windows x64 artifact
+        if: ${{ inputs.attach_win_x64_only == 'true' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: superbox-windows
+          pattern: '*win-x64*'
+          run-id: ${{ inputs.attach_run_id }}
+          github-token: ${{ github.token }}
+          path: release-files
       - name: Download Linux x64 artifacts
+        if: ${{ inputs.attach_win_x64_only != 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: superbox-linux-x64
@@ -211,6 +227,7 @@ jobs:
           github-token: ${{ github.token }}
           path: release-files
       - name: Download Linux arm64 artifacts
+        if: ${{ inputs.attach_win_x64_only != 'true' }}
         uses: actions/download-artifact@v4
         with:
           name: superbox-linux-arm64
