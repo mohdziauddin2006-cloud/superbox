@@ -73,8 +73,9 @@
     ],
     webseries: [
       { t:'Trending Web Series', p:'/trending/tv/week' },
-      { t:'Indian Web Series', p:'/discover/tv', q:{ with_origin_country:'IN', with_genres:'18', without_genres:'10767,10764,10763', sort_by:'popularity.desc' } },
-      { t:'Korean Web Series', p:'/discover/tv', q:{ with_original_language:'ko', with_genres:'18', without_genres:'10767,10764,10763', sort_by:'popularity.desc' } }
+      { t:'Indian Web Series', p:'/discover/tv', q:{ with_origin_country:'IN', with_genres:'18', without_genres:'10767,10764,10763', include_adult:'false', sort_by:'popularity.desc' } },
+      { t:'Korean Web Series', p:'/discover/tv', q:{ with_original_language:'ko', with_genres:'18', without_genres:'10767,10764,10763', include_adult:'false', sort_by:'popularity.desc' } },
+      { t:'Popular Streaming Series', p:'/tv/popular' }
     ],
     kdrama: [
       { t:'Trending Korean Dramas', p:'/trending/tv/week' },
@@ -102,17 +103,16 @@
     ]
   };
 
-  /* ---------------- Web Series: XMaal scrape rows ---------------- */
-  /* Split: sfw rows stay in the SFW Web Series tab; every adult platform and
-     adult tag becomes the 18+ vault's "Adult Web Series" group. */
+  /* ---------------- 18+ Web Series: XMaal scrape rows (Vault-only) ---------------- */
+  /* All XMaal Desi/Indian adult web-series rows live strictly inside the
+     More Content vault ("18+ Web Series"). Never exposed in open Web Series. */
   var XMAAL = {
     mirrors: ['https://xmaal.in','https://xmaal.pro','https://zmaal.net'],
-    sfw: [
-      ['/','Latest Web Series'],
-      ['/all-series/','All Series A-Z'],
-      ['/all-platforms/','All Platforms']
-    ],
+    sfw: [],
     adult: [
+      ['/','Latest Desi Web Series'],
+      ['/all-series/','Desi & Indian Web Series A-Z'],
+      ['/all-platforms/','All 18+ Platforms'],
       ['/video_platform/ullu/','ULLU'],
       ['/video_platform/kooku/','Kooku'],
       ['/video_platform/altbalaji/','AltBalaji'],
@@ -194,7 +194,7 @@
     { id:'eporner', t:'Eporner' },
     { id:'rule34',  t:'Rule34' },
     { id:'mms',     t:'MMS' },
-    { id:'aws',     t:'Adult Web Series' },
+    { id:'aws',     t:'18+ Web Series' },
     { id:'amov',    t:'Adult Movies' },
     { id:'hentai',  t:'Hentai' },
     { id:'ai',      t:'AI Video' },

@@ -33,7 +33,7 @@
   var TITLES = {
     movie: { t: 'Movies', s: 'Blockbusters, Indian cinema and world films' },
     tv: { t: 'Series', s: 'Bingeable dramas, sitcoms and short series' },
-    webseries: { t: 'Web Series', s: 'Desi and Indian web series, A-Z' },
+    webseries: { t: 'Web Series', s: 'Trending Indian & global streaming web series' },
     kdrama: { t: 'K-Drama', s: 'Korean drama, Hindi-dubbed and more' },
     anime: { t: 'Anime', s: 'Trending, top rated and anime movies' },
     kids: { t: 'Kids', s: 'Family films, animation and kids TV' },
@@ -172,9 +172,8 @@
     if (sec === 'home' || sec === 'movie' || sec === 'tv' || sec === 'kids') return tmdbRows(T[sec]);
     if (sec === 'anime') return tmdbRows(T.anime);
     if (sec === 'webseries') {
-      var out = (Z.xmaalRows ? Z.xmaalRows((Z.XMAAL && Z.XMAAL.sfw) || [], 'XS') : []);
-      out = out.concat(((Z.KAT && Z.KAT.ws) || []).map(function (r) { return { kind: 'kat', t: r.t, u: r.u, k: 'kat', badge: 'KAT' }; }));
-      return out.concat(tmdbRows(T.webseries));
+      var out = tmdbRows(T.webseries);
+      return out.concat(((Z.KAT && Z.KAT.ws) || []).map(function (r) { return { kind: 'kat', t: r.t, u: r.u, k: 'kat', badge: 'KAT' }; }));
     }
     if (sec === 'kdrama') {
       var kd = ((Z.KAT && Z.KAT.kd) || []).map(function (r) {
@@ -196,8 +195,10 @@
     var qs = [];
     Object.keys(q).forEach(function (k) { qs.push(enc(k) + '=' + enc(q[k])); });
     if (!q.page) qs.push('page=1');
+    if (q.include_adult == null) qs.push('include_adult=false');
+    var allowAdult = String(q.include_adult || '') === 'true';
     var j = await getJson('/tmdb/3' + path + '?' + qs.join('&'));
-    var list = (j && j.results) || [];
+    var list = ((j && j.results) || []).filter(function (m) { return m && (allowAdult || !m.adult); });
     var fallback = /\/tv|\/discover\/tv/.test(path) ? 'tv' : 'movie';
     return list.map(function (m) {
       var mt = m.media_type || fallback;
@@ -208,7 +209,8 @@
         poster: m.poster_path ? 'https://image.tmdb.org/t/p/w342' + m.poster_path : '',
         year: String(m.release_date || m.first_air_date || '').slice(0, 4),
         rating: m.vote_average ? Number(m.vote_average).toFixed(1) : '',
-        badge: row.badge || 'TMDB'
+        badge: row.badge || 'TMDB',
+        adult: allowAdult ? true : undefined
       };
     }).filter(function (x) { return x.t && x.tmdb; });
   }
@@ -413,8 +415,10 @@
     if (!row) return [];
     if (row.kind === 'tmdb') return tmdbRow(row);
     if (row.kind === 'adv') {
-      var q = row.q || {};
-      return tmdbRow({ kind: 'tmdb', p: '/discover/movie', q: q, badge: row.badge });
+      var q = Object.assign({ include_adult: 'true' }, row.q || {});
+      var advItems = await tmdbRow({ kind: 'tmdb', p: '/discover/movie', q: q, badge: row.badge || '18+' });
+      advItems.forEach(function (x) { x.adult = true; });
+      return advItems;
     }
     if (row.kind === 'xs') return SC.xsRow(row.path, row);
     if (row.kind === 'kat') return SC.katRow({ t: row.t, u: row.u, k: row.k || 'kat' });
@@ -665,8 +669,10 @@
           var vSub = st.sub || 'jav';
           var aJobs = [];
           if (SC.search) aJobs.push(SC.search(q, 'adult', vSub).catch(function () { return []; }));
-          if (SC.epRow) aJobs.push(SC.epRow({ q: q, order: 'most-popular', badge: '18+' }).catch(function () { return []; }));
-          if (SC.search && vSub !== 'jav') aJobs.push(SC.search(q, 'adult', 'jav').catch(function () { return []; }));
+          if (vSub !== 'aws') {
+            if (SC.epRow) aJobs.push(SC.epRow({ q: q, order: 'most-popular', badge: '18+' }).catch(function () { return []; }));
+            if (SC.search && vSub !== 'jav') aJobs.push(SC.search(q, 'adult', 'jav').catch(function () { return []; }));
+          }
           var aRes = await Promise.all(aJobs);
           aRes.forEach(function (part) { if (part && part.length) list = list.concat(part); });
         } else if (scope === 'webseries') {
@@ -855,7 +861,9 @@
     for (var i = 0; i < settled.length; i++) {
       if (settled[i] && settled[i].length) out = out.concat(settled[i]);
     }
-    var merged = (SC.dedupeItems ? SC.dedupeItems(out) : dedupe(out)).slice(0, 60);
+    var merged = (SC.dedupeItems ? SC.dedupeItems(out) : dedupe(out)).filter(function (it) {
+      return !(it && (it.adult || it.isAdult || (window.SBAI && window.SBAI.isAdult && window.SBAI.isAdult(it))));
+    }).slice(0, 60);
     if (window.SBAI && window.SBAI.index && merged.length && !(window.SBAI.isOnDemand && window.SBAI.isOnDemand())) window.SBAI.index(merged, 'safe', 'home');
     return merged;
   }
@@ -1702,7 +1710,7 @@
         preferredQuality: extraOpts.pickHeight ? (extraOpts.pickHeight + 'p') : '',
         skipPicker: !!extraOpts.skipPicker,
         silent: !!extraOpts.silent,
-        adult: /^(jav|ep|ai|htv)$/.test(it.kind || '')
+        adult: !!it.adult || /^(jav|ep|ai|htv|hc|r34v|r34|xs)$/i.test(it.kind || '') || (App && App.isPrivateSection && App.isPrivateSection())
       });
     }
     if (!extraOpts.silent) App.toast('No downloadable source found.');

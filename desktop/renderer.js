@@ -714,22 +714,24 @@
   async function tmdbRow(row) {
     if (row.al) return anilist(row.al, row.fmt);
     if (row.arc) return arcRow(row.arc);
-    var j = await api(row.p, row.q || {});
+    var q = Object.assign({ include_adult: 'false' }, row.q || {});
+    var allowAdult = String(q.include_adult || '') === 'true';
+    var j = await api(row.p, q);
     /* Unreleased titles never belong in a default catalog row - they have no
        streams anywhere and only produce dead provider carousels. */
-    return (j.results || []).map(normTmdb).filter(function (it) { return !it.future; });
+    return (j.results || []).filter(function (m) { return m && (allowAdult || !m.adult); }).map(normTmdb).filter(function (it) { return !it.future; });
   }
 
   async function tmdbSearch(q, adult) {
     var j = await api('/search/multi', { query: q, include_adult: adult ? 'true' : 'false' });
-    return (j.results || []).filter(function (x) { return x.media_type === 'movie' || x.media_type === 'tv'; }).map(normTmdb);
+    return (j.results || []).filter(function (x) { return (x.media_type === 'movie' || x.media_type === 'tv') && (adult || !x.adult); }).map(normTmdb);
   }
 
   /* Adult Movies vault rows: TMDB keyword erotica (155477) via the key-injecting
      proxy; items ride the standard provider race like every other TMDB title. */
   async function advRow(row) {
     var j = await api('/discover/movie', row.q || {});
-    return (j.results || []).map(function (m) { var it = normTmdb(m); it.badge = '18+'; it.future = false; return it; });
+    return (j.results || []).map(function (m) { var it = normTmdb(m); it.badge = '18+'; it.adult = true; it.future = false; return it; });
   }
 
   /* ---------------- section row tables ---------------- */
@@ -738,13 +740,10 @@
     function tmdb(list) { return (list || []).map(function (r) { return Object.assign({ kind: 'tmdb' }, r); }); }
     if (sec === 'home' || sec === 'movie' || sec === 'tv' || sec === 'kids') return tmdb(T[sec]);
     if (sec === 'webseries') {
-      /* The XMaal rows are Desi WEB SERIES catalogues: every card they build is
-         tagged isSeries + type:'tv' (see Z.xmaalRows) so the player is required
-         to mount the Season/Episode dropdown + Prev/Next for them. */
-      out = (Z.xmaalRows ? Z.xmaalRows((Z.XMAAL && Z.XMAAL.sfw) || [], 'XS')
-                         : (((Z.XMAAL && Z.XMAAL.sfw) || []).map(function (r) { return { kind: 'xs', t: r[1], path: r[0], badge: 'XS', series: true }; })));
-      out = out.concat((Z.KAT.ws || []).map(function (r) { return { kind: 'kat', t: r.t, u: r.u, k: 'kat', badge: 'KAT' }; }));
-      return out.concat(tmdb(T.webseries));
+      /* Open Web Series is strictly family-safe (TMDB + mainstream KatMovieHD dubbed series).
+         All 18+ Desi web series (XMaal) live exclusively inside More Content -> 18+ Web Series. */
+      out = tmdb(T.webseries);
+      return out.concat((Z.KAT.ws || []).map(function (r) { return { kind: 'kat', t: r.t, u: r.u, k: 'kat', badge: 'KAT' }; }));
     }
     if (sec === 'kdrama') {
       out = (Z.KAT.kd || []).map(function (r) {
@@ -1085,7 +1084,7 @@
       cdl.setAttribute('aria-label', 'Download ' + (it.t || 'Video'));
       cdl.onclick = function (ev) {
         ev.stopPropagation();
-        var isAdultCard = !!(it.adult || isPrivateSection(state.section) || /^(jav|ep|hc|htv|r34v|r34)$/i.test(it.kind || ''));
+        var isAdultCard = !!(it.adult || isPrivateSection(state.section) || /^(jav|ep|hc|htv|r34v|r34|ai|xs)$/i.test(it.kind || ''));
         if (it.kind === 'r34' && it.file) {
           dlStart({ url: it.file, title: it.t || 'Video', poster: it.poster || '', adult: true, ref: it.url || '' });
           return;
@@ -2688,11 +2687,12 @@
       tmdbSearch(q, false).catch(function () { return []; }),
       SC.search(q, 'adult', 'jav').catch(function () { return []; }),
       SC.search(q, 'adult', 'eporner').catch(function () { return []; }),
+      SC.search(q, 'adult', 'aws').catch(function () { return []; }),
       SC.search(q, 'adult', 'hentai').catch(function () { return []; })
     ];
     var res = await Promise.all(tasks);
     if (!hasAge18() || !resHost.isConnected) return;
-    var deepMerged = dedupe((res[2] || []).concat(res[3] || [], res[4] || []));
+    var deepMerged = dedupe((res[2] || []).concat(res[3] || [], res[4] || [], res[5] || []));
     var defs = [
       ['18+ Vault (Private)', deepMerged],
       ['Spotlight', dedupe(res[0])],
@@ -6880,14 +6880,19 @@
     var torPromise = fetchTorrentSearchApi({ q: q, type: 'all' }).catch(function () { return null; });
     var res = await Promise.all(tasks);
     var dedupe = SC.dedupeItems || function (a) { return a; };
+    var safeOnly = function (arr) {
+      return dedupe(arr).filter(function (it) {
+        return it && !it.adult && !it.isAdult && !(window.SBAI && window.SBAI.isAdult && window.SBAI.isAdult(it));
+      });
+    };
     var defs = [
-      ['Spotlight', dedupe(res[0])],
-      ['Movies & Series', dedupe(res[1])],
-      ['Anime', dedupe(res[2])],
-      ['K-Drama', dedupe(res[3])],
-      ['Web Series', dedupe(res[4])],
-      ['Cartoons', dedupe(res[5])],
-      ['Tube', dedupe(res[6])]
+      ['Spotlight', safeOnly(res[0])],
+      ['Movies & Series', safeOnly(res[1])],
+      ['Anime', safeOnly(res[2])],
+      ['K-Drama', safeOnly(res[3])],
+      ['Web Series', safeOnly(res[4])],
+      ['Cartoons', safeOnly(res[5])],
+      ['Tube', safeOnly(res[6])]
     ];
     await paintResultRows(stage, defs, {
       q: q,

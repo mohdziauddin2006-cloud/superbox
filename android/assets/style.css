@@ -92,6 +92,14 @@ html[data-glass-engine="canvas2d"] #appBg::after {
 
 button, input { font: inherit; color: inherit; }
 button { border: 0; background: none; padding: 0; cursor: pointer; }
+input[type="search"]::-webkit-search-cancel-button,
+input[type="search"]::-webkit-search-decoration,
+input[type="search"]::-webkit-search-results-button,
+input[type="search"]::-webkit-search-results-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
 img { display: block; max-width: 100%; }
 svg { display: block; width: 1em; height: 1em; }
 .hidden { display: none !important; }
@@ -395,7 +403,8 @@ svg { display: block; width: 1em; height: 1em; }
 .row-nav:active { transform: translateY(-50%) scale(.92); }
 .row-nav.is-edge { opacity: 0; pointer-events: none; }
 
-.card { width: var(--card-w); flex: 0 0 auto; }
+.card { width: var(--card-w); flex: 0 0 auto; min-width: 0; }
+.card.wa-card { text-align: left; }
 .card-poster {
   position: relative; width: 100%; aspect-ratio: 2/3; border-radius: 12px; overflow: hidden;
   background: linear-gradient(145deg, rgba(30, 36, 68, 0.72), rgba(14, 17, 34, 0.88));
@@ -618,8 +627,57 @@ svg { display: block; width: 1em; height: 1em; }
   color: #fff; font-size: 13px; font-weight: 500; user-select: text;
 }
 .search-field input::placeholder { color: #74747f; }
-.search-clear { color: var(--muted); font-size: 22px; line-height: 1; padding: 0 2px; }
-.search-body { padding-top: 4px; }
+.search-clear { color: var(--muted); font-size: 22px; line-height: 1; padding: 0 2px; flex: 0 0 auto; }
+.search-body {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  padding-top: 6px;
+}
+.search-results,
+#homeSearchResults,
+#libSecSearchResults,
+#libAdultSearchResults,
+#scopedTabResults,
+#privSearchRes {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+}
+:where(.search-results, #homeSearchResults, #libSecSearchResults, #libAdultSearchResults, #scopedTabResults, #privSearchRes) > .section-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 16px 0;
+  margin-bottom: 12px;
+}
+:where(.search-results, #homeSearchResults, #libSecSearchResults, #libAdultSearchResults, #scopedTabResults, #privSearchRes) > .section-head h2 {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+:where(.search-results, #homeSearchResults, #libSecSearchResults, #libAdultSearchResults, #scopedTabResults, #privSearchRes) > .grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px 12px;
+  padding: 0 16px 12px;
+}
+@media (max-width: 359px) {
+  :where(.search-results, #homeSearchResults, #libSecSearchResults, #libAdultSearchResults, #scopedTabResults, #privSearchRes) > .grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 10px;
+    padding: 0 12px 12px;
+  }
+}
 .search-hint { padding: 14px 16px 4px; }
 .search-hint h3 { margin: 0 0 10px; font-size: 14px; font-weight: 800; }
 .search-hint .chips { padding: 0; flex-wrap: wrap; overflow: visible; }

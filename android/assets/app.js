@@ -94,7 +94,7 @@
   }
   function saveContinueWatching(pb, pos, dur) {
     if (!pb || !pb.item || !pb.item.id || pb.live || pb.trailer) return;
-    if (String(S.activeSection || "").indexOf("adult") >= 0) return;
+    if (isPrivateSection(S.activeSection) || pb.adult || (pb.item && (pb.item.adult || (window.SBAI && window.SBAI.isAdult && window.SBAI.isAdult(pb.item))))) return;
     var list = readJsonArr(CW_KEY).filter(function (x) { return x && String(x.id) !== String(pb.item.id); });
     var pct = (dur > 10 && pos > 0) ? Math.min(96, Math.max(2, Math.round((pos / dur) * 100))) : 5;
     list.unshift({
@@ -896,8 +896,12 @@
     box.classList.remove("hidden");
     box.innerHTML = '<div class="section-head"><h2>Safe Search: “' + esc(q) + '”</h2></div>' +
       '<div class="grid">' + Array(7).join('<div class="sk-card"><div class="sk sk-poster"></div><div class="sk sk-line"></div></div>') + "</div>";
+    var isSafe = function (x) {
+      return x && !x.adult && !x.isAdult && !(window.SBAI && window.SBAI.isAdult && window.SBAI.isAdult(x));
+    };
     var words = q.toLowerCase().split(/\s+/).filter(Boolean);
     var local = S.index.filter(function (it) {
+      if (!isSafe(it)) return false;
       var h = (it.t + " " + it.genre + " " + it.country + " " + it.year).toLowerCase();
       return words.every(function (w) { return h.indexOf(w) >= 0; });
     }).slice(0, 24);
@@ -915,6 +919,7 @@
         localTitles[String(x.t || "").toLowerCase().replace(/[^a-z0-9]+/g, "")] = 1;
       });
       libList = libList.filter(function (x) {
+        if (!isSafe(x)) return false;
         var tk = String((x && (x.t || x.title)) || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
         return !tk || !localTitles[tk];
       }).slice(0, 48);
@@ -924,7 +929,7 @@
       scope: "home"
     });
     if (tok !== homeSearchToken || !box.isConnected) return;
-    var smartItems = (smart && smart.items) || [];
+    var smartItems = ((smart && smart.items) || []).filter(isSafe);
     var totalCount = smartItems.length;
     box.innerHTML = '<div class="section-head"><h2>Safe results for “' + esc(q) + '” <em>' + totalCount + '</em>' +
       (smart && smart.ai ? AI_BADGE : "") + '</h2>' +
@@ -2556,7 +2561,7 @@
       seriesTitle: (pb && pb.subject && pb.subject.title) || "",
       season: pb.se,
       episode: pb.ep,
-      adult: String(S.activeSection || "").indexOf("adult") >= 0,
+      adult: isPrivateSection(S.activeSection) || !!(pb && (pb.adult || (pb.item && (pb.item.adult || (window.SBAI && window.SBAI.isAdult && window.SBAI.isAdult(pb.item)))))),
       ref: ref,
       meta: (pb && pb.subject && pb.subject.subjectId) ? {
         subjectId: pb.subject.subjectId,
@@ -3216,7 +3221,7 @@
       size: tor.size || 0,
       quality: tor.quality || "Auto",
       poster: (ctx && ctx.poster) || (ctx && ctx.item && ctx.item.poster) || "",
-      adult: isPrivateSection(S.activeSection)
+      adult: !!(ctx && ctx.adult) || !!(ctx && ctx.item && (ctx.item.adult || (window.SBAI && window.SBAI.isAdult && window.SBAI.isAdult(ctx.item)))) || isPrivateSection(S.activeSection)
     }).then(function () {
       toast("Added torrent to Downloads");
       dlRefresh();
@@ -3642,7 +3647,11 @@
     }
     searchHint.innerHTML = "";
     var words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    var isSafe = function (x) {
+      return x && !x.adult && !x.isAdult && !(window.SBAI && window.SBAI.isAdult && window.SBAI.isAdult(x));
+    };
     var matches = S.index.filter(function (it) {
+      if (!isSafe(it)) return false;
       var h = (it.t + " " + it.genre + " " + it.country + " " + it.year).toLowerCase();
       return words.every(function (w) { return h.indexOf(w) >= 0; });
     });
@@ -3653,8 +3662,9 @@
       return num(b.rating, 0) - num(a.rating, 0);
     });
     matches = matches.slice(0, 60);
-    var html = matches.length ? cards(matches, { withMatch: true }) :
-      (q.length < 2 ? '<div class="empty" style="grid-column:1/-1"><b>Keep typing</b>Search the whole SuperBox library.</div>' : "");
+    var html = matches.length
+      ? '<div class="section-head"><h2>Results <em>' + matches.length + '</em></h2></div><div class="grid">' + cards(matches, { withMatch: true }) + '</div>'
+      : (q.length < 2 ? '<div class="empty"><b>Keep typing</b>Search the whole SuperBox library.</div>' : "");
     searchResults.innerHTML = html + '<div id="libSearchBlock" class="lib-search-block"></div>';
     if (q.length < 2 || !window.LIB || !window.LIB.searchAll) return;
     var block = document.getElementById("libSearchBlock");
@@ -3662,9 +3672,10 @@
     block.innerHTML = '<div class="lib-search-head"><i class="lib-spin"></i> Searching the full library…</div>';
     window.LIB.searchAll(q).then(async function (list) {
       if (token !== S.searchToken || !block.isConnected) return;
-      var combined = matches.concat((list || []).slice(0, 60));
+      var combined = matches.concat((list || []).filter(isSafe).slice(0, 60));
       var seenAll = {};
       combined = combined.filter(function (x) {
+        if (!isSafe(x)) return false;
         var k = aiKey(x);
         if (!k || seenAll[k]) return false;
         seenAll[k] = 1;
@@ -3672,11 +3683,12 @@
       });
       var smart = await aiSmartSearch(q, [combined], { partition: "safe", scope: "home", limit: 40 });
       if (token !== S.searchToken || !block.isConnected) return;
-      if (smart.items.length) {
-        searchResults.innerHTML = '<div class="section-head"><h2>' + (smart.ai ? AI_BADGE : "") + 'Results <em>' + smart.items.length + '</em></h2></div>' +
-          '<div class="grid">' + (window.LIB.cards ? window.LIB.cards(smart.items.slice(0, 60)) : cards(smart.items.slice(0, 60))) + '</div>';
+      var safeItems = (smart.items || []).filter(isSafe);
+      if (safeItems.length) {
+        searchResults.innerHTML = '<div class="section-head"><h2>Results <em>' + safeItems.length + '</em></h2>' + (smart.ai ? AI_BADGE : "") + '</div>' +
+          '<div class="grid">' + (window.LIB.cards ? window.LIB.cards(safeItems.slice(0, 60)) : cards(safeItems.slice(0, 60))) + '</div>';
       } else {
-        block.innerHTML = '<div class="empty"><b>No results</b>Try a shorter title or a different spelling.</div>';
+        searchResults.innerHTML = '<div class="empty"><b>No results</b>Try a shorter title or a different spelling.</div>';
       }
 
     }).catch(function () {
@@ -4292,6 +4304,7 @@
       if (window.SC.epRow) jobs.push(window.SC.epRow({ q: q, order: "most-popular", badge: "18+" }).catch(function () { return []; }));
       if (window.SC.search) {
         jobs.push(window.SC.search(q, "adult", "jav").catch(function () { return []; }));
+        jobs.push(window.SC.search(q, "adult", "aws").catch(function () { return []; }));
         jobs.push(window.SC.search(q, "adult", "hentai").catch(function () { return []; }));
       }
     }
@@ -5620,7 +5633,7 @@
         ref: res.ref || "",
         headers: res.headers || undefined,
         size: Number(res.size || 0) || 0,
-        adult: !!opts.adult || isPrivateSection(S.activeSection)
+        adult: !!opts.adult || !!it.adult || !!(window.SBAI && window.SBAI.isAdult && window.SBAI.isAdult(it)) || isPrivateSection(S.activeSection)
       };
       if (opts.skipPicker) await enqueueDlDirect(payload);
       else await dlStart(payload, opts);
@@ -5937,6 +5950,7 @@
     imgUrl: imgUrl,
     num: num,
     state: S,
+    isPrivateSection: function () { return isPrivateSection(S.activeSection); },
     lockBody: lockBody,
     setAmbientArtwork: setAmbientArtwork
   };

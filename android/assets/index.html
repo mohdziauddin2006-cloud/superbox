@@ -269,14 +269,14 @@ try {
     </button>
     <div class="search-field">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.2-3.2"></path></svg>
-      <input id="searchInput" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Search movies, series, anime...">
+      <input id="searchInput" type="text" inputmode="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Search movies, series, anime...">
       <span class="ai-search-pill compact" aria-label="AI Smart Search"><i class="ai-spark-dot" aria-hidden="true">✦</i> AI Smart Search</span>
       <button id="searchClear" class="search-clear hidden" aria-label="Clear search">×</button>
     </div>
   </div>
-  <div class="search-body">
+  <div id="searchBody" class="search-body">
     <div id="searchHint" class="search-hint"></div>
-    <div id="searchResults" class="grid search-grid"></div>
+    <div id="searchResults" class="search-results"></div>
   </div>
 </div>
 

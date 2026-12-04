@@ -565,6 +565,7 @@
          is required to mount the Season/Episode dropdown and Next/Prev. */
       var cnt = partsCountOf(bm ? bm[1] : '') || partsCountOf(inner.slice(0, 160));
       var card = { t: title, poster: abs(img, baseUrl), page: a, badge: badge, kind: opts.kind || 'kat' };
+      if (opts.adult || opts.kind === 'xs') card.adult = true;
       if (opts.series || cnt) {
         card.isSeries = true;
         card.type = 'tv';
@@ -643,7 +644,7 @@
   var xHost = null;
   async function xsRow(path, row) {
     var mirrors = xHost ? [xHost].concat(ZAI.XMAAL.mirrors) : ZAI.XMAAL.mirrors;
-    var opts = { kind: 'xs', series: !(row && row.series === false) };
+    var opts = { kind: 'xs', series: !(row && row.series === false), adult: true };
     for (var i = 0; i < mirrors.length; i++) {
       try {
         var html = await fetchText(mirrors[i] + path, 14000);
@@ -1495,10 +1496,18 @@
         try { out = out.concat(await epSearch(q)); } catch (e) {}
         try { out = out.concat((await r34vRow({ q: q, badge: 'RES' })).slice(0, 8)); } catch (e) {}
       } else if (sub === 'aws') {
-        try {
-          var hx = await fetchText('https://xmaal.in/?s=' + enc(q), 12000);
-          out = out.concat(parseAnchorCards(hx, 'https://xmaal.in', { kind: 'xs', series: true }).slice(0, 20));
-        } catch (e) {}
+        var awsMirrors = xHost ? [xHost].concat(ZAI.XMAAL.mirrors) : ZAI.XMAAL.mirrors;
+        for (var xi = 0; xi < awsMirrors.length; xi++) {
+          try {
+            var hx = await fetchText(awsMirrors[xi] + '/?s=' + enc(q), 12000);
+            var awsHits = parseAnchorCards(hx, awsMirrors[xi], { kind: 'xs', series: true, adult: true }).slice(0, 20);
+            if (awsHits.length) {
+              xHost = awsMirrors[xi];
+              out = out.concat(awsHits);
+              break;
+            }
+          } catch (e) {}
+        }
       } else if (sub === 'amov') {
         try { out = out.concat(await tmdbSearch(q, true)); } catch (e) {}
       } else if (sub === 'hentai') {
@@ -1511,9 +1520,17 @@
       return out;
     }
     if (section === 'webseries') {
+      /* Family-safe Web Series only: KatMovieHD dubbed series (never XMaal 18+). */
       try {
-        var hx2 = await fetchText('https://xmaal.in/?s=' + enc(q), 12000);
-        out = out.concat(parseAnchorCards(hx2, 'https://xmaal.in', { kind: 'xs', series: true }).slice(0, 12));
+        var hws = await fetchText('https://katmoviehd.pk/?s=' + enc(q), 12000);
+        var wsArr = parseAnchorCards(hws, 'https://katmoviehd.pk/', { kind: 'kat', series: true }).filter(function (it) {
+          var p = String(it.page || '');
+          if (/\/category\/|\/tag\/|\/page\/|\?s=|\/author\//i.test(p)) return false;
+          try { if (new URL(p).pathname.replace(/\/+$/, '') === '') return false; } catch (e) { return false; }
+          if (/^katmoviehd$/i.test(String(it.t || '').trim())) return false;
+          return true;
+        });
+        out = out.concat(wsArr.slice(0, 8));
       } catch (e) {}
     }
     if (section === 'kdrama') {
@@ -1579,7 +1596,7 @@
   }
   async function tmdbFetch(pathAndQuery, opts) {
     opts = opts || {};
-    var clean = String(pathAndQuery || '').replace(/^\/+/, '');
+    var clean = String(pathAndQuery || '').replace(/^\/+/, '').replace(/^tmdb\/3\/+/i, '');
     var key = clean.slice(0, 180);
     if (!opts.bypassCache) {
       var hit = tmdbLsGet(key, false);
@@ -1643,7 +1660,7 @@
      with an instant, strictly partitioned ('safe' vs 'isolated') client-side
      TF-IDF + bigram cosine fallback so Similar Results load in milliseconds. */
   var SBAI = (function () {
-    var ADULT_KINDS = { ep: 1, r34: 1, r34v: 1, hc: 1, htv: 1, jav: 1, ai: 1, hentai20: 1, nhentai: 1 };
+    var ADULT_KINDS = { ep: 1, r34: 1, r34v: 1, hc: 1, htv: 1, jav: 1, ai: 1, xs: 1, hentai20: 1, nhentai: 1 };
     var STOP = { the:1,and:1,for:1,with:1,that:1,this:1,from:1,into:1,your:1,have:1,will:1,about:1,after:1,before:1,when:1,where:1,what:1,which:1,while:1,their:1,there:1,they:1,them:1,episode:1,season:1,movie:1,series:1,watch:1,online:1,free:1,full:1,hd:1 };
     var stores = { safe: new Map(), isolated: new Map() };
     var dfs = { safe: new Map(), isolated: new Map() };
